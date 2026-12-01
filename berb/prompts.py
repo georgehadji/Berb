@@ -2274,6 +2274,41 @@ _DEFAULT_STAGES: dict[str, dict[str, Any]] = {
         ),
         "max_tokens": 8192,
     },
+    # PaperOrchestra PR5 (writing.outline.structured): same inputs as
+    # paper_outline, returned as JSON validated by berb/writing/paper_plan.py.
+    "paper_outline_structured": {
+        "system": "You are an academic writing planner for top-tier AI conferences.",
+        "user": (
+            "{preamble}\n\n"
+            "{academic_style_guide}\n\n"
+            "Plan the paper as a JSON object with exactly these keys:\n"
+            '{{"title_candidates": ["MethodName: Subtitle", ...],\n'
+            ' "sections": [{{"heading": "Introduction", "goal": "...", '
+            '"bullets": ["..."], "figure_ids": ["..."], "table_ids": ["..."], '
+            '"citation_hints": [{{"kind": "dataset|baseline|metric|method|background", '
+            '"name": "...", "description": "paper introducing ...", "year_hint": 2020}}], '
+            '"target_words": 900}}, ...],\n'
+            ' "related_work": [{{"name": "...", "limitation_hypothesis": "...", '
+            '"bridge_to_ours": "...", "queries": ["..."]}}, ...]}}\n'
+            "Rules:\n"
+            "- sections, in order: Title, Abstract, Introduction, Related Work, Method, "
+            "Experiments, Results, Discussion, Limitations, Broader Impact, Conclusion.\n"
+            "- 3 title_candidates, each 'MethodName: Subtitle' with a catchy 2-5 char "
+            "method name and at most 14 words.\n"
+            "- figure_ids: ONLY ids from AVAILABLE FIGURES below, each in the section "
+            "that discusses it. Never invent a figure.\n"
+            "- citation_hints: the datasets, baselines, metrics and methods the section "
+            "must cite, named as specifically as you can.\n"
+            "- related_work: 2-4 thematic clusters, or none.\n"
+            "- Return only the JSON object.\n\n"
+            "AVAILABLE FIGURES:\n{figures}\n\n"
+            "{topic_constraint}"
+            "{feedback}"
+            "Analysis:\n{analysis}\n\nDecision:\n{decision}"
+        ),
+        "json_mode": True,
+        "max_tokens": 8192,
+    },
     "paper_draft": {
         "system": (
             "You are a top-tier academic paper author writing for leading venues.\n\n"

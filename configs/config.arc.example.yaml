@@ -342,6 +342,12 @@ writing:
     min_shortlist_coverage: 0.5
     min_related_work_cites: 15
 
+  # Stage 16 structured outline: a JSON plan (outline.json) that assigns
+  # stage-14 figures and word targets per section; each stage-17 call then
+  # sees only its own sections. Falls back to the markdown outline.
+  outline:
+    structured: false
+
 # =============================================================================
 # Prompts Configuration
 # =============================================================================

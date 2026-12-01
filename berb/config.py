@@ -969,11 +969,24 @@ class RelatedWorkConfig:
 
 
 @dataclass(frozen=True)
+class OutlineConfig:
+    """Stage 16 structured outline (berb/writing/paper_plan.py).
+
+    ``structured`` asks for a JSON outline, writes ``outline.json`` next to
+    ``outline.md``, and gives each stage-17 call only its own sections and
+    figures. Falls back to the markdown outline on two invalid replies.
+    """
+
+    structured: bool = False
+
+
+@dataclass(frozen=True)
 class WritingConfig:
     """Paper-writing quality features (PaperOrchestra-derived); each ships off."""
 
     refinement: RefinementConfig = field(default_factory=RefinementConfig)
     related_work: RelatedWorkConfig = field(default_factory=RelatedWorkConfig)
+    outline: OutlineConfig = field(default_factory=OutlineConfig)
 
 
 @dataclass(frozen=True)
@@ -1942,6 +1955,9 @@ def _parse_writing_config(data: dict[str, Any]) -> WritingConfig:
     return WritingConfig(
         refinement=_parse_refinement_config(data.get("refinement") or {}),
         related_work=_parse_related_work_config(data.get("related_work") or {}),
+        outline=OutlineConfig(
+            structured=bool((data.get("outline") or {}).get("structured", False))
+        ),
     )
 
 

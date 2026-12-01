@@ -590,6 +590,13 @@ class PaperPlan(BaseModel):
   - Stage 17 slices per call (assert prompt contents through a recording
     fake LLM).
 
+### Status (implemented 2026-12-01, uncommitted)
+
+See `tasks/paper_orchestra_pr5_plan.md` for the as-built plan, deviations
+and verification. Decision 3: the stage-17 parallel-writer branch and
+`BERB_EXPERIMENTAL_PARALLEL_WRITER` are removed. `parallel_writer.py` stays,
+because it still has other importers.
+
 ---
 
 ## PR6 — Targeted citation resolution (stage 16, needs PR5)

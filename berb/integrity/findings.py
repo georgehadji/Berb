@@ -82,6 +82,7 @@ class CheckId(StrEnum):
     REPORTING_GUIDELINE = "reporting_guideline"
     CAUSAL_OVERCLAIM = "causal_overclaim"
     HYPOTHESIS_LOCK = "hypothesis_lock"
+    OUTLINE_PLAN = "outline_plan"
 
 
 def _capped(spans: tuple[str, ...]) -> tuple[str, ...]:
