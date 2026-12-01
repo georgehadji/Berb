@@ -288,3 +288,19 @@ Implemented 2026-12-01, uncommitted.
 - 3 new tests.
 - ruff, mypy and the reachability check are clean.
 - Unit tests: 4842 passed. The only failures are the known environment ones.
+
+## Review fix (third /code-review, 1 nit)
+
+Supersedes item 5. Lookup and merge write are now separate guarded steps,
+each with its own warning:
+
+- A failed lookup leaves no targeted files and an outline without keys.
+- A failed merge write calls `_unmerged_targeted`. It removes the partial
+  `candidates.jsonl`/`references.bib` but keeps `targeted_citations.json`
+  for audit. Newly resolved hits keep their row but lose their `cite_key`,
+  so neither the outline nor the stage-19 directive names them. Duplicate
+  keys were already in the bibliography and stay in the outline.
+
+Tests: the failed-write test now asserts the log survives, and a new test
+covers a failed lookup. Unit tests: 4844 passed, same known environment
+failures.

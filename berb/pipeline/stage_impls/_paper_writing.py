@@ -6,6 +6,7 @@ import json
 import logging
 import re
 from collections.abc import Mapping, Sequence
+from dataclasses import replace
 from pathlib import Path
 from typing import Any
 
@@ -126,12 +127,16 @@ def _execute_paper_outline(
                 targeted: tuple[_tc.ResolvedHint, ...] = ()
                 try:
                     targeted = _resolve_citation_hints(llm, _pm, run_dir, config, plan_result[0])
-                    targeted_artifacts = _write_targeted(stage_dir, run_dir, targeted)
                 except Exception:  # noqa: BLE001 - optional; the outline stands without keys
-                    logger.warning("Stage 16: targeted citations failed", exc_info=True)
-                    for _partial in TARGETED_MERGE_FILES:  # no half-written merge
-                        (stage_dir / _partial).unlink(missing_ok=True)
-                    targeted, targeted_artifacts = (), []
+                    logger.warning("Stage 16: targeted citation lookup failed", exc_info=True)
+                try:
+                    targeted_artifacts = _write_targeted(stage_dir, run_dir, targeted)
+                except Exception:  # noqa: BLE001 - optional; the outline stands without new keys
+                    logger.warning(
+                        "Stage 16: targeted citation merge failed; keeping the lookup log",
+                        exc_info=True,
+                    )
+                    targeted, targeted_artifacts = _unmerged_targeted(stage_dir, targeted)
                 plan_result = (_with_cite_keys(plan_result[0], targeted), plan_result[1])
         if plan_result is not None:
             outline = plan_result[0].render_markdown()
@@ -308,6 +313,28 @@ def _write_targeted(
         encoding="utf-8",
     )
     return ["targeted_citations.json", "candidates.jsonl", "references.bib"]
+
+
+def _unmerged_targeted(
+    stage_dir: Path, results: Sequence[_tc.ResolvedHint]
+) -> tuple[tuple[_tc.ResolvedHint, ...], list[str]]:
+    """Recover from a failed merge write: drop the partial pair, keep the log.
+
+    A newly resolved paper never reached the bibliography, so its key is
+    cleared (the outline must not name it). A duplicate's key was already
+    there and stays.
+    """
+    for name in ("candidates.jsonl", "references.bib"):  # no half-written merge
+        (stage_dir / name).unlink(missing_ok=True)
+    kept = tuple(replace(r, cite_key=None) if r.outcome == "resolved" else r for r in results)
+    log = stage_dir / "targeted_citations.json"
+    try:
+        if kept:
+            log.write_text(json.dumps([r.to_dict() for r in kept], indent=2), encoding="utf-8")
+    except OSError:
+        logger.warning("Stage 16: targeted citation log write failed", exc_info=True)
+        log.unlink(missing_ok=True)
+    return kept, ["targeted_citations.json"] if log.exists() else []
 
 
 def _load_outline_plan(run_dir: Path) -> _pp.PaperPlan | None:
