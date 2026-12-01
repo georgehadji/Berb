@@ -36,6 +36,7 @@ Outcome = Literal[
     "year_mismatch",  # the best hit is more than a year off the hint's year
     "key_conflict",  # a different paper already holds this cite key
     "search_error",  # the search raised
+    "capped",  # beyond max_hints; not looked up
 ]
 
 
@@ -75,9 +76,15 @@ def resolve_hints(
     ``existing`` maps a normalised title (``search._normalise_title``) to the
     cite key the bibliography already holds for it. Hints are deduplicated by
     name and capped at ``max_hints`` before the single ``propose_titles``
-    call. A hit is kept only when its title similarity reaches
-    ``min_similarity`` and, when both years are known, it is within a year
-    of ``year_hint``.
+    call; hints past the cap come back as ``capped``. A hit is kept only when
+    its title similarity reaches ``min_similarity`` and, when both years are
+    known, it is within a year of ``year_hint``.
+
+    Known limit: similarity compares the hit with the LLM's *proposed* title,
+    so it proves the paper exists, not that it is the right paper for the
+    hint. A wrong but real title passes unless ``year_hint`` contradicts it.
+    ``targeted_citations.json`` records the proposed title for every hint so
+    an eval can audit this.
     """
     unique: list[CitationHint] = []
     seen: set[str] = set()
@@ -86,16 +93,17 @@ def resolve_hints(
         if name and name not in seen:
             seen.add(name)
             unique.append(h)
+    capped = tuple(ResolvedHint(h, "capped") for h in unique[max_hints:])
     unique = unique[:max_hints]
     if not unique:
-        return ()
+        return capped
     try:
         titles = list(propose_titles(unique))
         if len(titles) != len(unique):
             raise ValueError(f"{len(titles)} titles for {len(unique)} hints")
     except Exception:  # noqa: BLE001 - optional enrichment; the outline stands without it
         logger.warning("Targeted citations: title proposal failed", exc_info=True)
-        return tuple(ResolvedHint(h) for h in unique)
+        return tuple(ResolvedHint(h) for h in unique) + capped
 
     known = dict(existing or {})
     taken = set(known.values())
@@ -132,7 +140,7 @@ def resolve_hints(
         known[norm] = key
         taken.add(key)
         out.append(ResolvedHint(hint, "resolved", title, best, sim, key))
-    return tuple(out)
+    return tuple(out) + capped
 
 
 def merge_candidates(existing_jsonl: str, papers: Sequence[Paper]) -> str:

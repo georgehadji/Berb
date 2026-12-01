@@ -122,7 +122,7 @@ def test_max_hints_caps_the_lookups() -> None:
         search=lambda t: [],
         max_hints=2,
     )
-    assert seen == [2] and len(results) == 2
+    assert seen == [2] and [r.outcome for r in results] == ["no_title", "no_title", "capped"]
 
 
 def test_merges_are_byte_stable_without_papers_and_append_otherwise() -> None:
@@ -216,13 +216,14 @@ def test_stage16_merges_resolved_hints_and_keys_the_outline(tmp_path: Path, monk
     monkeypatch.setattr(pw, "search_papers", fake_search)
     run, stage = _run(tmp_path)
     titles = {"titles": [CIFAR_TITLE, RESNET_TITLE, None]}
-    llm = _LLM(json.dumps(PLAN), json.dumps(titles))
+    llm = _LLM(json.dumps(PLAN), "```json\n" + json.dumps(titles) + "\n```")  # fenced reply
     result = _stage16(run, stage, _config(tmp_path), llm)
 
     assert {"candidates.jsonl", "references.bib", "targeted_citations.json"} <= set(
         result.artifacts
     )
     assert llm.calls[1]["temperature"] == 0.0 and llm.calls[1]["json_mode"] is True
+    assert llm.calls[1]["strip_thinking"] is True
     assert '"name": "CIFAR-10"' in llm.calls[1]["user"]
     assert all(s["limit"] == 3 and "arxiv" not in s["sources"] for s in searched)
 
@@ -241,9 +242,50 @@ def test_stage16_merges_resolved_hints_and_keys_the_outline(tmp_path: Path, monk
     log = json.loads((stage / "targeted_citations.json").read_text(encoding="utf-8"))
     assert [r["outcome"] for r in log] == ["resolved", "duplicate", "no_title"]
 
-    # Stage 17 coverage: the resolved keys rank first in the shortlist.
+    # Stage 17: planned keys the draft left out become one stage-19 directive.
     assert pw._targeted_keys(run, None) == ["krizhevsky2009multiple", "he2016deep"]
     assert pw._targeted_keys(run, {"he2016deep"}) == ["he2016deep"]
+    (directive,) = pw._targeted_directives(run, "As shown [he2016deep].", None)
+    assert "available in the bibliography" in directive
+    assert "[krizhevsky2009multiple]" in directive and "he2016deep" not in directive
+    assert pw._targeted_directives(run, "[krizhevsky2009multiple] [he2016deep]", None) == []
+
+
+def test_stage16_retries_an_empty_title_reply(tmp_path: Path, monkeypatch) -> None:
+    monkeypatch.setattr(pw, "search_papers", lambda title, **kw: [CIFAR])
+    run, stage = _run(tmp_path)
+    titles = json.dumps({"titles": [CIFAR_TITLE, None, None]})
+    llm = _LLM(json.dumps(PLAN), "", titles)
+    _stage16(run, stage, _config(tmp_path), llm)
+    assert llm.calls[2]["max_tokens"] == 2 * llm.calls[1]["max_tokens"]
+    log = json.loads((stage / "targeted_citations.json").read_text(encoding="utf-8"))
+    assert log[0]["outcome"] == "resolved"
+
+
+def test_stage16_failed_merge_write_leaves_no_partial_set(tmp_path: Path, monkeypatch) -> None:
+    from berb.literature import targeted
+
+    def boom(existing_bib: str, papers: Sequence[Paper]) -> str:
+        raise OSError("locked")
+
+    monkeypatch.setattr(pw, "search_papers", lambda title, **kw: [CIFAR])
+    monkeypatch.setattr(targeted, "merge_bibtex", boom)
+    run, stage = _run(tmp_path)
+    llm = _LLM(json.dumps(PLAN), json.dumps({"titles": [CIFAR_TITLE, None, None]}))
+    result = _stage16(run, stage, _config(tmp_path), llm)
+    assert result.artifacts[0] == "outline.md" and "references.bib" not in result.artifacts
+    assert not (stage / "candidates.jsonl").exists() and not (stage / "references.bib").exists()
+
+
+def test_stage4_rerun_drops_the_stage16_merge(tmp_path: Path) -> None:
+    from berb.pipeline._io_helpers import _drop_targeted_merge
+
+    run, stage = _run(tmp_path)
+    for name in ("candidates.jsonl", "references.bib", "targeted_citations.json", "outline.md"):
+        (stage / name).write_text("x", encoding="utf-8")
+    _drop_targeted_merge(run)
+    assert [p.name for p in stage.iterdir()] == ["outline.md"]
+    _drop_targeted_merge(tmp_path / "no-such-run")  # nothing to drop: no error
 
 
 def test_stage16_rerun_without_hits_removes_the_stale_merge(tmp_path: Path, monkeypatch) -> None:
@@ -265,8 +307,11 @@ def test_stage16_disabled_makes_no_lookup(tmp_path: Path, monkeypatch) -> None:
 
     monkeypatch.setattr(pw, "search_papers", no_search)
     run, stage = _run(tmp_path)
-    llm = _LLM(json.dumps(PLAN))
+    plan = json.loads(json.dumps(PLAN))
+    plan["sections"][0]["citation_hints"][0]["cite_key"] = "invented2020key"  # LLM's own key
+    llm = _LLM(json.dumps(plan))
     result = _stage16(run, stage, _config(tmp_path, enabled=False), llm)
     assert len(llm.calls) == 1 and "targeted_citations.json" not in result.artifacts
     assert not (stage / "references.bib").exists()
-    assert "Cite if listed" in (stage / "outline.md").read_text(encoding="utf-8")
+    outline = (stage / "outline.md").read_text(encoding="utf-8")
+    assert "Cite if listed" in outline and "invented2020key" not in outline

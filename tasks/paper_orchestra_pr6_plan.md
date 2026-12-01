@@ -158,7 +158,7 @@ documented in `configs/config.arc.example.yaml`, noting that it requires
 
 ## Tests
 
-`tests/test_targeted_citations.py` (pure, fakes):
+`tests/test_targeted.py` (pure, fakes):
 
 - Resolves an exact title. A year off by 1 is accepted.
 - Below 0.80 gives `low_similarity`. A year off by 2 gives `year_mismatch`.
@@ -227,7 +227,7 @@ Implemented 2026-12-01, uncommitted.
 
 **Verification:**
 
-- `tests/test_targeted_citations.py`: 10 tests.
+- `tests/test_targeted.py`: 10 tests.
 - `ruff check` and `ruff format` are clean on the touched files.
 - mypy reports 4 errors, all the baseline yaml-stub ones.
 - The reachability check passes at 686.
@@ -235,3 +235,56 @@ Implemented 2026-12-01, uncommitted.
   failures are only the known environment ones: 3 failed, plus 4 xdist
   PermissionErrors.
 - Not run against a real LLM or the real APIs.
+
+## Review fixes (/code-review, 9 findings)
+
+**Correctness:**
+
+1. `validate_plan` clears any `cite_key` the outline LLM wrote, and
+   `_with_cite_keys` always overwrites each hint's key, so only a real
+   lookup can put a key in the outline.
+2. A stage-4 re-run calls `_io_helpers._drop_targeted_merge`, which removes
+   stage 16's merged `candidates.jsonl`, `references.bib` and
+   `targeted_citations.json`. Otherwise those copies would shadow the fresh
+   stage-4 set for stages 5–15 on a `--from-stage` re-run of an existing run.
+   The file list is shared as `TARGETED_MERGE_FILES`.
+3. `propose_titles` now:
+   - parses with `parse_llm_json`, which tolerates code fences;
+   - passes `strip_thinking=True`;
+   - retries an empty reply once with twice the tokens, as
+     `_structured_outline` does.
+
+**Coverage directive:**
+
+4. The targeted keys no longer go into the PR4 shortlist ratio.
+   `_targeted_directives` adds a separate stage-19 directive naming the
+   planned keys the draft left out. It runs when
+   `targeted_citations.enabled` is on, independent of
+   `related_work.coverage`.
+
+**Robustness and logging:**
+
+5. The merge write is guarded. On failure, every partial file is removed
+   and stage 16 still succeeds.
+6. The log line says "already in the bibliography", not "already cited".
+7. Hints past `max_hints` are returned with a `capped` outcome, so they are
+   logged.
+
+**Documented limit:**
+
+8. Similarity proves that the proposed paper exists, not that it is the
+   right paper for the hint. The `resolve_hints` docstring now records
+   this. `targeted_citations.json` keeps the proposed title so an eval can
+   audit it. No code check was added: a name-in-title test would reject
+   true positives such as CIFAR-10 and its tech-report title.
+
+**Conventions:**
+
+9. Tests renamed to `tests/test_targeted.py`, following the CLAUDE.md rule
+   that test files mirror module names.
+
+**Verification:**
+
+- 3 new tests.
+- ruff, mypy and the reachability check are clean.
+- Unit tests: 4842 passed. The only failures are the known environment ones.
