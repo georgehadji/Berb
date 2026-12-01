@@ -1,8 +1,7 @@
 """Cyclic discovery loop — iterating on *which* result to pursue.
 
-``berb/pipeline/iterative.py`` re-runs stages 16-22 until the write-up clears a
-quality bar: it iterates on how a result is presented. Nothing iterated on the
-research direction itself. This loop does, over the epistemic state in
+The stage 18-19 refinement loop iterates on how a result is presented. Nothing
+iterated on the research direction itself. This loop does, over the epistemic state in
 :mod:`berb.research.world_model`.
 
 Each cycle:

@@ -178,7 +178,7 @@ class DiscoveryConfig:
     times, so the cost multiplier is large and deliberate. What it buys is the
     one thing the pipeline could not do: iterate on *which* research direction
     to pursue, rather than only on how the eventual result is written up
-    (`pipeline/iterative.py` covers stages 16-22).
+    (the stage 18-19 refinement loop covers that).
 
     See berb/pipeline/discovery.py and berb/research/discovery_loop.py.
     """
@@ -934,6 +934,30 @@ class LlmCascadeConfig:
 
 
 @dataclass(frozen=True)
+class RefinementConfig:
+    """Score-gated revision loop at stages 18-19 (berb/review/refinement.py).
+
+    Off by default: it multiplies review and revision LLM calls. Each round is
+    one revision plus one re-review by ``loop_personas``; the best draft seen
+    is kept, never the last.
+    """
+
+    enabled: bool = False
+    max_rounds: int = 2
+    epsilon: float = 0.25
+    loop_personas: tuple[str, ...] = ("reviewer_1", "reviewer_3", "reviewer_4")
+    reviewer_model: str = ""
+    veto_on_dropped_citations: bool = True
+
+
+@dataclass(frozen=True)
+class WritingConfig:
+    """Paper-writing quality features (PaperOrchestra-derived); each ships off."""
+
+    refinement: RefinementConfig = field(default_factory=RefinementConfig)
+
+
+@dataclass(frozen=True)
 class NadirClawConfig:
     """Prompt-complexity model routing (see berb/llm/nadirclaw_router.py).
 
@@ -990,6 +1014,7 @@ class RCConfig:
     calendar: CalendarConfig = field(default_factory=CalendarConfig)
     cascade: LlmCascadeConfig = field(default_factory=LlmCascadeConfig)
     nadirclaw: NadirClawConfig = field(default_factory=NadirClawConfig)
+    writing: WritingConfig = field(default_factory=WritingConfig)
 
     def to_dict(self) -> dict[str, Any]:
         return asdict(self)
@@ -1052,6 +1077,7 @@ class RCConfig:
         calendar_data = data.get("calendar") or {}
         cascade_data = data.get("cascade") or {}
         nadirclaw_data = data.get("nadirclaw") or {}
+        writing_data = data.get("writing") or {}
 
         return cls(
             project=ProjectConfig(name=project["name"], mode=project.get("mode", "docs-first")),
@@ -1159,6 +1185,7 @@ class RCConfig:
             calendar=_parse_calendar_config(calendar_data),
             cascade=_parse_cascade_config(cascade_data),
             nadirclaw=_parse_nadirclaw_config(nadirclaw_data),
+            writing=_parse_writing_config(writing_data),
         )
 
     @classmethod
@@ -1871,6 +1898,24 @@ def _parse_cascade_config(data: dict[str, Any]) -> LlmCascadeConfig:
         steps=tuple(steps),
         quick_eval_enabled=bool(data.get("quick_eval_enabled", True)),
         fallback_model=str(data.get("fallback_model", "") or ""),
+    )
+
+
+def _parse_writing_config(data: dict[str, Any]) -> WritingConfig:
+    ref = data.get("refinement") or {}
+    if not ref:
+        return WritingConfig()
+    default = RefinementConfig()
+    personas = ref.get("loop_personas") or default.loop_personas
+    return WritingConfig(
+        refinement=RefinementConfig(
+            enabled=bool(ref.get("enabled", False)),
+            max_rounds=max(1, _safe_int(ref.get("max_rounds"), default.max_rounds)),
+            epsilon=max(0.0, _safe_float(ref.get("epsilon"), default.epsilon)),
+            loop_personas=tuple(str(p) for p in personas),
+            reviewer_model=str(ref.get("reviewer_model", "") or ""),
+            veto_on_dropped_citations=bool(ref.get("veto_on_dropped_citations", True)),
+        )
     )
 
 

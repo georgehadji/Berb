@@ -28,8 +28,8 @@ research:
   # Cyclic discovery loop (berb/research/discovery_loop.py).
   # Iterates on WHICH research direction to pursue by re-running stages 7-15
   # across several candidate directions and promoting the winner. Distinct from
-  # pipeline/iterative.py, which iterates stages 16-22 on how a result is
-  # written up.
+  # the stage 18-19 refinement loop, which iterates on how a result is written
+  # up.
   #
   # OFF by default and expensive when on: cost scales as max_cycles x width
   # slice runs. Set budget_usd to cap it.

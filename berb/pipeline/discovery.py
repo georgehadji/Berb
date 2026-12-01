@@ -7,8 +7,8 @@ of stages 7 (SYNTHESIS) through 15 (RESEARCH_DECISION), and reads that slice's
 artifacts back as a :class:`~berb.research.discovery_loop.TaskOutcome`.
 
 Why this slice. Stages 1-6 establish the topic and the literature — they are
-per-run, not per-direction. Stages 16-23 write the paper, and
-``pipeline/iterative.py`` already loops over those. 7-15 is the part that
+per-run, not per-direction. Stages 16-23 write the paper and are not
+repeated per direction. 7-15 is the part that
 decides *what to investigate and whether it worked*, which is exactly what a
 research-direction loop has to be able to repeat.
 

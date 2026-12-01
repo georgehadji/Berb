@@ -31,14 +31,9 @@ from enum import StrEnum
 from pathlib import Path
 from typing import Any
 
+from berb.utils.json_parse import parse_llm_json
+
 logger = logging.getLogger(__name__)
-
-
-def _safe_json_loads(text: str, default: Any) -> Any:
-    """Parse JSON from an LLM response, tolerating markdown code fences."""
-    from berb.pipeline._helpers import parse_llm_json  # lazy: avoid a package import cycle
-
-    return parse_llm_json(text, default)
 
 
 class ReviewDimension(StrEnum):
@@ -292,15 +287,21 @@ class AutomatedReviewerEnsemble:
         self,
         llm_client: Any | None = None,
         personas: Sequence[ReviewerPersona] | None = None,
+        model: str | None = None,
     ) -> None:
         """Initialize reviewer ensemble.
 
         Args:
             llm_client: LLM client for generating reviews (optional, uses default if None)
             personas: reviewer subset to use (default: all of ``REVIEWER_PERSONAS``)
+            model: model override for the per-persona chat calls, e.g. a model
+                other than the writer's to reduce self-preference bias
         """
+        if personas is not None and not personas:
+            raise ValueError("personas must not be empty")
         self._personas = list(personas) if personas is not None else REVIEWER_PERSONAS
         self._llm_client = llm_client
+        self._model = model
         self._review_semaphore = asyncio.Semaphore(_REVIEW_CONCURRENCY_LIMIT)
 
     async def review_paper(
@@ -477,7 +478,7 @@ Return ONLY the JSON object, no other text.
         """Parse an LLM response's text content into a Review, falling back
         to the honestly-marked "unavailable" placeholder on empty/malformed
         content. Shared by the sync per-call path and the batch path."""
-        parsed = _safe_json_loads(content, None) if content else None
+        parsed = parse_llm_json(content, None) if content else None
         review = self._coerce_review(persona, parsed) if isinstance(parsed, dict) else None
         if review is not None:
             return review
@@ -601,6 +602,7 @@ Return ONLY the JSON object, no other text.
                         cached_prefix=f"PAPER TEXT:\n{paper_text}",
                         cache_ttl="1h",
                         max_tokens=persona.max_tokens,
+                        **({"model": self._model} if self._model else {}),
                     )
                 content = response.content if hasattr(response, "content") else str(response)
             except Exception as exc:  # noqa: BLE001

@@ -138,14 +138,6 @@ def _read_best_analysis(run_dir: Path) -> str:
     return ""
 
 
-def _model_is_text_only(llm: LLMClient) -> bool:
-    """True only when the catalogue says the client's model has no vision."""
-    from berb.llm.vision import model_supports_vision
-
-    model = getattr(getattr(llm, "config", None), "primary_model", None)
-    return bool(model) and model_supports_vision(model) is False
-
-
 def _chat_with_prompt(
     llm: LLMClient,
     system_prompt: str,
@@ -173,16 +165,14 @@ def _chat_with_prompt(
             calls in one stage) marked with a provider-side cache_control
             breakpoint. See `LLMClient.chat`'s docstring for the mechanic.
         cache_ttl: "5m" (default) or "1h" — see `LLMClient.chat`.
-        images: Image files attached to the user message. Dropped (with one
-            warning) when the model is catalogued as text-only, so a
-            text-only model never raises `VisionUnsupportedError`.
+        images: Image files attached to the user message. `LLMClient.chat`
+            refuses text-only models per model in its fallback chain, so
+            callers that can live without the images must catch the
+            failure and retry text-only.
     """
     messages: list[dict[str, Any]] = []
     if system_prompt:
         messages.append({"role": "system", "content": system_prompt})
-    if images and _model_is_text_only(llm):
-        logger.warning("Dropping %d image(s): model is text-only", len(images))
-        images = ()
     if images:
         from berb.llm.vision import image_message
 

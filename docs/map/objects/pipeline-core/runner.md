@@ -29,12 +29,11 @@ Citations: as above.
 ## Connected to
 
 - **owns:** event log writing, pivot recursion, level scheduling.
-- **joins:** [[stage]], [[contract]] (`depends_on`), [[executor]], [[checkpoint]], discovery loop (`pipeline/discovery.py`), `pipeline/iterative.py`.
-- **looks-like-but-is-not:** `pipeline/iterative.py`, which loops stages 16-22 by calling `execute_pipeline` itself (`iterative.py:334,342,387`).
+- **joins:** [[stage]], [[contract]] (`depends_on`), [[executor]], [[checkpoint]], discovery loop (`pipeline/discovery.py`), `pipeline/iterative.py` (rollback helpers only).
 
 ## If you change this
 
-- **Hits:** every caller of `execute_pipeline`: `cli.py:413` (`cmd_run`, i.e. `berb run`, incl. `--resume`) and `cli.py:1004` (`cmd_literature`, stages 1-8), `server/routes/pipeline.py:121`, `pipeline/iterative.py`, `pipeline/discovery.py:113`, and its own recursion at `runner.py:628,659,697`. Changing the signature or the return value hits all of them.
+- **Hits:** every caller of `execute_pipeline`: `cli.py:413` (`cmd_run`, i.e. `berb run`, incl. `--resume`) and `cli.py:1004` (`cmd_literature`, stages 1-8), `server/routes/pipeline.py:121`, `pipeline/discovery.py:113`, and its own recursion at `runner.py:628,659,697`. Changing the signature or the return value hits all of them.
 - **Hits:** `tests/test_berb_runner.py`.
 - **Does not hit:** what a stage does or how outputs are validated; that is [[executor]] and [[contract]].
 - **Watch:** `to_stage` and `_pivot_depth` exist for the discovery loop and pivots; they are internal-use parameters.

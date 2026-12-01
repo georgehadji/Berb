@@ -289,6 +289,16 @@ class RefinementConfig:
   `TestQualityGateEnsembleVeto` does (`test_berb_executor.py:2124`).
 - Disabled path: byte-identical output to today.
 
+### Status
+
+**Implemented, uncommitted** (same branch as PR1). Deviations from the spec:
+- `berb/pipeline/stage_impls/_refinement.py` holds the stage glue (ensemble build, `reviews.json` round trip, guard, `run_refinement_loop`); `_review.py` stays thin.
+- Stage 19's body is wrapped in a nested `_revise_once(draft, reviews, *, strict)`; legacy path calls it once, byte-identical when `writing.refinement.enabled` is false.
+- `RevisionRejected` is named `RevisionRejectedError` (ruff N818).
+- A vetoed candidate skips the re-review call; the dropped-citation veto uses `known_keys` from `references.bib`.
+- `reviewer_model` is a `model=` ctor argument on `AutomatedReviewerEnsemble`.
+- `experiment/visualize.py` now reads `stage-19/revision_log.json` (review finding #3).
+
 ### 2.6 Not in scope
 
 Any change to stage 20 gate semantics, `quality_threshold` or
