@@ -280,6 +280,22 @@ def test_stage16_failed_merge_write_leaves_no_partial_set(tmp_path: Path, monkey
     # The outline names no key that never reached a bibliography.
     assert "krizhevsky2009multiple" not in (stage / "outline.md").read_text(encoding="utf-8")
     assert "krizhevsky2009multiple" not in (stage / "outline.json").read_text(encoding="utf-8")
+    # The lookup log survives for audit; the unmerged hit carries no key.
+    assert "targeted_citations.json" in result.artifacts
+    log = json.loads((stage / "targeted_citations.json").read_text(encoding="utf-8"))
+    assert log[0]["outcome"] == "resolved" and log[0]["cite_key"] is None
+
+
+def test_stage16_failed_lookup_still_writes_the_outline(tmp_path: Path, monkeypatch) -> None:
+    def boom(*args: object, **kwargs: object) -> tuple[()]:
+        raise RuntimeError("lookup down")
+
+    monkeypatch.setattr(pw, "_resolve_citation_hints", boom)
+    run, stage = _run(tmp_path)
+    result = _stage16(run, stage, _config(tmp_path), _LLM(json.dumps(PLAN)))
+    assert result.artifacts[0] == "outline.md"
+    assert "targeted_citations.json" not in result.artifacts
+    assert not (stage / "targeted_citations.json").exists()
 
 
 def test_stage4_rerun_drops_the_stage16_merge(tmp_path: Path) -> None:
