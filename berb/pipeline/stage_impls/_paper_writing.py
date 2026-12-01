@@ -5,7 +5,7 @@ from __future__ import annotations
 import json
 import logging
 import re
-from collections.abc import Sequence
+from collections.abc import Mapping, Sequence
 from pathlib import Path
 from typing import Any
 
@@ -23,6 +23,7 @@ from berb.integrity import (
     split_sentences,
 )
 from berb.integrity import VerifiedEvidenceRegistry as _IntegrityRegistry  # noqa: N814
+from berb.integrity.findings import Finding
 from berb.llm.client import LLMClient
 from berb.pipeline._domain import _detect_domain
 from berb.pipeline._helpers import (
@@ -41,6 +42,7 @@ from berb.pipeline.contracts import StageContract
 from berb.pipeline.registry import register_stage
 from berb.pipeline.stages import Stage, StageStatus
 from berb.prompts import PromptManager
+from berb.writing import paper_plan as _pp
 from berb.writing import reference_digest as _rd
 from berb.writing.anti_ai import AntiAIEncoder
 
@@ -77,6 +79,7 @@ def _execute_paper_outline(
         include_experiment_data=True,
     )
 
+    plan_result: tuple[_pp.PaperPlan, tuple[Finding, ...]] | None = None
     if llm is not None:
         _pm = prompts or PromptManager()
         # IMP-20: Pass academic style guide block for outline stage
@@ -85,47 +88,153 @@ def _execute_paper_outline(
         except (KeyError, Exception):
             _asg = ""
         _overlay = _get_evolution_overlay(run_dir, "paper_outline")
-        sp = _pm.for_stage(
-            "paper_outline",
-            evolution_overlay=_overlay,
-            preamble=preamble,
-            topic_constraint=_pm.block("topic_constraint", topic=config.research.topic),
-            feedback="",
-            analysis=analysis,
-            decision=decision,
-            academic_style_guide=_asg,
-        )
-        resp = _chat_with_prompt(
-            llm,
-            sp.system,
-            sp.user,
-            json_mode=sp.json_mode,
-            max_tokens=sp.max_tokens,
-        )
-        outline = resp.content
-        # Reasoning models may consume all tokens on CoT — retry with more
-        if not outline.strip() and sp.max_tokens:
-            logger.warning("Empty outline from LLM — retrying with 2x tokens")
+        _prompt_vars: dict[str, Any] = {
+            "evolution_overlay": _overlay,
+            "preamble": preamble,
+            "topic_constraint": _pm.block("topic_constraint", topic=config.research.topic),
+            "feedback": "",
+            "analysis": analysis,
+            "decision": decision,
+            "academic_style_guide": _asg,
+        }
+        if config.writing.outline.structured:
+            try:
+                plan_result = _structured_outline(llm, _pm, run_dir, _prompt_vars)
+            except Exception:  # noqa: BLE001 - optional; the markdown outline below still runs
+                logger.warning("Stage 16: structured outline failed", exc_info=True)
+        if plan_result is not None:
+            outline = plan_result[0].render_markdown()
+        else:
+            sp = _pm.for_stage("paper_outline", **_prompt_vars)
             resp = _chat_with_prompt(
                 llm,
                 sp.system,
                 sp.user,
                 json_mode=sp.json_mode,
-                max_tokens=sp.max_tokens * 2,
+                max_tokens=sp.max_tokens,
             )
             outline = resp.content
-        if not outline.strip():
-            logger.warning("LLM returned empty outline — using default")
-            outline = _default_paper_outline(config.research.topic)
+            # Reasoning models may consume all tokens on CoT — retry with more
+            if not outline.strip() and sp.max_tokens:
+                logger.warning("Empty outline from LLM — retrying with 2x tokens")
+                resp = _chat_with_prompt(
+                    llm,
+                    sp.system,
+                    sp.user,
+                    json_mode=sp.json_mode,
+                    max_tokens=sp.max_tokens * 2,
+                )
+                outline = resp.content
+            if not outline.strip():
+                logger.warning("LLM returned empty outline — using default")
+                outline = _default_paper_outline(config.research.topic)
     else:
         outline = _default_paper_outline(config.research.topic)
     (stage_dir / "outline.md").write_text(outline, encoding="utf-8")
+    artifacts = ["outline.md"]
+    # A --from-stage re-run must not leave an earlier plan for stage 17 to read.
+    for _stale in ("outline.json", "outline_findings.json"):
+        (stage_dir / _stale).unlink(missing_ok=True)
+    if plan_result is not None:
+        plan, findings = plan_result
+        (stage_dir / "outline.json").write_text(plan.model_dump_json(indent=2), encoding="utf-8")
+        artifacts.append("outline.json")
+        if findings:
+            (stage_dir / "outline_findings.json").write_text(
+                json.dumps([f.to_dict() for f in findings], indent=2), encoding="utf-8"
+            )
+            artifacts.append("outline_findings.json")
+        logger.info(
+            "Stage 16: structured outline — %d sections, %d finding(s)",
+            len(plan.sections),
+            len(findings),
+        )
     return StageResult(
         stage=Stage.PAPER_OUTLINE,
         status=StageStatus.DONE,
-        artifacts=("outline.md",),
+        artifacts=tuple(artifacts),
         evidence_refs=("stage-16/outline.md",),
     )
+
+
+def _load_outline_plan(run_dir: Path) -> _pp.PaperPlan | None:
+    """Stage 16's ``outline.json``, or ``None`` when absent or invalid (fail open)."""
+    text = _read_prior_artifact(run_dir, "outline.json")
+    if not text:
+        return None
+    try:
+        return _pp.PaperPlan.model_validate_json(text)
+    except ValueError:  # pydantic.ValidationError subclasses ValueError
+        logger.warning("Stage 17: outline.json invalid — using outline.md", exc_info=True)
+        return None
+
+
+def _stage14_figure_inventory(run_dir: Path) -> dict[str, _pp.FigureRef]:
+    """Rendered stage-14 figures, newest iteration first (the charts stage 22 copies).
+
+    Prefers the FigureAgent manifest (ids, titles, captions); falls back to the
+    chart files themselves, keyed by file stem.
+    """
+    for s14 in sorted(run_dir.glob("stage-14*"), key=_stage_rank, reverse=True):
+        for name in ("figure_plan_final.json", "figure_plan.json"):
+            path = s14 / name
+            data = _safe_json_loads(path.read_text(encoding="utf-8"), {}) if path.is_file() else {}
+            entries = data.get("manifest") if isinstance(data, dict) else None
+            refs = {
+                str(e["figure_id"]): _pp.FigureRef(
+                    figure_id=str(e["figure_id"]),
+                    file=Path(str(e["file_path"])).name,
+                    title=str(e.get("title") or ""),
+                    caption=str(e.get("caption") or ""),
+                    section=str(e.get("paper_section") or e.get("section") or ""),
+                )
+                for e in (entries if isinstance(entries, list) else [])
+                if isinstance(e, dict) and e.get("figure_id") and e.get("file_path")
+            }
+            if refs:
+                return refs
+        charts = sorted((s14 / "charts").glob("*.png")) if (s14 / "charts").is_dir() else []
+        if charts:
+            return {
+                p.stem: _pp.FigureRef(p.stem, p.name, p.stem.replace("_", " ").title())
+                for p in charts
+            }
+    return {}
+
+
+def _structured_outline(
+    llm: LLMClient,
+    pm: PromptManager,
+    run_dir: Path,
+    prompt_vars: dict[str, Any],
+) -> tuple[_pp.PaperPlan, tuple[Finding, ...]] | None:
+    """Ask for a JSON plan; retry once with the validation error. ``None`` = use markdown."""
+    from pydantic import ValidationError
+
+    from berb.prompts import SECTION_WORD_TARGETS
+    from berb.utils.json_parse import parse_llm_json
+
+    figures = _stage14_figure_inventory(run_dir)
+    figure_list = "\n".join(
+        f"- {r.figure_id}: {r.title or r.file} (suggested section: {r.section or 'any'})"
+        for r in figures.values()
+    )
+    sp = pm.for_stage("paper_outline_structured", figures=figure_list or "(none)", **prompt_vars)
+    user = sp.user
+    for attempt in (1, 2):
+        resp = _chat_with_prompt(llm, sp.system, user, json_mode=True, max_tokens=sp.max_tokens)
+        try:
+            plan = _pp.PaperPlan.model_validate(parse_llm_json(resp.content, None))
+        except ValidationError as exc:
+            logger.warning("Stage 16: structured outline attempt %d invalid: %s", attempt, exc)
+            user = (
+                f"{sp.user}\n\nYour previous reply failed validation:\n{str(exc)[:2000]}\n"
+                "Return a corrected JSON object."
+            )
+            continue
+        return _pp.validate_plan(plan, figures, SECTION_WORD_TARGETS)
+    logger.warning("Stage 16: structured outline invalid twice — using the markdown outline")
+    return None
 
 
 def _collect_raw_experiment_metrics(run_dir: Path) -> tuple[str, bool]:
@@ -331,6 +440,8 @@ def _write_paper_sections(
     outline: str,
     model_name: str = "",
     related_work_instruction: str = "",
+    outline_parts: Sequence[str] | None = None,
+    plan_figures: bool = False,
 ) -> str:
     """Write a conference-grade paper in 3 sequential LLM calls.
 
@@ -340,7 +451,22 @@ def _write_paper_sections(
 
     Each call receives prior sections for coherence. *related_work_instruction*
     (reference digests, ``writing.related_work.grounded``) goes to call 1 only.
+    *outline_parts* (``writing.outline.structured``) gives each call its own
+    slice of the plan instead of the whole *outline*; with *plan_figures* the
+    plan's per-section figure assignments replace the "2 figures in Results"
+    rule.
     """
+    out1, out2, out3 = outline_parts or (outline, outline, outline)
+    _results_figures = (
+        "   - Embed the figures the outline assigns to each section, using markdown image "
+        "syntax exactly as given there. Figures MUST be referenced in text: "
+        "'As shown in Figure 1, ...'\n"
+        if plan_figures
+        else "   - MUST include at least 2 figures using markdown image syntax: "
+        "![Caption](charts/filename.png)\n"
+        "     One figure MUST be a performance comparison chart. Figures MUST be referenced "
+        "     in text: 'As shown in Figure 1, ...'\n"
+    )
     # Render writing_structure block for injection
     try:
         _writing_structure = pm.block("writing_structure")
@@ -499,7 +625,7 @@ def _write_paper_sections(
         "paper organization paragraph. MUST cite 8-12 references.\n"
         "4. **Related Work** (600-800 words): organized into 3-4 thematic subsections, each discussing "
         "4-5 papers with proper citations. Compare approaches, identify limitations, position this work.\n\n"
-        f"Outline:\n{outline}\n\n"
+        f"Outline:\n{out1}\n\n"
         "Output markdown with ## headers. Do NOT include a References section.\n"
         "IMPORTANT: Start DIRECTLY with '## Title'. Do NOT include any preamble, "
         "data verification, condition listing, or metric enumeration before the title. "
@@ -573,7 +699,7 @@ def _write_paper_sections(
         "METHOD NAMES IN TABLES: Use SHORT abbreviations (4-8 chars) for method names "
         "in tables. Define abbreviation mappings in a footnote. "
         "NEVER put method names longer than 20 characters in table cells.\n\n"
-        f"Outline:\n{outline}\n\n"
+        f"Outline:\n{out2}\n\n"
         "Output markdown with ## headers. Continue from where Part 1 ended."
     )
     try:
@@ -630,9 +756,7 @@ def _write_paper_sections(
         "   - Follow with a PER-REGIME table (Table 2) breaking down by easy/hard regimes.\n"
         "   - Include a STATISTICAL COMPARISON table (Table 3): paired t-tests between key methods.\n"
         "   - NEVER dump raw per-seed numbers in the main text. Aggregate first, then discuss.\n"
-        "   - MUST include at least 2 figures using markdown image syntax: ![Caption](charts/filename.png)\n"
-        "     One figure MUST be a performance comparison chart. Figures MUST be referenced "
-        "     in text: 'As shown in Figure 1, ...'\n"
+        f"{_results_figures}"
         "8. **Discussion** (400-600 words): interpretation of key findings, unexpected results, "
         "comparison with prior work (CITE 3-5 papers here!), practical implications.\n"
         "9. **Limitations** (200-300 words): honest assessment of scope, dataset, methodology. "
@@ -642,7 +766,7 @@ def _write_paper_sections(
         "Suggest 2-3 concrete future directions in 1-2 sentences. "
         "Do NOT repeat any specific numbers from Results. Do NOT restate the abstract. "
         "A good conclusion is SHORT and forward-looking.\n\n"
-        f"Outline:\n{outline}\n\n"
+        f"Outline:\n{out3}\n\n"
         "CRITICAL FORMATTING RULES FOR ALL SECTIONS:\n"
         "- Write as FLOWING PROSE paragraphs, NOT bullet-point lists\n"
         "- NEVER dump raw metric paths like 'config/method_name/seed_3/primary_metric'\n"
@@ -748,6 +872,7 @@ def _validate_draft_quality(
     draft: str,
     stage_dir: Path | None = None,
     extra_directives: Sequence[str] = (),
+    word_targets: Mapping[str, tuple[int, int]] | None = None,
 ) -> dict[str, Any]:
     """Validate a paper draft for section balance and prose quality.
 
@@ -755,6 +880,9 @@ def _validate_draft_quality(
     1. Per-section word count vs ``SECTION_WORD_TARGETS``.
     2. Bullet-point / numbered-list density per section.
     3. Largest-to-smallest main-section word-count ratio.
+
+    *word_targets* (canonical heading -> range, from a structured outline)
+    override ``SECTION_WORD_TARGETS`` for those sections.
 
     *extra_directives* (e.g. citation coverage) are appended to
     ``revision_directives`` and listed in ``overall_warnings``.
@@ -765,6 +893,7 @@ def _validate_draft_quality(
     """
     from berb.prompts import _SECTION_TARGET_ALIASES, SECTION_WORD_TARGETS
 
+    targets = {**SECTION_WORD_TARGETS, **(word_targets or {})}
     _heading_re = re.compile(r"^(#{1,4})\s+(.+)$", re.MULTILINE)
     matches = list(_heading_re.finditer(draft))
 
@@ -813,15 +942,15 @@ def _validate_draft_quality(
         # BUG-24: Include subsection words in the parent's word count
         word_count = len(body.split()) + _subsection_words.get(heading_lower, 0)
         canon = heading_lower
-        if canon not in SECTION_WORD_TARGETS:
+        if canon not in targets:
             canon = _SECTION_TARGET_ALIASES.get(heading_lower, "")
         entry: dict[str, Any] = {
             "heading": sec["heading"],
             "word_count": word_count,
             "canonical": canon,
         }
-        if canon and canon in SECTION_WORD_TARGETS:
-            lo, hi = SECTION_WORD_TARGETS[canon]
+        if canon and canon in targets:
+            lo, hi = targets[canon]
             entry["target"] = [lo, hi]
             if word_count < int(lo * 0.7):
                 overall_warnings.append(
@@ -1529,6 +1658,10 @@ def _execute_paper_draft(
     prompts: PromptManager | None = None,
 ) -> StageResult:
     outline = _read_prior_artifact(run_dir, "outline.md") or ""
+    # PR5: stage 16 writes outline.json only under writing.outline.structured.
+    plan = _load_outline_plan(run_dir)
+    plan_figures = _stage14_figure_inventory(run_dir) if plan is not None else {}
+    plan_assigns_figures = plan is not None and any(s.figure_ids for s in plan.sections)
     preamble = _build_context_preamble(
         config,
         run_dir,
@@ -2130,7 +2263,10 @@ def _execute_paper_draft(
         if _fa_descriptions:
             break
 
-    if _fa_descriptions:
+    if plan_assigns_figures:
+        # PR5: the outline slices embed each figure in its section instead.
+        logger.info("Stage 17: outline assigns figures per section; figure list not injected")
+    elif _fa_descriptions:
         exp_metrics_instruction += "\n\n" + _fa_descriptions
         logger.info("Stage 17: Injected FigureAgent figure descriptions into paper draft prompt")
     else:
@@ -2349,59 +2485,21 @@ def _execute_paper_draft(
         _pm = prompts or PromptManager()
         topic_constraint = _pm.block("topic_constraint", topic=config.research.topic)
 
-        # EXPERIMENTAL, opt-in only (BERB_EXPERIMENTAL_PARALLEL_WRITER=1): an
-        # alternate drafting path (berb/writing/parallel_writer.py) that writes
-        # sections concurrently instead of the 3 sequential calls below. NOT
-        # the default: it plans a fixed 7-section structure regardless of the
-        # actual outline (no adapter exists to translate Berb's rich per-section
-        # word-count/citation instructions into its dict-outline format), so
-        # quality is lower than the sequential path. Any failure falls back
-        # to the sequential path below — this must never break the pipeline.
-        draft: str | None = None
-        import os as _os_pw
-
-        if _os_pw.environ.get("BERB_EXPERIMENTAL_PARALLEL_WRITER", "").strip() in (
-            "1",
-            "true",
-        ):
-            try:
-                import asyncio as _asyncio_pw
-
-                from berb.writing.parallel_writer import ParallelSectionWriter
-
-                logger.warning(
-                    "Stage 17: BERB_EXPERIMENTAL_PARALLEL_WRITER enabled — using "
-                    "experimental parallel drafting path (fixed 7-section structure, "
-                    "lower fidelity than the default sequential path)"
-                )
-                _parallel_writer = ParallelSectionWriter(llm_client=llm)
-                _parallel_paper = _asyncio_pw.run(
-                    _parallel_writer.write_sections_parallel({"outline_text": outline})
-                )
-                if _parallel_paper.sections:
-                    draft = _parallel_paper.to_markdown()
-            except Exception as _pw_exc:  # noqa: BLE001
-                logger.warning(
-                    "Stage 17: Experimental parallel writer failed (%s) — "
-                    "falling back to sequential drafting",
-                    _pw_exc,
-                )
-                draft = None
-
         # --- Section-by-section writing (3 calls) for conference-grade depth ---
-        if draft is None:
-            draft = _write_paper_sections(
-                llm=llm,
-                pm=_pm,
-                run_dir=run_dir,
-                preamble=preamble,
-                topic_constraint=topic_constraint,
-                exp_metrics_instruction=exp_metrics_instruction,
-                citation_instruction=citation_instruction,
-                outline=outline,
-                model_name=config.llm.primary_model,
-                related_work_instruction=related_work_instruction,
-            )
+        draft = _write_paper_sections(
+            llm=llm,
+            pm=_pm,
+            run_dir=run_dir,
+            preamble=preamble,
+            topic_constraint=topic_constraint,
+            exp_metrics_instruction=exp_metrics_instruction,
+            citation_instruction=citation_instruction,
+            outline=outline,
+            model_name=config.llm.primary_model,
+            related_work_instruction=related_work_instruction,
+            outline_parts=_pp.call_slices(plan, plan_figures) if plan is not None else None,
+            plan_figures=plan_assigns_figures,
+        )
 
         # R7: Strip LLM-generated References section — it often fabricates arXiv IDs.
         import re as _re_r7
@@ -2522,7 +2620,12 @@ Generated: {_utcnow_iso()}
         if _rw_cfg.coverage
         else []
     )
-    _validate_draft_quality(draft, stage_dir=stage_dir, extra_directives=_coverage)
+    _validate_draft_quality(
+        draft,
+        stage_dir=stage_dir,
+        extra_directives=_coverage,
+        word_targets=_pp.word_targets(plan) if plan is not None else None,
+    )
 
     return StageResult(
         stage=Stage.PAPER_DRAFT,
