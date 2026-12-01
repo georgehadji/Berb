@@ -360,6 +360,15 @@ Any change to stage 20 gate semantics, `quality_threshold` or
     artifacts, for ground-truth citation F1. PaperWritingBench is not
     released.
 
+### Status (implemented, uncommitted)
+
+- Shipped: `berb/benchmarks/paper_quality.py` (`citation_prf` with P0/P1 recall, DOI > arXiv > title
+  matching, order-swapped `sxs` judge, Wilson summary) and `berb eval citations|sxs [--dry-run]`.
+- Deferred: LLM P0/P1 classifier, literature-review rubric, `berb eval ab` re-execution runner,
+  frozen-run corpus. The metrics and judge are the parts every later PR needs; the A/B runner
+  needs a frozen corpus decision first.
+- `berb.assessor` NOT deleted (open decision, revisit date is 2026-12-01).
+
 ### 3.3 Assessor decision
 
 - `berb.assessor` is up for revisit on **2026-12-01** (strike 1,
