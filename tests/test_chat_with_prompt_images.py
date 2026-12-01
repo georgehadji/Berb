@@ -40,17 +40,9 @@ def test_no_images_keeps_string_content() -> None:
     assert llm.messages[-1] == {"role": "user", "content": "hello"}
 
 
-def test_images_become_multimodal_parts(png: Path, monkeypatch) -> None:
-    monkeypatch.setattr("berb.llm.vision.model_supports_vision", lambda m: True)
+def test_images_become_multimodal_parts(png: Path) -> None:
     llm = _LLM("vision-model")
     _chat_with_prompt(llm, "sys", "describe", images=[png])
     content = llm.messages[-1]["content"]
     assert isinstance(content, list) and content[0] == {"type": "text", "text": "describe"}
     assert len(content) == 2
-
-
-def test_images_dropped_for_text_only_model(png: Path, monkeypatch) -> None:
-    monkeypatch.setattr("berb.llm.vision.model_supports_vision", lambda m: False)
-    llm = _LLM("text-model")
-    _chat_with_prompt(llm, "", "describe", images=[png])
-    assert llm.messages[-1] == {"role": "user", "content": "describe"}

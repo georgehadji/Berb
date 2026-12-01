@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import pytest
 
-from berb.pipeline._helpers import parse_llm_json
+from berb.utils.json_parse import parse_llm_json
 
 
 @pytest.mark.parametrize(
@@ -25,7 +25,7 @@ def test_returns_default_on_failure(text: str) -> None:
     assert parse_llm_json(text, "dflt") == "dflt"
 
 
-def test_ensemble_wrapper_delegates() -> None:
-    from berb.review.ensemble import _safe_json_loads
+def test_pipeline_helpers_reexports_the_same_function() -> None:
+    from berb.pipeline import _helpers
 
-    assert _safe_json_loads("```json\n[1]\n```", None) == [1]
+    assert _helpers.parse_llm_json is parse_llm_json

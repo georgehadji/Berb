@@ -786,19 +786,18 @@ def generate_all_charts(
         except (json.JSONDecodeError, OSError):
             pass
 
-    # 3. Iteration scores
-    iter_path = run_dir / "iteration_summary.json"
+    # 3. Refinement scores (stage 19 revision_log.json: baseline, then each scored round)
+    iter_path = run_dir / "stage-19" / "revision_log.json"
     if iter_path.exists():
         try:
-            iter_data = json.loads(iter_path.read_text(encoding="utf-8"))
-            scores = iter_data.get("iteration_scores", [])
-            threshold = iter_data.get("quality_threshold", 7.0)
-            path = plot_iteration_scores(
-                scores, output_dir / "iteration_scores.png", threshold=threshold
-            )
+            log = json.loads(iter_path.read_text(encoding="utf-8"))
+            scores = [log["baseline"]["overall"]] + [
+                r["after"]["overall"] for r in log.get("rounds", []) if r.get("after")
+            ]
+            path = plot_iteration_scores(scores, output_dir / "iteration_scores.png")
             if path:
                 generated.append(path)
-        except (json.JSONDecodeError, OSError):
+        except (json.JSONDecodeError, OSError, KeyError, TypeError):
             pass
 
     logger.info("Generated %d chart(s) in %s", len(generated), output_dir)

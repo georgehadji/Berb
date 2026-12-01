@@ -27,7 +27,7 @@ from __future__ import annotations
 import difflib
 import json
 import re
-from collections.abc import Callable, Sequence
+from collections.abc import Callable, Collection, Sequence
 from dataclasses import dataclass
 from typing import Final
 
@@ -71,24 +71,31 @@ def _extract_numbers(text: str) -> set[str]:
     return {_normalize_number(tok) for tok in _RE_NUMBER_TOKEN.findall(text[:_MAX_SCAN_CHARS])}
 
 
-def _extract_citation_keys(text: str) -> set[str]:
+def _extract_citation_keys(text: str, known_keys: Collection[str] | None = None) -> set[str]:
     keys: set[str] = set()
     for m in _RE_CITE_KEYS.finditer(text[:_MAX_SCAN_CHARS]):
         for key in m.group(1).split(","):
             stripped = key.strip()
             if stripped:
                 keys.add(stripped)
-    keys.update(_RE_BRACKET_CITE_KEYS.findall(text[:_MAX_SCAN_CHARS]))
+    bracket = set(_RE_BRACKET_CITE_KEYS.findall(text[:_MAX_SCAN_CHARS]))
+    keys.update(bracket if known_keys is None else bracket & set(known_keys))
     return keys
 
 
-def conserved_tokens(before: str, after: str) -> tuple[Finding, ...]:
+def conserved_tokens(
+    before: str, after: str, *, known_keys: Collection[str] | None = None
+) -> tuple[Finding, ...]:
     """Numeric literals and citation keys present in *before* but missing
     from *after*. Pure, total, never raises. One finding per dropped token
     — this is deliberately granular (matches the per-item locator style
     used by ``berb.literature.retraction.screen_bibliography``) rather than
     one aggregate finding, so each drop can be independently reviewed or
     acknowledged.
+
+    ``[key2020word]`` bracket citations are tracked as well as LaTeX cite commands.
+    Pass *known_keys* (the run's bibliography keys) to ignore bracketed tokens
+    that are not real citations.
     """
     findings: list[Finding] = []
 
@@ -108,7 +115,9 @@ def conserved_tokens(before: str, after: str) -> tuple[Finding, ...]:
             )
         )
 
-    dropped_keys = sorted(_extract_citation_keys(before) - _extract_citation_keys(after))
+    dropped_keys = sorted(
+        _extract_citation_keys(before, known_keys) - _extract_citation_keys(after, known_keys)
+    )
     for key in dropped_keys:
         findings.append(
             Finding(

@@ -20,3 +20,8 @@ def test_personas_subset_is_used() -> None:
 def test_personas_by_id_unknown_raises() -> None:
     with pytest.raises(KeyError):
         personas_by_id(["reviewer_1", "nope"])
+
+
+def test_empty_personas_rejected() -> None:
+    with pytest.raises(ValueError):
+        AutomatedReviewerEnsemble(personas=[])

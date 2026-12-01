@@ -74,6 +74,19 @@ def test_bracket_citation_reordered_is_clean() -> None:
     assert conserved_tokens(before, after) == ()
 
 
+def test_known_keys_filters_non_citation_brackets() -> None:
+    before = "See [he2016deep] and [Model2024v2]."
+    after = "See [he2016deep]."
+    assert conserved_tokens(before, after, known_keys={"he2016deep"}) == ()
+    assert [f.locator for f in conserved_tokens(before, after)] == ["Model2024v2"]
+
+
+def test_known_keys_still_flags_dropped_known_key() -> None:
+    before = "See [he2016deep]."
+    findings = conserved_tokens(before, "See nothing.", known_keys={"he2016deep"})
+    assert [f.locator for f in findings] == ["he2016deep"]
+
+
 def test_pure_reordering_is_clean() -> None:
     before = "First, accuracy improved by 62%. Second, latency dropped by 10%."
     after = "Latency dropped by 10%. Accuracy also improved by 62%."
