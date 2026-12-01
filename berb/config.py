@@ -951,10 +951,29 @@ class RefinementConfig:
 
 
 @dataclass(frozen=True)
+class RelatedWorkConfig:
+    """Stage 17 Related Work grounding and coverage (berb/writing/reference_digest.py).
+
+    ``grounded`` adds a per-reference GIST (stage-06 card findings/method or the
+    abstract) to the Introduction + Related Work call. ``coverage`` turns a
+    shortfall against the stage-5 shortlist into a stage-19 revision
+    directive; it is never a gate. Both ship off.
+    """
+
+    grounded: bool = False
+    coverage: bool = False
+    gist_chars: int = 500
+    max_digest_refs: int = 40
+    min_shortlist_coverage: float = 0.5
+    min_related_work_cites: int = 15
+
+
+@dataclass(frozen=True)
 class WritingConfig:
     """Paper-writing quality features (PaperOrchestra-derived); each ships off."""
 
     refinement: RefinementConfig = field(default_factory=RefinementConfig)
+    related_work: RelatedWorkConfig = field(default_factory=RelatedWorkConfig)
 
 
 @dataclass(frozen=True)
@@ -1920,22 +1939,45 @@ def _parse_cascade_config(data: dict[str, Any]) -> LlmCascadeConfig:
 
 
 def _parse_writing_config(data: dict[str, Any]) -> WritingConfig:
-    ref = data.get("refinement") or {}
-    if not ref:
-        return WritingConfig()
+    return WritingConfig(
+        refinement=_parse_refinement_config(data.get("refinement") or {}),
+        related_work=_parse_related_work_config(data.get("related_work") or {}),
+    )
+
+
+def _parse_refinement_config(ref: dict[str, Any]) -> RefinementConfig:
     default = RefinementConfig()
+    if not ref:
+        return default
     personas = ref.get("loop_personas") or default.loop_personas
     if isinstance(personas, str):
         personas = (personas,)
-    return WritingConfig(
-        refinement=RefinementConfig(
-            enabled=bool(ref.get("enabled", False)),
-            max_rounds=max(1, _safe_int(ref.get("max_rounds"), default.max_rounds)),
-            epsilon=max(0.0, _safe_float(ref.get("epsilon"), default.epsilon)),
-            loop_personas=tuple(str(p) for p in personas),
-            reviewer_model=str(ref.get("reviewer_model", "") or ""),
-            veto_on_dropped_citations=bool(ref.get("veto_on_dropped_citations", True)),
-        )
+    return RefinementConfig(
+        enabled=bool(ref.get("enabled", False)),
+        max_rounds=max(1, _safe_int(ref.get("max_rounds"), default.max_rounds)),
+        epsilon=max(0.0, _safe_float(ref.get("epsilon"), default.epsilon)),
+        loop_personas=tuple(str(p) for p in personas),
+        reviewer_model=str(ref.get("reviewer_model", "") or ""),
+        veto_on_dropped_citations=bool(ref.get("veto_on_dropped_citations", True)),
+    )
+
+
+def _parse_related_work_config(rw: dict[str, Any]) -> RelatedWorkConfig:
+    d = RelatedWorkConfig()
+    if not rw:
+        return d
+    return RelatedWorkConfig(
+        grounded=bool(rw.get("grounded", False)),
+        coverage=bool(rw.get("coverage", False)),
+        gist_chars=max(50, _safe_int(rw.get("gist_chars"), d.gist_chars)),
+        max_digest_refs=max(1, _safe_int(rw.get("max_digest_refs"), d.max_digest_refs)),
+        min_shortlist_coverage=min(
+            1.0,
+            max(0.0, _safe_float(rw.get("min_shortlist_coverage"), d.min_shortlist_coverage)),
+        ),
+        min_related_work_cites=max(
+            0, _safe_int(rw.get("min_related_work_cites"), d.min_related_work_cites)
+        ),
     )
 
 
