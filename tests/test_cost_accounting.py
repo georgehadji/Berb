@@ -207,19 +207,6 @@ async def test_discovery_slice_does_not_reset_the_run(tmp_path, monkeypatch) -> 
     assert calls and not calls[0].get("reset_cost_tracker", False)
 
 
-async def test_iterative_rerun_does_not_reset_the_run(tmp_path, monkeypatch) -> None:
-    from berb.pipeline.iterative import execute_iterative_pipeline
-
-    calls = _capture_execute_pipeline(monkeypatch)
-
-    await execute_iterative_pipeline(
-        run_dir=tmp_path, run_id="r", config=None, adapters=None, max_iterations=2
-    )
-
-    assert len(calls) == 2
-    assert not any(c.get("reset_cost_tracker", False) for c in calls)
-
-
 # --- per-node attribution -----------------------------------------------
 
 

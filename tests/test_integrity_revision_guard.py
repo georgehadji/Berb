@@ -54,6 +54,26 @@ def test_multi_key_cite_all_tracked() -> None:
     assert {f.locator for f in findings} == {"b2021", "c2022"}
 
 
+def test_dropped_bracket_citation_key_is_flagged() -> None:
+    before = "Prior work [he2016deep] showed this [smith2020attention]."
+    after = "Prior work [he2016deep] showed this."
+    findings = conserved_tokens(before, after)
+    assert [f.locator for f in findings] == ["smith2020attention"]
+    assert "citation key" in findings[0].message
+
+
+def test_bracket_citation_digits_are_not_counted_as_numbers() -> None:
+    before = "See [he2016deep]."
+    after = "See [he2016deep] again."
+    assert conserved_tokens(before, after) == ()
+
+
+def test_bracket_citation_reordered_is_clean() -> None:
+    before = "A [a2020x]. B [b2021y]."
+    after = "B [b2021y]. A [a2020x]."
+    assert conserved_tokens(before, after) == ()
+
+
 def test_pure_reordering_is_clean() -> None:
     before = "First, accuracy improved by 62%. Second, latency dropped by 10%."
     after = "Latency dropped by 10%. Accuracy also improved by 62%."

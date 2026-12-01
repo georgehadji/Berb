@@ -3533,6 +3533,8 @@ class TestWritePaperSections:
         # Call 2 and 3 should contain "sections written so far"
         assert "sections written so far" in llm.user_prompts[1]
         assert "completing a paper" in llm.user_prompts[2]
+        # The outline reaches all three calls, including Results/Discussion/Conclusion.
+        assert all("Outline:" + chr(10) + "Outline" in prompt for prompt in llm.user_prompts)
 
 
 class TestLoadHardwareProfile:

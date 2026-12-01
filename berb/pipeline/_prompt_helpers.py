@@ -10,7 +10,9 @@ from __future__ import annotations
 
 import json
 import logging
+from collections.abc import Sequence
 from pathlib import Path
+from typing import Any
 
 from berb.config import RCConfig
 from berb.llm.client import LLMClient, LLMResponse
@@ -136,6 +138,14 @@ def _read_best_analysis(run_dir: Path) -> str:
     return ""
 
 
+def _model_is_text_only(llm: LLMClient) -> bool:
+    """True only when the catalogue says the client's model has no vision."""
+    from berb.llm.vision import model_supports_vision
+
+    model = getattr(getattr(llm, "config", None), "primary_model", None)
+    return bool(model) and model_supports_vision(model) is False
+
+
 def _chat_with_prompt(
     llm: LLMClient,
     system_prompt: str,
@@ -149,6 +159,7 @@ def _chat_with_prompt(
     call_timeout_sec: int | None = None,
     cached_prefix: str | None = None,
     cache_ttl: str = "5m",
+    images: Sequence[Path | str] = (),
 ) -> LLMResponse:
     """Send a prompt to the LLM and return the full response.
 
@@ -162,11 +173,22 @@ def _chat_with_prompt(
             calls in one stage) marked with a provider-side cache_control
             breakpoint. See `LLMClient.chat`'s docstring for the mechanic.
         cache_ttl: "5m" (default) or "1h" — see `LLMClient.chat`.
+        images: Image files attached to the user message. Dropped (with one
+            warning) when the model is catalogued as text-only, so a
+            text-only model never raises `VisionUnsupportedError`.
     """
-    messages: list[dict[str, str]] = []
+    messages: list[dict[str, Any]] = []
     if system_prompt:
         messages.append({"role": "system", "content": system_prompt})
-    messages.append({"role": "user", "content": user_prompt})
+    if images and _model_is_text_only(llm):
+        logger.warning("Dropping %d image(s): model is text-only", len(images))
+        images = ()
+    if images:
+        from berb.llm.vision import image_message
+
+        messages.append(image_message(user_prompt, list(images)))
+    else:
+        messages.append({"role": "user", "content": user_prompt})
 
     # Only touch llm.config when actually overriding the timeout — test
     # doubles and other minimal LLMClient-shaped callers may not have a

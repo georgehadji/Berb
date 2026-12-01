@@ -51,6 +51,9 @@ _MAX_SCAN_CHARS: Final = 200_000
 # trailing \b was both unnecessary and actively wrong here.
 _RE_NUMBER_TOKEN: Final = re.compile(r"\b\d+(?:\.\d+)?%?")
 _RE_CITE_KEYS: Final = re.compile(r"\\cite[a-zA-Z]*\{([^}]{1,500})\}")
+# Pipeline drafts cite as [lastname2020keyword]; same shape as the checks in
+# stage_impls/_citations.py and _export.py.
+_RE_BRACKET_CITE_KEYS: Final = re.compile(r"\[([a-zA-Z]+\d{4}[a-zA-Z0-9_-]*)\]")
 
 
 def _normalize_number(token: str) -> str:
@@ -75,6 +78,7 @@ def _extract_citation_keys(text: str) -> set[str]:
             stripped = key.strip()
             if stripped:
                 keys.add(stripped)
+    keys.update(_RE_BRACKET_CITE_KEYS.findall(text[:_MAX_SCAN_CHARS]))
     return keys
 
 
