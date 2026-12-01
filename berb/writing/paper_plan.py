@@ -196,7 +196,8 @@ def validate_plan(
     """Clean an LLM plan against the run; never raises.
 
     Drops figure ids stage 14 did not produce and repeats of an id already
-    placed in an earlier section (a figure is embedded once). Resets a
+    placed in an earlier section (a figure is embedded once). Clears any
+    ``cite_key`` the LLM put on a citation hint. Resets a
     ``target_words`` outside half-to-double the canonical range, or outside
     :data:`_ANY_SECTION_WORDS` for a section with no canonical range. Flags a
     lone Related Work cluster (one subsection is not a structure).
@@ -235,7 +236,13 @@ def validate_plan(
                 _finding(f"Ignored implausible target of {words} words", s.heading, [str(words)])
             )
             words = None
-        sections.append(s.model_copy(update={"figure_ids": keep, "target_words": words}))
+        # cite_key is stage 16's to fill from a real lookup, never the LLM's.
+        hints = [h.model_copy(update={"cite_key": None}) for h in s.citation_hints]
+        sections.append(
+            s.model_copy(
+                update={"figure_ids": keep, "target_words": words, "citation_hints": hints}
+            )
+        )
     if len(plan.related_work) == 1:
         findings.append(
             _finding(

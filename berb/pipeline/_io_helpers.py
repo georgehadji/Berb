@@ -92,6 +92,20 @@ def _find_prior_file(run_dir: Path, filename: str) -> Path | None:
     return found
 
 
+# Stage 16 (PR6 targeted citations) writes merged copies of stage 4's files.
+TARGETED_MERGE_FILES = ("candidates.jsonl", "references.bib", "targeted_citations.json")
+
+
+def _drop_targeted_merge(run_dir: Path) -> None:
+    """Remove stage 16's merged literature files.
+
+    They outrank stage 4's own copies for every reader, so a re-run stage 4
+    must clear them or stages 5-15 read the previous run's set.
+    """
+    for name in TARGETED_MERGE_FILES:
+        (run_dir / "stage-16" / name).unlink(missing_ok=True)
+
+
 def _write_jsonl(path: Path, rows: list[dict[str, Any]]) -> None:
     """Write a list of dicts as newline-delimited JSON."""
     with path.open("w", encoding="utf-8") as fh:

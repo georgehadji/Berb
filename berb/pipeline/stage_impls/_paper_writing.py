@@ -24,6 +24,7 @@ from berb.integrity import (
 )
 from berb.integrity import VerifiedEvidenceRegistry as _IntegrityRegistry  # noqa: N814
 from berb.integrity.findings import Finding
+from berb.integrity.revision_guard import bracket_cite_keys
 from berb.literature import targeted as _tc
 from berb.literature.models import Paper
 from berb.literature.search import _normalise_title, search_papers
@@ -41,7 +42,12 @@ from berb.pipeline._helpers import (
     _safe_json_loads,
     _utcnow_iso,
 )
-from berb.pipeline._io_helpers import _find_prior_file, _is_archived_stage_path, _stage_rank
+from berb.pipeline._io_helpers import (
+    TARGETED_MERGE_FILES,
+    _find_prior_file,
+    _is_archived_stage_path,
+    _stage_rank,
+)
 from berb.pipeline.contracts import StageContract
 from berb.pipeline.registry import register_stage
 from berb.pipeline.stages import Stage, StageStatus
@@ -149,9 +155,14 @@ def _execute_paper_outline(
     artifacts = ["outline.md"]
     # A --from-stage re-run must not leave an earlier plan for stage 17 to read.
     # The merged bibliography would shadow stage 4's for every later reader.
-    for _stale in ("outline.json", "outline_findings.json", *_TARGETED_FILES):
+    for _stale in ("outline.json", "outline_findings.json", *TARGETED_MERGE_FILES):
         (stage_dir / _stale).unlink(missing_ok=True)
-    artifacts += _write_targeted(stage_dir, run_dir, targeted)
+    try:
+        artifacts += _write_targeted(stage_dir, run_dir, targeted)
+    except Exception:  # noqa: BLE001 - optional; a half-written merge must not shadow stage 4
+        logger.warning("Stage 16: writing targeted citations failed", exc_info=True)
+        for _partial in TARGETED_MERGE_FILES:
+            (stage_dir / _partial).unlink(missing_ok=True)
     if plan_result is not None:
         plan, findings = plan_result
         (stage_dir / "outline.json").write_text(plan.model_dump_json(indent=2), encoding="utf-8")
@@ -172,9 +183,6 @@ def _execute_paper_outline(
         artifacts=tuple(artifacts),
         evidence_refs=("stage-16/outline.md",),
     )
-
-
-_TARGETED_FILES = ("candidates.jsonl", "references.bib", "targeted_citations.json")
 
 
 def _pre_outline_text(run_dir: Path, name: str) -> str:
@@ -207,15 +215,28 @@ def _resolve_citation_hints(
             existing.setdefault(_normalise_title(entry["title"]), entry["key"])
 
     def propose_titles(batch: Sequence[_pp.CitationHint]) -> list[str | None]:
+        from berb.utils.json_parse import parse_llm_json
+
         items = [h.model_dump(include={"kind", "name", "description", "year_hint"}) for h in batch]
         sp = pm.for_stage("targeted_citation_titles", hints=json.dumps(items, indent=1))
-        resp = llm.chat(
-            [{"role": "system", "content": sp.system}, {"role": "user", "content": sp.user}],
-            json_mode=True,
-            temperature=0.0,
-            max_tokens=sp.max_tokens,
-        )
-        data = _safe_json_loads(resp.content, {})
+        messages = [
+            {"role": "system", "content": sp.system},
+            {"role": "user", "content": sp.user},
+        ]
+        tokens = sp.max_tokens or 2048
+        content = ""
+        # A reasoning model may spend the whole budget on CoT: retry once with 2x.
+        for budget in (tokens, tokens * 2):
+            content = llm.chat(
+                messages,
+                json_mode=True,
+                temperature=0.0,
+                max_tokens=budget,
+                strip_thinking=True,
+            ).content
+            if content.strip():
+                break
+        data = parse_llm_json(content, None)
         titles = data.get("titles") if isinstance(data, dict) else None
         if not isinstance(titles, list):
             raise ValueError("reply has no 'titles' list")
@@ -238,7 +259,7 @@ def _resolve_citation_hints(
         max_hints=config.writing.targeted_citations.max_hints,
     )
     logger.info(
-        "Stage 16: targeted citations — %d of %d hint(s) resolved, %d already cited",
+        "Stage 16: targeted citations — %d of %d hint(s) resolved, %d already in the bibliography",
         sum(r.outcome == "resolved" for r in results),
         len(results),
         sum(r.outcome == "duplicate" for r in results),
@@ -247,10 +268,8 @@ def _resolve_citation_hints(
 
 
 def _with_cite_keys(plan: _pp.PaperPlan, results: Sequence[_tc.ResolvedHint]) -> _pp.PaperPlan:
-    """*plan* with each resolved hint's ``cite_key`` filled, matched by normalised name."""
+    """*plan* with each hint's ``cite_key`` set from *results* (``None`` if unresolved)."""
     keys = {_normalise_title(r.hint.name): r.cite_key for r in results if r.cite_key}
-    if not keys:
-        return plan
     sections = [
         s.model_copy(
             update={
@@ -1720,7 +1739,28 @@ def _targeted_keys(run_dir: Path, verified_keys: set[str] | None) -> list[str]:
     data = _safe_json_loads(_read_prior_artifact(run_dir, "targeted_citations.json") or "[]", [])
     rows = data if isinstance(data, list) else []
     keys = [str(r["cite_key"]) for r in rows if isinstance(r, dict) and r.get("cite_key")]
-    return [k for k in keys if verified_keys is None or k in verified_keys]
+    return list(dict.fromkeys(k for k in keys if verified_keys is None or k in verified_keys))
+
+
+def _targeted_directives(run_dir: Path, draft: str, verified_keys: set[str] | None) -> list[str]:
+    """A stage-19 directive naming the planned citations the draft left out (PR6).
+
+    Kept apart from the PR4 shortlist ratio, which measures the screened
+    literature only.
+    """
+    try:
+        cited = bracket_cite_keys(draft)
+        missing = [k for k in _targeted_keys(run_dir, verified_keys) if k not in cited]
+    except Exception:  # noqa: BLE001 - advisory; never fail the draft
+        logger.warning("Stage 17: targeted citation check failed", exc_info=True)
+        return []
+    if not missing:
+        return []
+    # "available in the bibliography" is the phrase stage 19's citation-key rule admits.
+    return [
+        "The outline planned citations of these works, which are available in the "
+        "bibliography and may be cited: " + ", ".join(f"[{k}]" for k in missing) + "."
+    ]
 
 
 def _jsonl_rows(text: str) -> list[dict[str, Any]]:
@@ -1773,8 +1813,6 @@ def _coverage_directives(
             _jsonl_rows(candidates_text),
             verified_keys,
         )
-        # The outline asked for these by name, so they rank first.
-        keys = _targeted_keys(run_dir, verified_keys) + keys
         report = _rd.coverage_report(draft, keys)
         logger.info(
             "Stage 17: citation coverage — %d unique, %s in Related Work, %.0f%% of shortlist",
@@ -2775,6 +2813,8 @@ Generated: {_utcnow_iso()}
         if _rw_cfg.coverage
         else []
     )
+    if config.writing.targeted_citations.enabled:
+        _coverage += _targeted_directives(run_dir, draft, verified_keys)
     _validate_draft_quality(
         draft,
         stage_dir=stage_dir,
