@@ -112,6 +112,49 @@ def _stage19(run_dir: Path, tmp_path: Path, llm: _LLM, scores: list[float], monk
     return result, sd
 
 
+def test_loop_personas_validation(tmp_path: Path) -> None:
+    from berb.config import validate_config
+
+    def errors(personas: object) -> list[str]:
+        data = json.loads(json.dumps(_BASE))
+        data["writing"]["refinement"]["loop_personas"] = personas
+        data["knowledge_base"] = {"backend": "markdown", "root": "kb"}
+        return list(validate_config(data, check_paths=False, check_security=False).errors)
+
+    assert errors(["reviewer_1", "reviewer_3"]) == []
+    assert errors("reviewer_2") == []
+    assert any("reviewer_9" in e for e in errors(["reviewer_1", "reviewer_9"]))
+    assert errors([]) == ["writing.refinement.loop_personas must be a non-empty list"]
+
+    data = json.loads(json.dumps(_BASE))
+    data["writing"]["refinement"]["loop_personas"] = "reviewer_2"
+    data["knowledge_base"] = {"backend": "markdown", "root": str(tmp_path / "kb")}
+    cfg = RCConfig.from_dict(data, project_root=tmp_path, check_paths=False, check_security=False)
+    assert cfg.writing.refinement.loop_personas == ("reviewer_2",)
+
+
+def test_refinement_chart_plots_only_the_kept_draft(tmp_path: Path, monkeypatch) -> None:
+    from berb.experiment import visualize
+
+    rounds = [
+        {"outcome": "accepted_improved", "after": {"overall": 6.5}},
+        {"outcome": "rejected_worse", "after": {"overall": 5.0}},
+        {"outcome": "rejected_integrity", "after": None},
+    ]
+    (tmp_path / "stage-19").mkdir()
+    (tmp_path / "stage-19" / "revision_log.json").write_text(
+        json.dumps({"baseline": {"overall": 6.0}, "rounds": rounds}), encoding="utf-8"
+    )
+    seen: dict[str, Any] = {}
+
+    def fake_plot(scores, path, **kw):
+        seen.update(scores=scores, **kw)
+
+    monkeypatch.setattr(visualize, "plot_iteration_scores", fake_plot)
+    visualize.generate_all_charts(tmp_path, tmp_path / "charts")
+    assert seen["scores"] == [6.0, 6.5] and seen["threshold"] is None
+
+
 def test_reviews_json_round_trip() -> None:
     parsed = ref.reviews_from_json(ref.reviews_to_json(_card(6.0), [_review()]))
     assert parsed is not None
@@ -143,6 +186,27 @@ def test_dropped_citation_is_vetoed_even_if_score_rises(run_dir, tmp_path, monke
     assert "[he2016deep]" in (sd / "paper_revised.md").read_text(encoding="utf-8")
     log = json.loads((sd / "revision_log.json").read_text(encoding="utf-8"))
     assert {r["outcome"] for r in log["rounds"]} == {"rejected_integrity"}
+
+
+def test_rereviews_see_the_same_evidence_as_the_baseline(run_dir, tmp_path, monkeypatch) -> None:
+    from berb.pipeline.stage_impls import _review
+
+    seen: list[str] = []
+
+    def fake_review(ens, text, src):
+        seen.append(text)
+        return _card(6.5), [_review()], None
+
+    monkeypatch.setattr(_review, "_collect_experiment_evidence", lambda rd: "\n\nEVIDENCE")
+    monkeypatch.setattr(ref, "review_text", fake_review)
+    monkeypatch.setattr(ref, "build_ensemble", lambda llm, rcfg: object())
+    sd = run_dir / "stage-19"
+    sd.mkdir()
+    rc_executor._execute_paper_revision(
+        sd, run_dir, _config(tmp_path), AdapterBundle(), llm=_LLM(GOOD)
+    )
+    assert seen and all(t.endswith("EVIDENCE") for t in seen)
+    assert "EVIDENCE" not in (sd / "paper_revised.md").read_text(encoding="utf-8")
 
 
 def test_disabled_flag_writes_no_log(run_dir, tmp_path) -> None:

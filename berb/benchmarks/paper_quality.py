@@ -20,7 +20,12 @@ from berb.utils.json_parse import parse_llm_json
 
 TITLE_MATCH_THRESHOLD: Final = 0.80
 
-_RE_ARXIV: Final = re.compile(r"(\d{4}\.\d{4,5})(?:v\d+)?", re.IGNORECASE)
+# New-style arXiv ids only (shortcut: old-style ids like hep-th/9901001 are not read).
+# Each pattern below supplies its own left anchor (^, "abs/", "arxiv.").
+_ARXIV_ID: Final = r"(\d{4}\.\d{4,5})(?:v\d+)?(?![\d.])"
+_RE_ARXIV_BARE: Final = re.compile(rf"^(?:arxiv:)?{_ARXIV_ID}$", re.IGNORECASE)
+_RE_ARXIV_URL: Final = re.compile(rf"arxiv\.org/(?:abs|pdf)/{_ARXIV_ID}", re.IGNORECASE)
+_RE_ARXIV_DOI: Final = re.compile(rf"^10\.48550/arxiv\.{_ARXIV_ID}$", re.IGNORECASE)
 
 
 # ---------------------------------------------------------------------------
@@ -68,8 +73,15 @@ def _norm_doi(doi: str) -> str:
 
 
 def _arxiv_id(entry: dict[str, str]) -> str:
-    for field in ("eprint", "arxiv", "url", "doi"):
-        m = _RE_ARXIV.search(entry.get(field, ""))
+    """arXiv id from fields that really name one; ``""`` otherwise."""
+    sources = (
+        (_RE_ARXIV_BARE, entry.get("eprint", "").strip()),
+        (_RE_ARXIV_BARE, entry.get("arxiv", "").strip()),
+        (_RE_ARXIV_URL, entry.get("url", "")),
+        (_RE_ARXIV_DOI, _norm_doi(entry.get("doi", ""))),
+    )
+    for pattern, value in sources:
+        m = pattern.search(value)
         if m:
             return m.group(1)
     return ""
@@ -89,11 +101,17 @@ def refs_from_bibtex(bib_text: str) -> tuple[Ref, ...]:
 
 
 def same_paper(a: Ref, b: Ref) -> bool:
-    """DOI, then arXiv id, then title similarity >= :data:`TITLE_MATCH_THRESHOLD`."""
-    if a.doi and b.doi:
-        return a.doi == b.doi
-    if a.arxiv and b.arxiv:
-        return a.arxiv == b.arxiv
+    """Equal DOI or arXiv id, else title similarity >= :data:`TITLE_MATCH_THRESHOLD`.
+
+    Identifiers confirm a match but never veto one: a preprint and its venue
+    version carry different DOIs yet are the same paper. The cost is that a
+    wrong DOI on a near-identical title still counts as a hit; P/R measures
+    which papers are cited, and bibliography validity is ``literature.verify``'s job.
+    """
+    if a.doi and a.doi == b.doi:
+        return True
+    if a.arxiv and a.arxiv == b.arxiv:
+        return True
     return bool(a.title and b.title) and title_similarity(a.title, b.title) >= TITLE_MATCH_THRESHOLD
 
 

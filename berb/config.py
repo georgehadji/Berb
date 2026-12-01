@@ -1332,6 +1332,24 @@ def validate_config(
                 if not isinstance(stage, int) or not 1 <= stage <= 23:
                     errors.append(f"Invalid security.hitl_required_stages entry: {stage}")
 
+    loop_personas = _get_by_path(data, "writing.refinement.loop_personas")
+    if loop_personas is not None:
+        # Lazy import keeps config free of import-time dependencies on the
+        # review subsystem (ensemble.py itself imports only berb.utils).
+        from berb.review.ensemble import REVIEWER_PERSONAS
+
+        known = {p.id for p in REVIEWER_PERSONAS}
+        ids = [loop_personas] if isinstance(loop_personas, str) else loop_personas
+        if not isinstance(ids, list) or not ids:
+            errors.append("writing.refinement.loop_personas must be a non-empty list")
+        else:
+            for pid in ids:
+                if pid not in known:
+                    errors.append(
+                        f"writing.refinement.loop_personas: unknown persona {pid!r} "
+                        f"(known: {', '.join(sorted(known))})"
+                    )
+
     integrity_mode = _get_by_path(data, "integrity.mode")
     if not _is_blank(integrity_mode) and (
         not isinstance(integrity_mode, str) or integrity_mode not in INTEGRITY_MODES
@@ -1907,6 +1925,8 @@ def _parse_writing_config(data: dict[str, Any]) -> WritingConfig:
         return WritingConfig()
     default = RefinementConfig()
     personas = ref.get("loop_personas") or default.loop_personas
+    if isinstance(personas, str):
+        personas = (personas,)
     return WritingConfig(
         refinement=RefinementConfig(
             enabled=bool(ref.get("enabled", False)),

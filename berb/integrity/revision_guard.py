@@ -51,9 +51,12 @@ _MAX_SCAN_CHARS: Final = 200_000
 # trailing \b was both unnecessary and actively wrong here.
 _RE_NUMBER_TOKEN: Final = re.compile(r"\b\d+(?:\.\d+)?%?")
 _RE_CITE_KEYS: Final = re.compile(r"\\cite[a-zA-Z]*\{([^}]{1,500})\}")
-# Pipeline drafts cite as [lastname2020keyword]; same shape as the checks in
-# stage_impls/_citations.py and _export.py.
-_RE_BRACKET_CITE_KEYS: Final = re.compile(r"\[([a-zA-Z]+\d{4}[a-zA-Z0-9_-]*)\]")
+# Pipeline drafts cite as [lastname2020keyword] or [key1, key2; key3]; same
+# rule as stage_impls/_export.py (BUG-187): a bracket counts only when every
+# comma/semicolon-separated part is key-shaped, so [see Table 2] is ignored.
+_RE_CITE_KEY_SHAPE: Final = re.compile(r"[a-zA-Z]+\d{4}[a-zA-Z0-9_-]*")
+_RE_BRACKET_GROUP: Final = re.compile(r"\[([^\]\n]{1,300})\]")
+_RE_LIST_SEP: Final = re.compile(r"[,;]\s*")
 
 
 def _normalize_number(token: str) -> str:
@@ -71,6 +74,15 @@ def _extract_numbers(text: str) -> set[str]:
     return {_normalize_number(tok) for tok in _RE_NUMBER_TOKEN.findall(text[:_MAX_SCAN_CHARS])}
 
 
+def _bracket_cite_keys(text: str) -> set[str]:
+    keys: set[str] = set()
+    for m in _RE_BRACKET_GROUP.finditer(text):
+        parts = [p.strip() for p in _RE_LIST_SEP.split(m.group(1)) if p.strip()]
+        if parts and all(_RE_CITE_KEY_SHAPE.fullmatch(p) for p in parts):
+            keys.update(parts)
+    return keys
+
+
 def _extract_citation_keys(text: str, known_keys: Collection[str] | None = None) -> set[str]:
     keys: set[str] = set()
     for m in _RE_CITE_KEYS.finditer(text[:_MAX_SCAN_CHARS]):
@@ -78,7 +90,7 @@ def _extract_citation_keys(text: str, known_keys: Collection[str] | None = None)
             stripped = key.strip()
             if stripped:
                 keys.add(stripped)
-    bracket = set(_RE_BRACKET_CITE_KEYS.findall(text[:_MAX_SCAN_CHARS]))
+    bracket = _bracket_cite_keys(text[:_MAX_SCAN_CHARS])
     keys.update(bracket if known_keys is None else bracket & set(known_keys))
     return keys
 
