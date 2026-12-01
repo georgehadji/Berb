@@ -76,7 +76,9 @@ def test_render_markdown_golden() -> None:
     )
     assert plan.render_markdown() == (
         "## Title Candidates\n1. A: B\n\n"
-        "## Results\nGoal: Show it\n- b1\nFigures: f1\nCite [dataset] CIFAR (2009)\n"
+        "## Results\nGoal: Show it\n- b1\nFigures: f1\n"
+        "Cite if listed in AVAILABLE REFERENCES (dataset): CIFAR (2009); "
+        "otherwise mention it without a citation\n"
         "Target length: ~700 words\n\n"
         "## Related Work Clusters\n\n### C1\nLimitation: slow"
     )
@@ -94,10 +96,40 @@ def test_call_slices_group_sections_and_embed_figures() -> None:
     assert "ResX: Residual Things" in one and "### Residual nets" in one
     assert "## Introduction" in one and "## 3. Methodology" not in one
     assert "## 3. Methodology" in two and "## Ablations" in two  # unmatched follows previous
-    assert "Cite [method] ResNet — paper introducing ResNet" in two
+    assert "(method): ResNet — paper introducing ResNet; otherwise mention it" in two
     assert "## Results" not in two
     assert "![Accuracy vs depth](charts/main.png)" in three
     assert "fig_ghost" not in three
+
+
+def test_call_slices_offers_unassigned_and_skips_stale_figures() -> None:
+    figs = {**FIGS, "fig_extra": FigureRef("fig_extra", "extra.png", "Extra")}
+    plan = PaperPlan.model_validate(
+        {"sections": [{"heading": "Results", "figure_ids": ["fig_main", "fig_gone"]}]}
+    )
+    *_, three = call_slices(plan, figs)  # unvalidated: fig_gone left stage 14
+    assert "fig_gone" not in three
+    assert "## Other Available Figures" in three and "charts/extra.png" in three
+    none_assigned = PaperPlan.model_validate({"sections": [{"heading": "Results"}]})
+    assert "Other Available Figures" not in call_slices(none_assigned, figs)[2]
+
+
+def test_validate_plan_places_each_figure_once_and_bounds_custom_targets() -> None:
+    plan = PaperPlan.model_validate(
+        {
+            "sections": [
+                {"heading": "Experiments", "figure_ids": ["fig_main"]},
+                {"heading": "Results", "figure_ids": ["fig_main"]},
+                {"heading": "Ablations", "target_words": 20000},
+                {"heading": "Analysis", "target_words": 400},
+            ]
+        }
+    )
+    cleaned, findings = validate_plan(plan, FIGS, SECTION_WORD_TARGETS)
+    assert [s.figure_ids for s in cleaned.sections[:2]] == [["fig_main"], []]
+    assert any(f.locator == "Results" and f.evidence == ("fig_main",) for f in findings)
+    assert cleaned.sections[2].target_words is None
+    assert cleaned.sections[3].target_words == 400
 
 
 def test_validate_plan_findings() -> None:
@@ -201,6 +233,20 @@ def test_stage16_falls_back_to_markdown_and_clears_stale_plan(tmp_path: Path) ->
     assert not (stage / "outline.json").exists()
     assert (stage / "outline.md").read_text(encoding="utf-8") == "# Markdown outline"
     assert len(llm.calls) == 3
+
+
+def test_stage16_empty_reply_retries_with_double_tokens(tmp_path: Path) -> None:
+    llm = _LLM("", json.dumps({"sections": [{"heading": "Intro"}]}))
+    _, result = _outline(tmp_path, llm)
+    assert llm.calls[1]["max_tokens"] == 2 * llm.calls[0]["max_tokens"]
+    assert "failed validation" not in llm.calls[1]["user"]
+    assert "outline.json" in result.artifacts
+
+
+def test_figure_inventory_skips_unreadable_plan(tmp_path: Path) -> None:
+    run, _ = _run(tmp_path)
+    (run / "stage-14" / "figure_plan.json").write_bytes(b"\xff\xfe{bad")
+    assert list(pw._stage14_figure_inventory(run)) == ["main"]  # falls back to charts
 
 
 def test_stage16_flag_off_makes_one_markdown_call(tmp_path: Path) -> None:

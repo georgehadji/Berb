@@ -23,6 +23,9 @@ from berb.prompts import _SECTION_TARGET_ALIASES, SECTION_WORD_TARGETS
 
 _FROZEN: Final = ConfigDict(frozen=True, extra="ignore")
 _RE_NUMBERING: Final = re.compile(r"^\d+(\.\d+)*\.?\s+")
+# Plausible range for a section with no canonical target; validate_plan allows
+# half the low end to double the high end, i.e. 50-3000 words.
+_ANY_SECTION_WORDS: Final = (100, 1500)
 
 # Stage 17's three drafting calls, by canonical heading.
 CALL_GROUPS: Final[tuple[frozenset[str], ...]] = (
@@ -103,26 +106,33 @@ def _render_section(s: SectionPlan, figures: Mapping[str, FigureRef] | None) -> 
     if s.goal:
         lines.append(f"Goal: {s.goal}")
     lines += [f"- {b}" for b in s.bullets]
-    if s.figure_ids:
-        if figures is None:
+    if figures is None:
+        if s.figure_ids:
             lines.append("Figures: " + ", ".join(s.figure_ids))
-        else:
+    else:
+        # Ids missing from the current inventory (stage 14 re-ran) are skipped.
+        refs = [figures[f] for f in s.figure_ids if f in figures]
+        if refs:
             lines.append("Embed these figures in this section and discuss each one:")
-            for fid in s.figure_ids:
-                ref = figures.get(fid, FigureRef(fid))
-                label = ref.caption or ref.title or fid
-                lines.append(
-                    f"  ![{label}](charts/{ref.file})" if ref.file else f"  Figure {fid}: {label}"
-                )
+            lines += [f"  {_embed(r)}" for r in refs]
     if s.table_ids:
         lines.append("Tables: " + ", ".join(s.table_ids))
     for h in s.citation_hints:
+        # No cite key yet (PR6 resolves hints): never an order to cite, or the
+        # writer invents a key for a work outside the bibliography.
         year = f" ({h.year_hint})" if h.year_hint else ""
         desc = f" — {h.description}" if h.description else ""
-        lines.append(f"Cite [{h.kind}] {h.name}{desc}{year}")
+        lines.append(
+            f"Cite if listed in AVAILABLE REFERENCES ({h.kind}): {h.name}{desc}{year}; "
+            "otherwise mention it without a citation"
+        )
     if s.target_words:
         lines.append(f"Target length: ~{s.target_words} words")
     return "\n".join(lines)
+
+
+def _embed(ref: FigureRef) -> str:
+    return f"![{ref.caption or ref.title or ref.figure_id}](charts/{ref.file})"
 
 
 def _render_clusters(clusters: Sequence[RelatedWorkCluster]) -> str:
@@ -143,7 +153,8 @@ def call_slices(plan: PaperPlan, figures: Mapping[str, FigureRef]) -> tuple[str,
     """The plan split across stage 17's three calls (see :data:`CALL_GROUPS`).
 
     A section matching no group goes with the section before it, so nothing is
-    dropped. Title candidates and Related Work clusters go to call 1.
+    dropped. Title candidates and Related Work clusters go to call 1. Figures
+    the plan does not assign are still offered to call 3 (Results onward).
     """
     buckets: list[list[str]] = [[_render_titles(plan.title_candidates)], [], []]
     group = 0
@@ -152,6 +163,14 @@ def call_slices(plan: PaperPlan, figures: Mapping[str, FigureRef]) -> tuple[str,
         group = next((i for i, g in enumerate(CALL_GROUPS) if canon in g), group)
         buckets[group].append(_render_section(s, figures))
     buckets[0].append(_render_clusters(plan.related_work))
+    assigned = {f for s in plan.sections for f in s.figure_ids}
+    unassigned = [r for fid, r in figures.items() if fid not in assigned]
+    # With no assignments stage 17 keeps its own figure list; don't repeat it.
+    if assigned and unassigned:
+        buckets[2].append(
+            "## Other Available Figures\nEmbed any of these where they support a claim:\n"
+            + "\n".join(f"  {_embed(r)}" for r in unassigned)
+        )
     first, second, third = ("\n\n".join(p for p in b if p) for b in buckets)
     return first, second, third
 
@@ -173,28 +192,42 @@ def validate_plan(
 ) -> tuple[PaperPlan, tuple[Finding, ...]]:
     """Clean an LLM plan against the run; never raises.
 
-    Drops figure ids stage 14 did not produce, resets a ``target_words``
-    outside half-to-double the canonical range, and flags a lone Related Work
-    cluster (one subsection is not a structure).
+    Drops figure ids stage 14 did not produce and repeats of an id already
+    placed in an earlier section (a figure is embedded once). Resets a
+    ``target_words`` outside half-to-double the canonical range, or outside
+    :data:`_ANY_SECTION_WORDS` for a section with no canonical range. Flags a
+    lone Related Work cluster (one subsection is not a structure).
     """
     findings: list[Finding] = []
     sections: list[SectionPlan] = []
+    placed: set[str] = set()
     for s in plan.sections:
-        keep = [f for f in s.figure_ids if f in figure_ids]
-        dropped = [f for f in s.figure_ids if f not in figure_ids]
-        if dropped:
+        keep: list[str] = []
+        for f in s.figure_ids:
+            if f in figure_ids and f not in placed:
+                keep.append(f)
+                placed.add(f)
+        unknown = [f for f in s.figure_ids if f not in figure_ids]
+        repeated = [f for f in s.figure_ids if f in figure_ids and f not in keep]
+        if unknown:
             findings.append(
                 _finding(
                     f"Outline assigned figure(s) stage 14 did not produce to '{s.heading}'",
                     s.heading,
-                    dropped,
+                    unknown,
+                )
+            )
+        if repeated:
+            findings.append(
+                _finding(
+                    f"Figure(s) already placed earlier dropped from '{s.heading}'",
+                    s.heading,
+                    repeated,
                 )
             )
         words = s.target_words
-        bounds = section_targets.get(canonical_heading(s.heading))
-        if words is not None and (
-            words <= 0 or (bounds is not None and not bounds[0] // 2 <= words <= bounds[1] * 2)
-        ):
+        lo, hi = section_targets.get(canonical_heading(s.heading), _ANY_SECTION_WORDS)
+        if words is not None and not lo // 2 <= words <= hi * 2:
             findings.append(
                 _finding(f"Ignored implausible target of {words} words", s.heading, [str(words)])
             )

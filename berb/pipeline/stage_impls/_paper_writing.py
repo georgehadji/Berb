@@ -178,7 +178,12 @@ def _stage14_figure_inventory(run_dir: Path) -> dict[str, _pp.FigureRef]:
     for s14 in sorted(run_dir.glob("stage-14*"), key=_stage_rank, reverse=True):
         for name in ("figure_plan_final.json", "figure_plan.json"):
             path = s14 / name
-            data = _safe_json_loads(path.read_text(encoding="utf-8"), {}) if path.is_file() else {}
+            try:
+                text = path.read_text(encoding="utf-8") if path.is_file() else ""
+            except (OSError, UnicodeDecodeError):  # unreadable plan: skip it, like stage 17 did
+                logger.warning("Stage 16/17: cannot read %s", path, exc_info=True)
+                text = ""
+            data = _safe_json_loads(text, {}) if text else {}
             entries = data.get("manifest") if isinstance(data, dict) else None
             refs = {
                 str(e["figure_id"]): _pp.FigureRef(
@@ -208,7 +213,11 @@ def _structured_outline(
     run_dir: Path,
     prompt_vars: dict[str, Any],
 ) -> tuple[_pp.PaperPlan, tuple[Finding, ...]] | None:
-    """Ask for a JSON plan; retry once with the validation error. ``None`` = use markdown."""
+    """Ask for a JSON plan; retry once. ``None`` = use the markdown outline.
+
+    An invalid reply is retried with the validation error appended; an empty
+    one (a reasoning model spent its budget) with twice the token budget.
+    """
     from pydantic import ValidationError
 
     from berb.prompts import SECTION_WORD_TARGETS
@@ -221,8 +230,13 @@ def _structured_outline(
     )
     sp = pm.for_stage("paper_outline_structured", figures=figure_list or "(none)", **prompt_vars)
     user = sp.user
+    max_tokens = sp.max_tokens
     for attempt in (1, 2):
-        resp = _chat_with_prompt(llm, sp.system, user, json_mode=True, max_tokens=sp.max_tokens)
+        resp = _chat_with_prompt(llm, sp.system, user, json_mode=True, max_tokens=max_tokens)
+        if not resp.content.strip() and max_tokens:
+            logger.warning("Stage 16: empty structured outline — retrying with 2x tokens")
+            max_tokens *= 2
+            continue
         try:
             plan = _pp.PaperPlan.model_validate(parse_llm_json(resp.content, None))
         except ValidationError as exc:
