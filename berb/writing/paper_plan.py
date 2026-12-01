@@ -41,6 +41,7 @@ class CitationHint(BaseModel):
     name: str
     description: str = ""
     year_hint: int | None = None
+    cite_key: str | None = None  # set by stage 16 when the hint resolves (PR6)
 
 
 class SectionPlan(BaseModel):
@@ -118,12 +119,14 @@ def _render_section(s: SectionPlan, figures: Mapping[str, FigureRef] | None) -> 
     if s.table_ids:
         lines.append("Tables: " + ", ".join(s.table_ids))
     for h in s.citation_hints:
-        # No cite key yet (PR6 resolves hints): never an order to cite, or the
-        # writer invents a key for a work outside the bibliography.
+        # Never an unconditional order to cite: an unresolved hint has no key,
+        # and stage 17's pre-verify may still drop a resolved one. Either way
+        # the writer would invent a key for a work outside the bibliography.
         year = f" ({h.year_hint})" if h.year_hint else ""
         desc = f" — {h.description}" if h.description else ""
+        cite = f"Cite [{h.cite_key}] if it is" if h.cite_key else "Cite if"
         lines.append(
-            f"Cite if listed in AVAILABLE REFERENCES ({h.kind}): {h.name}{desc}{year}; "
+            f"{cite} listed in AVAILABLE REFERENCES ({h.kind}): {h.name}{desc}{year}; "
             "otherwise mention it without a citation"
         )
     if s.target_words:

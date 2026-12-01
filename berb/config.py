@@ -981,12 +981,25 @@ class OutlineConfig:
 
 
 @dataclass(frozen=True)
+class TargetedCitationConfig:
+    """Stage 16 citation-hint resolution (berb/literature/targeted.py).
+
+    Resolves the structured outline's ``citation_hints`` to real papers and
+    adds them to the run's bibliography. Needs ``outline.structured``.
+    """
+
+    enabled: bool = False
+    max_hints: int = 20
+
+
+@dataclass(frozen=True)
 class WritingConfig:
     """Paper-writing quality features (PaperOrchestra-derived); each ships off."""
 
     refinement: RefinementConfig = field(default_factory=RefinementConfig)
     related_work: RelatedWorkConfig = field(default_factory=RelatedWorkConfig)
     outline: OutlineConfig = field(default_factory=OutlineConfig)
+    targeted_citations: TargetedCitationConfig = field(default_factory=TargetedCitationConfig)
 
 
 @dataclass(frozen=True)
@@ -1958,6 +1971,15 @@ def _parse_writing_config(data: dict[str, Any]) -> WritingConfig:
         outline=OutlineConfig(
             structured=bool((data.get("outline") or {}).get("structured", False))
         ),
+        targeted_citations=_parse_targeted_citation_config(data.get("targeted_citations") or {}),
+    )
+
+
+def _parse_targeted_citation_config(tc: dict[str, Any]) -> TargetedCitationConfig:
+    d = TargetedCitationConfig()
+    return TargetedCitationConfig(
+        enabled=bool(tc.get("enabled", False)),
+        max_hints=max(1, _safe_int(tc.get("max_hints"), d.max_hints)),
     )
 
 

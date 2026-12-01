@@ -513,4 +513,4 @@ Detailed plans, deviations and verification:
 - [x] PR5 structured outline (`writing.outline.structured`)
 - [x] Review fixes: rounds 2, 3 (PR4) and 4 (PR5)
 - [ ] Real-LLM run with the features on, then `berb eval` SxS before any default flip
-- [ ] PR6 targeted citation resolution (consumes PR5 `citation_hints`)
+- [x] PR6 targeted citation resolution (consumes PR5 `citation_hints`) — plan: `tasks/paper_orchestra_pr6_plan.md`

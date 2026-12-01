@@ -652,6 +652,16 @@ def resolve_hints(hints: Sequence[CitationHint], *,
     mismatch → miss, `None` title → miss, dedupe.
   - The merge helper is byte-stable for an unchanged input.
 
+### Status (implemented 2026-12-01, uncommitted)
+
+See `tasks/paper_orchestra_pr6_plan.md` for the as-built plan, the shadowing
+audit, deviations and verification. In short:
+
+- `ResolvedHint` carries an `outcome` rather than a `VerifyStatus`.
+- `CitationHint` gains a `cite_key`, so the outline names the key.
+- The search skips arXiv because `search_papers` sleeps per source.
+- Stage 16 merges into the newest pre-stage-16 copies only.
+
 ---
 
 ## PR7 — Vision in the figure path

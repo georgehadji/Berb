@@ -348,6 +348,13 @@ writing:
   outline:
     structured: false
 
+  # Stage 16 targeted citations: resolve the structured outline's citation
+  # hints (datasets, baselines, metrics) to real papers via OpenAlex/Semantic
+  # Scholar and add them to the bibliography. Needs outline.structured.
+  targeted_citations:
+    enabled: false
+    max_hints: 20
+
 # =============================================================================
 # Prompts Configuration
 # =============================================================================
