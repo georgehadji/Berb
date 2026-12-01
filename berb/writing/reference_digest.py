@@ -15,6 +15,7 @@ data in:
 
 from __future__ import annotations
 
+import math
 import re
 from collections.abc import Iterable, Mapping, Sequence
 from dataclasses import dataclass
@@ -22,13 +23,28 @@ from typing import Any, Final, Literal
 
 from berb.integrity.revision_guard import bracket_cite_keys
 from berb.literature.search import _normalise_title
+from berb.utils.sanitize import wrap_untrusted
 
 GistSource = Literal["card", "abstract", "none"]
 
 # Stage 4 injects seminal rows with a placeholder abstract; stage 6 writes
 # template cards when extraction fails. Neither says anything about the paper.
-_STUB_PREFIXES: Final = ("foundational paper on", "template ")
-_RE_CARD_SECTION: Final = re.compile(r"^##\s+(.+?)\s*$", re.MULTILINE)
+# Template strings are matched exactly so a real finding that happens to start
+# with "Template ..." is kept.
+_STUB_PREFIXES: Final = ("foundational paper on",)
+_STUB_TEXTS: Final = frozenset(
+    {
+        "template method summary",
+        "template dataset",
+        "template metric",
+        "template key finding",
+        "template limitation",
+    }
+)
+# Only the section names stage 6 writes, so a "## ..." line inside a card's
+# content does not start a new section.
+_CARD_SECTIONS: Final = "cite_key|problem|method|data|metrics|findings|limitations|citation"
+_RE_CARD_SECTION: Final = re.compile(rf"^##\s+({_CARD_SECTIONS})\s*$", re.MULTILINE | re.IGNORECASE)
 _RE_HEADING: Final = re.compile(r"^(#{1,6})\s+(.+?)\s*$", re.MULTILINE)
 
 
@@ -41,8 +57,8 @@ class ReferenceDigest:
 
 
 def _is_stub(text: str) -> bool:
-    t = text.strip().lower()
-    return not t or t.startswith(_STUB_PREFIXES)
+    t = " ".join(text.split()).lower()
+    return not t or t in _STUB_TEXTS or t.startswith(_STUB_PREFIXES)
 
 
 def _truncate(text: str, limit: int) -> str:
@@ -68,7 +84,7 @@ def parse_card_md(text: str) -> dict[str, str]:
     matches = list(_RE_CARD_SECTION.finditer(text))
     for i, m in enumerate(matches):
         end = matches[i + 1].start() if i + 1 < len(matches) else len(text)
-        out[m.group(1).strip().lower()] = text[m.end() : end].strip()
+        out[m.group(1).lower()] = text[m.end() : end].strip()
     return out
 
 
@@ -130,13 +146,18 @@ def build_digests(
 
 
 def digest_block(digests: Sequence[ReferenceDigest], *, min_related_work_cites: int) -> str:
-    """Prompt block for the Introduction + Related Work call; ``""`` when no gist exists."""
+    """Prompt block for the Introduction + Related Work call; ``""`` when no gist exists.
+
+    Titles and gists come from abstracts (attacker-influenceable), so the list
+    goes inside :func:`wrap_untrusted`; the rules stay outside it.
+    """
     lines = [f"- [{d.cite_key}] {d.title} | GIST: {d.gist}" for d in digests if d.gist]
     if not lines:
         return ""
     return (
         "\n\nREFERENCE DIGESTS (what each paper did or found; use them to write "
-        "Related Work):\n" + "\n".join(lines) + "\n\nRELATED WORK RULES:\n"
+        "Related Work):\n" + wrap_untrusted("\n".join(lines), "reference digests") + "\n\n"
+        "RELATED WORK RULES:\n"
         f"- Related Work must cite at least {min_related_work_cites} distinct references.\n"
         "- Each Related Work paragraph must contrast at least 2 cited works using their "
         "GIST, and end with how they differ from our method.\n"
@@ -152,13 +173,47 @@ def digest_block(digests: Sequence[ReferenceDigest], *, min_related_work_cites: 
 @dataclass(frozen=True)
 class CoverageReport:
     unique_cited: int
-    rw_cited: int
+    rw_cited: int | None  # None when the draft has no Related Work heading
     shortlist_ratio: float  # share of the shortlist cited anywhere; 1.0 if no shortlist
     unused: tuple[str, ...]  # shortlist keys never cited, in shortlist order
 
 
-def section_body(draft_md: str, section: str) -> str:
-    """Body of the first heading containing *section* (case-insensitive), subsections included."""
+def _score(row: Mapping[str, Any]) -> float:
+    try:
+        score = float(row.get("relevance_score") or 0.0)
+    except (TypeError, ValueError):
+        return 0.0
+    return score if math.isfinite(score) else 0.0
+
+
+def ranked_shortlist_keys(
+    shortlist: Sequence[Mapping[str, Any]],
+    candidates: Sequence[Mapping[str, Any]],
+    verified_keys: Iterable[str] | None,
+) -> list[str]:
+    """Shortlist cite keys, most relevant first.
+
+    Rows without a ``cite_key`` (LLM-screened) are resolved through the
+    candidates' normalised titles; keys outside *verified_keys* are dropped.
+    """
+    by_title = {
+        _normalise_title(str(r.get("title") or "")): str(r["cite_key"])
+        for r in candidates
+        if r.get("cite_key") and r.get("title")
+    }
+    allowed = None if verified_keys is None else set(verified_keys)
+    keys = (
+        str(r.get("cite_key") or by_title.get(_normalise_title(str(r.get("title") or "")), ""))
+        for r in sorted(shortlist, key=_score, reverse=True)
+    )
+    return [k for k in keys if k and (allowed is None or k in allowed)]
+
+
+def section_body(draft_md: str, section: str) -> str | None:
+    """Body of the first heading containing *section* (case-insensitive), subsections included.
+
+    ``None`` when no heading matches, so callers can tell "missing" from "empty".
+    """
     headings = list(_RE_HEADING.finditer(draft_md))
     for i, m in enumerate(headings):
         if section.lower() not in m.group(2).lower():
@@ -170,19 +225,19 @@ def section_body(draft_md: str, section: str) -> str:
                 end = nxt.start()
                 break
         return draft_md[m.end() : end]
-    return ""
+    return None
 
 
 def coverage_report(
     draft_md: str, shortlist_keys: Sequence[str], *, section: str = "Related Work"
 ) -> CoverageReport:
     cited = bracket_cite_keys(draft_md)
-    rw_cited = bracket_cite_keys(section_body(draft_md, section))
+    body = section_body(draft_md, section)
     shortlist = list(dict.fromkeys(shortlist_keys))
     hit = sum(k in cited for k in shortlist)
     return CoverageReport(
         unique_cited=len(cited),
-        rw_cited=len(rw_cited),
+        rw_cited=None if body is None else len(bracket_cite_keys(body)),
         shortlist_ratio=hit / len(shortlist) if shortlist else 1.0,
         unused=tuple(k for k in shortlist if k not in cited),
     )
@@ -195,8 +250,13 @@ def coverage_directives(
     min_related_work_cites: int,
     top_n: int = 10,
 ) -> list[str]:
-    """Revision directives for a coverage shortfall; empty when coverage is adequate."""
-    short_rw = report.rw_cited < min_related_work_cites
+    """Revision directives for a coverage shortfall; empty when coverage is adequate.
+
+    A draft without a Related Work heading gets no Related Work clause: the
+    section may be named differently, and counting it as zero would push the
+    reviser to pad citations.
+    """
+    short_rw = report.rw_cited is not None and report.rw_cited < min_related_work_cites
     short_list = report.shortlist_ratio < min_shortlist_coverage
     if not (short_rw or short_list):
         return []
@@ -211,7 +271,11 @@ def coverage_directives(
             f"(target {min_shortlist_coverage:.0%})."
         )
     if report.unused:
+        # Stage 19's prompt forbids keys not already in the draft unless a
+        # MANDATORY QUALITY FIX names them as available; this sentence does that.
         parts.append(
-            "Unused relevant works: " + ", ".join(f"[{k}]" for k in report.unused[:top_n]) + "."
+            "These screened works are available in the bibliography and may be cited: "
+            + ", ".join(f"[{k}]" for k in report.unused[:top_n])
+            + "."
         )
     return [" ".join(parts)]
