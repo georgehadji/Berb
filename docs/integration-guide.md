@@ -782,21 +782,6 @@ for result in results:
     print(f"Stage {result.stage.name}: {result.status.value}")
 ```
 
-### Iterative Pipeline (Multiple Paper Revisions)
-
-```python
-from berb.pipeline.runner import execute_iterative_pipeline
-
-results = execute_iterative_pipeline(
-    run_dir=Path("artifacts/my-run"),
-    run_id="run-001",
-    config=config,
-    adapters=AdapterBundle(),
-    max_iterations=3,       # Re-run paper writing up to 3 times
-    convergence_rounds=2,   # Stop if quality stabilizes for 2 rounds
-)
-```
-
 ### Literature Search Only
 
 ```python

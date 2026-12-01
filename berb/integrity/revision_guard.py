@@ -27,7 +27,7 @@ from __future__ import annotations
 import difflib
 import json
 import re
-from collections.abc import Callable, Sequence
+from collections.abc import Callable, Collection, Sequence
 from dataclasses import dataclass
 from typing import Final
 
@@ -51,6 +51,12 @@ _MAX_SCAN_CHARS: Final = 200_000
 # trailing \b was both unnecessary and actively wrong here.
 _RE_NUMBER_TOKEN: Final = re.compile(r"\b\d+(?:\.\d+)?%?")
 _RE_CITE_KEYS: Final = re.compile(r"\\cite[a-zA-Z]*\{([^}]{1,500})\}")
+# Pipeline drafts cite as [lastname2020keyword] or [key1, key2; key3]; same
+# rule as stage_impls/_export.py (BUG-187): a bracket counts only when every
+# comma/semicolon-separated part is key-shaped, so [see Table 2] is ignored.
+_RE_CITE_KEY_SHAPE: Final = re.compile(r"[a-zA-Z]+\d{4}[a-zA-Z0-9_-]*")
+_RE_BRACKET_GROUP: Final = re.compile(r"\[([^\]\n]{1,300})\]")
+_RE_LIST_SEP: Final = re.compile(r"[,;]\s*")
 
 
 def _normalize_number(token: str) -> str:
@@ -68,23 +74,41 @@ def _extract_numbers(text: str) -> set[str]:
     return {_normalize_number(tok) for tok in _RE_NUMBER_TOKEN.findall(text[:_MAX_SCAN_CHARS])}
 
 
-def _extract_citation_keys(text: str) -> set[str]:
+def bracket_cite_keys(text: str) -> set[str]:
+    """``[key]`` / ``[k1, k2; k3]`` citation keys in a markdown draft."""
+    keys: set[str] = set()
+    for m in _RE_BRACKET_GROUP.finditer(text):
+        parts = [p.strip() for p in _RE_LIST_SEP.split(m.group(1)) if p.strip()]
+        if parts and all(_RE_CITE_KEY_SHAPE.fullmatch(p) for p in parts):
+            keys.update(parts)
+    return keys
+
+
+def _extract_citation_keys(text: str, known_keys: Collection[str] | None = None) -> set[str]:
     keys: set[str] = set()
     for m in _RE_CITE_KEYS.finditer(text[:_MAX_SCAN_CHARS]):
         for key in m.group(1).split(","):
             stripped = key.strip()
             if stripped:
                 keys.add(stripped)
+    bracket = bracket_cite_keys(text[:_MAX_SCAN_CHARS])
+    keys.update(bracket if known_keys is None else bracket & set(known_keys))
     return keys
 
 
-def conserved_tokens(before: str, after: str) -> tuple[Finding, ...]:
+def conserved_tokens(
+    before: str, after: str, *, known_keys: Collection[str] | None = None
+) -> tuple[Finding, ...]:
     """Numeric literals and citation keys present in *before* but missing
     from *after*. Pure, total, never raises. One finding per dropped token
     — this is deliberately granular (matches the per-item locator style
     used by ``berb.literature.retraction.screen_bibliography``) rather than
     one aggregate finding, so each drop can be independently reviewed or
     acknowledged.
+
+    ``[key2020word]`` bracket citations are tracked as well as LaTeX cite commands.
+    Pass *known_keys* (the run's bibliography keys) to ignore bracketed tokens
+    that are not real citations.
     """
     findings: list[Finding] = []
 
@@ -104,7 +128,9 @@ def conserved_tokens(before: str, after: str) -> tuple[Finding, ...]:
             )
         )
 
-    dropped_keys = sorted(_extract_citation_keys(before) - _extract_citation_keys(after))
+    dropped_keys = sorted(
+        _extract_citation_keys(before, known_keys) - _extract_citation_keys(after, known_keys)
+    )
     for key in dropped_keys:
         findings.append(
             Finding(

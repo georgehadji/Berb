@@ -54,6 +54,53 @@ def test_multi_key_cite_all_tracked() -> None:
     assert {f.locator for f in findings} == {"b2021", "c2022"}
 
 
+def test_dropped_bracket_citation_key_is_flagged() -> None:
+    before = "Prior work [he2016deep] showed this [smith2020attention]."
+    after = "Prior work [he2016deep] showed this."
+    findings = conserved_tokens(before, after)
+    assert [f.locator for f in findings] == ["smith2020attention"]
+    assert "citation key" in findings[0].message
+
+
+def test_dropped_key_in_multi_key_bracket_is_flagged() -> None:
+    before = "Shown before [he2016deep, vaswani2017attention; smith2020x]."
+    after = "Shown before [he2016deep]."
+    findings = conserved_tokens(before, after)
+    assert [f.locator for f in findings] == ["smith2020x", "vaswani2017attention"]
+
+
+def test_non_citation_brackets_yield_no_citation_keys() -> None:
+    # A group counts only when every part is key-shaped.
+    before = "See [see Table 2] and [he2016deep, note]."
+    findings = conserved_tokens(before, "See nothing.")
+    assert [f for f in findings if "citation key" in f.message] == []
+
+
+def test_bracket_citation_digits_are_not_counted_as_numbers() -> None:
+    before = "See [he2016deep]."
+    after = "See [he2016deep] again."
+    assert conserved_tokens(before, after) == ()
+
+
+def test_bracket_citation_reordered_is_clean() -> None:
+    before = "A [a2020x]. B [b2021y]."
+    after = "B [b2021y]. A [a2020x]."
+    assert conserved_tokens(before, after) == ()
+
+
+def test_known_keys_filters_non_citation_brackets() -> None:
+    before = "See [he2016deep] and [Model2024v2]."
+    after = "See [he2016deep]."
+    assert conserved_tokens(before, after, known_keys={"he2016deep"}) == ()
+    assert [f.locator for f in conserved_tokens(before, after)] == ["Model2024v2"]
+
+
+def test_known_keys_still_flags_dropped_known_key() -> None:
+    before = "See [he2016deep]."
+    findings = conserved_tokens(before, "See nothing.", known_keys={"he2016deep"})
+    assert [f.locator for f in findings] == ["he2016deep"]
+
+
 def test_pure_reordering_is_clean() -> None:
     before = "First, accuracy improved by 62%. Second, latency dropped by 10%."
     after = "Latency dropped by 10%. Accuracy also improved by 62%."

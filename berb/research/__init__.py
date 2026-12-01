@@ -1,7 +1,7 @@
 """Research-direction state and the discovery loop that drives it.
 
-`berb/pipeline/iterative.py` iterates stages 16-22 — it improves *how a result
-is written up*. Nothing iterated on *which result to pursue*. That is what
+The stage 18-19 refinement loop improves *how a result is written up*. Nothing
+iterated on *which result to pursue*. That is what
 :mod:`berb.research.discovery_loop` does, over the epistemic state tracked by
 :mod:`berb.research.world_model`.
 

@@ -111,8 +111,9 @@ cascade's value rests entirely on its evaluator: read
 
 **The research-direction loop** is `berb/research/discovery_loop.py` plus
 `berb/pipeline/discovery.py`, behind `research.discovery.enabled` (default
-off). `pipeline/iterative.py` loops stages 16-22 — how a result is written up;
-this loops stages 7-15 — *which* result to pursue. Restored from `24eefec` on
+off). `pipeline/iterative.py` now holds only PIVOT/REFINE rollback helpers (its
+stages 16-22 loop was removed); this loops stages 7-15 — *which* result to
+pursue. Restored from `24eefec` on
 2026-09-02 with its task-execution stub replaced by an injected `TaskExecutor`;
 the pipeline supplies one that re-runs the slice per candidate direction and
 promotes the winner's artifacts. Cost scales as `max_cycles x width` slice runs.

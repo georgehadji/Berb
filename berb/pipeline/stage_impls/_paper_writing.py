@@ -5,11 +5,13 @@ from __future__ import annotations
 import json
 import logging
 import re
+from collections.abc import Mapping, Sequence
+from dataclasses import replace
 from pathlib import Path
 from typing import Any
 
 from berb.adapters import AdapterBundle
-from berb.config import RCConfig
+from berb.config import RCConfig, RelatedWorkConfig
 from berb.integrity import (
     Anchor,
     ClaimManifest,
@@ -22,6 +24,12 @@ from berb.integrity import (
     split_sentences,
 )
 from berb.integrity import VerifiedEvidenceRegistry as _IntegrityRegistry  # noqa: N814
+from berb.integrity.findings import Finding
+from berb.integrity.revision_guard import bracket_cite_keys
+from berb.literature import targeted as _tc
+from berb.literature.models import Paper
+from berb.literature.search import _normalise_title, search_papers
+from berb.literature.verify import parse_bibtex_entries
 from berb.llm.client import LLMClient
 from berb.pipeline._domain import _detect_domain
 from berb.pipeline._helpers import (
@@ -35,11 +43,18 @@ from berb.pipeline._helpers import (
     _safe_json_loads,
     _utcnow_iso,
 )
-from berb.pipeline._io_helpers import _is_archived_stage_path, _stage_rank
+from berb.pipeline._io_helpers import (
+    TARGETED_MERGE_FILES,
+    _find_prior_file,
+    _is_archived_stage_path,
+    _stage_rank,
+)
 from berb.pipeline.contracts import StageContract
 from berb.pipeline.registry import register_stage
 from berb.pipeline.stages import Stage, StageStatus
 from berb.prompts import PromptManager
+from berb.writing import paper_plan as _pp
+from berb.writing import reference_digest as _rd
 from berb.writing.anti_ai import AntiAIEncoder
 
 logger = logging.getLogger(__name__)
@@ -75,25 +90,12 @@ def _execute_paper_outline(
         include_experiment_data=True,
     )
 
-    # WS-5.2: Read iteration feedback if available (multi-round iteration)
-    feedback = ""
-    iter_ctx_path = run_dir / "iteration_context.json"
-    if iter_ctx_path.exists():
-        try:
-            ctx = json.loads(iter_ctx_path.read_text(encoding="utf-8"))
-            iteration = ctx.get("iteration", 1)
-            prev_score = ctx.get("quality_score")
-            reviews_excerpt = ctx.get("reviews_excerpt", "")
-            if iteration > 1 and reviews_excerpt:
-                feedback = (
-                    f"\n\n## Iteration {iteration} Feedback\n"
-                    f"Previous quality score: {prev_score}/10\n"
-                    f"Reviewer feedback to address:\n{reviews_excerpt[:2000]}\n"
-                    f"\nYou MUST address these reviewer concerns in this revision.\n"
-                )
-        except (json.JSONDecodeError, KeyError):
-            pass
-
+    # A --from-stage re-run must not leave an earlier merge: it would shadow
+    # stage 4's bibliography for every later reader.
+    for _stale in TARGETED_MERGE_FILES:
+        (stage_dir / _stale).unlink(missing_ok=True)
+    plan_result: tuple[_pp.PaperPlan, tuple[Finding, ...]] | None = None
+    targeted_artifacts: list[str] = []
     if llm is not None:
         _pm = prompts or PromptManager()
         # IMP-20: Pass academic style guide block for outline stage
@@ -102,47 +104,331 @@ def _execute_paper_outline(
         except (KeyError, Exception):
             _asg = ""
         _overlay = _get_evolution_overlay(run_dir, "paper_outline")
-        sp = _pm.for_stage(
-            "paper_outline",
-            evolution_overlay=_overlay,
-            preamble=preamble,
-            topic_constraint=_pm.block("topic_constraint", topic=config.research.topic),
-            feedback=feedback,
-            analysis=analysis,
-            decision=decision,
-            academic_style_guide=_asg,
-        )
-        resp = _chat_with_prompt(
-            llm,
-            sp.system,
-            sp.user,
-            json_mode=sp.json_mode,
-            max_tokens=sp.max_tokens,
-        )
-        outline = resp.content
-        # Reasoning models may consume all tokens on CoT — retry with more
-        if not outline.strip() and sp.max_tokens:
-            logger.warning("Empty outline from LLM — retrying with 2x tokens")
+        _prompt_vars: dict[str, Any] = {
+            "evolution_overlay": _overlay,
+            "preamble": preamble,
+            "topic_constraint": _pm.block("topic_constraint", topic=config.research.topic),
+            "feedback": "",
+            "analysis": analysis,
+            "decision": decision,
+            "academic_style_guide": _asg,
+        }
+        if config.writing.outline.structured:
+            try:
+                plan_result = _structured_outline(llm, _pm, run_dir, _prompt_vars)
+            except Exception:  # noqa: BLE001 - optional; the markdown outline below still runs
+                logger.warning("Stage 16: structured outline failed", exc_info=True)
+        if config.writing.targeted_citations.enabled:
+            if plan_result is None:
+                logger.info("Stage 16: targeted citations need a structured outline — skipped")
+            else:
+                # Merge before rendering: the outline may only name keys that
+                # actually reached the bibliography.
+                targeted: tuple[_tc.ResolvedHint, ...] = ()
+                try:
+                    targeted = _resolve_citation_hints(llm, _pm, run_dir, config, plan_result[0])
+                except Exception:  # noqa: BLE001 - optional; the outline stands without keys
+                    logger.warning("Stage 16: targeted citation lookup failed", exc_info=True)
+                try:
+                    targeted_artifacts = _write_targeted(stage_dir, run_dir, targeted)
+                except Exception:  # noqa: BLE001 - optional; the outline stands without new keys
+                    logger.warning(
+                        "Stage 16: targeted citation merge failed; keeping the lookup log",
+                        exc_info=True,
+                    )
+                    targeted, targeted_artifacts = _unmerged_targeted(stage_dir, targeted)
+                plan_result = (_with_cite_keys(plan_result[0], targeted), plan_result[1])
+        if plan_result is not None:
+            outline = plan_result[0].render_markdown()
+        else:
+            sp = _pm.for_stage("paper_outline", **_prompt_vars)
             resp = _chat_with_prompt(
                 llm,
                 sp.system,
                 sp.user,
                 json_mode=sp.json_mode,
-                max_tokens=sp.max_tokens * 2,
+                max_tokens=sp.max_tokens,
             )
             outline = resp.content
-        if not outline.strip():
-            logger.warning("LLM returned empty outline — using default")
-            outline = _default_paper_outline(config.research.topic)
+            # Reasoning models may consume all tokens on CoT — retry with more
+            if not outline.strip() and sp.max_tokens:
+                logger.warning("Empty outline from LLM — retrying with 2x tokens")
+                resp = _chat_with_prompt(
+                    llm,
+                    sp.system,
+                    sp.user,
+                    json_mode=sp.json_mode,
+                    max_tokens=sp.max_tokens * 2,
+                )
+                outline = resp.content
+            if not outline.strip():
+                logger.warning("LLM returned empty outline — using default")
+                outline = _default_paper_outline(config.research.topic)
     else:
         outline = _default_paper_outline(config.research.topic)
     (stage_dir / "outline.md").write_text(outline, encoding="utf-8")
+    artifacts = ["outline.md", *targeted_artifacts]
+    # A --from-stage re-run must not leave an earlier plan for stage 17 to read.
+    for _stale in ("outline.json", "outline_findings.json"):
+        (stage_dir / _stale).unlink(missing_ok=True)
+    if plan_result is not None:
+        plan, findings = plan_result
+        (stage_dir / "outline.json").write_text(plan.model_dump_json(indent=2), encoding="utf-8")
+        artifacts.append("outline.json")
+        if findings:
+            (stage_dir / "outline_findings.json").write_text(
+                json.dumps([f.to_dict() for f in findings], indent=2), encoding="utf-8"
+            )
+            artifacts.append("outline_findings.json")
+        logger.info(
+            "Stage 16: structured outline — %d sections, %d finding(s)",
+            len(plan.sections),
+            len(findings),
+        )
     return StageResult(
         stage=Stage.PAPER_OUTLINE,
         status=StageStatus.DONE,
-        artifacts=("outline.md",),
+        artifacts=tuple(artifacts),
         evidence_refs=("stage-16/outline.md",),
     )
+
+
+def _pre_outline_text(run_dir: Path, name: str) -> str:
+    """Newest copy of *name* from a stage before 16.
+
+    A re-run must merge into stage 4's set, never into its own earlier merge
+    or into a later stage's copy (``_read_prior_artifact`` would find both).
+    """
+    paths = [p for p in run_dir.glob(f"stage-*/{name}") if 0 <= _stage_rank(p)[0] < 16]
+    return max(paths, key=_stage_rank).read_text(encoding="utf-8") if paths else ""
+
+
+def _resolve_citation_hints(
+    llm: LLMClient,
+    pm: PromptManager,
+    run_dir: Path,
+    config: RCConfig,
+    plan: _pp.PaperPlan,
+) -> tuple[_tc.ResolvedHint, ...]:
+    """PR6: look the outline's citation hints up in OpenAlex / Semantic Scholar."""
+    hints = [h for s in plan.sections for h in s.citation_hints]
+    if not hints:
+        return ()
+    existing: dict[str, str] = {}
+    for row in _jsonl_rows(_pre_outline_text(run_dir, "candidates.jsonl")):
+        if row.get("title") and row.get("cite_key"):
+            existing[_normalise_title(str(row["title"]))] = str(row["cite_key"])
+    for entry in parse_bibtex_entries(_pre_outline_text(run_dir, "references.bib")):
+        if entry.get("title") and entry.get("key"):
+            existing.setdefault(_normalise_title(entry["title"]), entry["key"])
+
+    def propose_titles(batch: Sequence[_pp.CitationHint]) -> list[str | None]:
+        from berb.utils.json_parse import parse_llm_json
+
+        items = [h.model_dump(include={"kind", "name", "description", "year_hint"}) for h in batch]
+        sp = pm.for_stage("targeted_citation_titles", hints=json.dumps(items, indent=1))
+        messages = [
+            {"role": "system", "content": sp.system},
+            {"role": "user", "content": sp.user},
+        ]
+        tokens = sp.max_tokens or 2048
+        content = ""
+        # A reasoning model may spend the whole budget on CoT: retry once with 2x.
+        for budget in (tokens, tokens * 2):
+            content = llm.chat(
+                messages,
+                json_mode=True,
+                temperature=0.0,
+                max_tokens=budget,
+                strip_thinking=True,
+            ).content
+            if content.strip():
+                break
+        data = parse_llm_json(content, None)
+        titles = data.get("titles") if isinstance(data, dict) else None
+        if not isinstance(titles, list):
+            raise ValueError("reply has no 'titles' list")
+        return [t if isinstance(t, str) else None for t in titles]
+
+    def search(title: str) -> list[Paper]:
+        # arXiv is left out: OpenAlex indexes it, and each source adds a rate-limit sleep.
+        return search_papers(
+            title,
+            limit=3,
+            sources=("openalex", "semantic_scholar"),
+            s2_api_key=config.llm.s2_api_key,
+        )
+
+    results = _tc.resolve_hints(
+        hints,
+        propose_titles=propose_titles,
+        search=search,
+        existing=existing,
+        max_hints=config.writing.targeted_citations.max_hints,
+    )
+    logger.info(
+        "Stage 16: targeted citations — %d of %d hint(s) resolved, %d already in the bibliography",
+        sum(r.outcome == "resolved" for r in results),
+        len(results),
+        sum(r.outcome == "duplicate" for r in results),
+    )
+    return results
+
+
+def _with_cite_keys(plan: _pp.PaperPlan, results: Sequence[_tc.ResolvedHint]) -> _pp.PaperPlan:
+    """*plan* with each hint's ``cite_key`` set from *results* (``None`` if unresolved)."""
+    keys = {_normalise_title(r.hint.name): r.cite_key for r in results if r.cite_key}
+    sections = [
+        s.model_copy(
+            update={
+                "citation_hints": [
+                    h.model_copy(update={"cite_key": keys.get(_normalise_title(h.name))})
+                    for h in s.citation_hints
+                ]
+            }
+        )
+        for s in plan.sections
+    ]
+    return plan.model_copy(update={"sections": sections})
+
+
+def _write_targeted(
+    stage_dir: Path, run_dir: Path, results: Sequence[_tc.ResolvedHint]
+) -> list[str]:
+    """Write the resolution log, and the merged bibliography when a hint resolved."""
+    if not results:
+        return []
+    (stage_dir / "targeted_citations.json").write_text(
+        json.dumps([r.to_dict() for r in results], indent=2), encoding="utf-8"
+    )
+    papers = [r.paper for r in results if r.paper is not None]
+    if not papers:
+        return ["targeted_citations.json"]
+    (stage_dir / "candidates.jsonl").write_text(
+        _tc.merge_candidates(_pre_outline_text(run_dir, "candidates.jsonl"), papers),
+        encoding="utf-8",
+    )
+    (stage_dir / "references.bib").write_text(
+        _tc.merge_bibtex(_pre_outline_text(run_dir, "references.bib"), papers),
+        encoding="utf-8",
+    )
+    return ["targeted_citations.json", "candidates.jsonl", "references.bib"]
+
+
+def _unmerged_targeted(
+    stage_dir: Path, results: Sequence[_tc.ResolvedHint]
+) -> tuple[tuple[_tc.ResolvedHint, ...], list[str]]:
+    """Recover from a failed merge write: drop the partial pair, keep the log.
+
+    A newly resolved paper never reached the bibliography, so its key is
+    cleared (the outline must not name it). A duplicate's key was already
+    there and stays.
+    """
+    for name in ("candidates.jsonl", "references.bib"):  # no half-written merge
+        (stage_dir / name).unlink(missing_ok=True)
+    kept = tuple(replace(r, cite_key=None) if r.outcome == "resolved" else r for r in results)
+    log = stage_dir / "targeted_citations.json"
+    try:
+        if kept:
+            log.write_text(json.dumps([r.to_dict() for r in kept], indent=2), encoding="utf-8")
+    except OSError:
+        logger.warning("Stage 16: targeted citation log write failed", exc_info=True)
+        log.unlink(missing_ok=True)
+    return kept, ["targeted_citations.json"] if log.exists() else []
+
+
+def _load_outline_plan(run_dir: Path) -> _pp.PaperPlan | None:
+    """Stage 16's ``outline.json``, or ``None`` when absent or invalid (fail open)."""
+    text = _read_prior_artifact(run_dir, "outline.json")
+    if not text:
+        return None
+    try:
+        return _pp.PaperPlan.model_validate_json(text)
+    except ValueError:  # pydantic.ValidationError subclasses ValueError
+        logger.warning("Stage 17: outline.json invalid — using outline.md", exc_info=True)
+        return None
+
+
+def _stage14_figure_inventory(run_dir: Path) -> dict[str, _pp.FigureRef]:
+    """Rendered stage-14 figures, newest iteration first (the charts stage 22 copies).
+
+    Prefers the FigureAgent manifest (ids, titles, captions); falls back to the
+    chart files themselves, keyed by file stem.
+    """
+    for s14 in sorted(run_dir.glob("stage-14*"), key=_stage_rank, reverse=True):
+        for name in ("figure_plan_final.json", "figure_plan.json"):
+            path = s14 / name
+            try:
+                text = path.read_text(encoding="utf-8") if path.is_file() else ""
+            except (OSError, UnicodeDecodeError):  # unreadable plan: skip it, like stage 17 did
+                logger.warning("Stage 16/17: cannot read %s", path, exc_info=True)
+                text = ""
+            data = _safe_json_loads(text, {}) if text else {}
+            entries = data.get("manifest") if isinstance(data, dict) else None
+            refs = {
+                str(e["figure_id"]): _pp.FigureRef(
+                    figure_id=str(e["figure_id"]),
+                    file=Path(str(e["file_path"])).name,
+                    title=str(e.get("title") or ""),
+                    caption=str(e.get("caption") or ""),
+                    section=str(e.get("paper_section") or e.get("section") or ""),
+                )
+                for e in (entries if isinstance(entries, list) else [])
+                if isinstance(e, dict) and e.get("figure_id") and e.get("file_path")
+            }
+            if refs:
+                return refs
+        charts = sorted((s14 / "charts").glob("*.png")) if (s14 / "charts").is_dir() else []
+        if charts:
+            return {
+                p.stem: _pp.FigureRef(p.stem, p.name, p.stem.replace("_", " ").title())
+                for p in charts
+            }
+    return {}
+
+
+def _structured_outline(
+    llm: LLMClient,
+    pm: PromptManager,
+    run_dir: Path,
+    prompt_vars: dict[str, Any],
+) -> tuple[_pp.PaperPlan, tuple[Finding, ...]] | None:
+    """Ask for a JSON plan; retry once. ``None`` = use the markdown outline.
+
+    An invalid reply is retried with the validation error appended; an empty
+    one (a reasoning model spent its budget) with twice the token budget.
+    """
+    from pydantic import ValidationError
+
+    from berb.prompts import SECTION_WORD_TARGETS
+    from berb.utils.json_parse import parse_llm_json
+
+    figures = _stage14_figure_inventory(run_dir)
+    figure_list = "\n".join(
+        f"- {r.figure_id}: {r.title or r.file} (suggested section: {r.section or 'any'})"
+        for r in figures.values()
+    )
+    sp = pm.for_stage("paper_outline_structured", figures=figure_list or "(none)", **prompt_vars)
+    user = sp.user
+    max_tokens = sp.max_tokens
+    for attempt in (1, 2):
+        resp = _chat_with_prompt(llm, sp.system, user, json_mode=True, max_tokens=max_tokens)
+        if not resp.content.strip() and max_tokens:
+            logger.warning("Stage 16: empty structured outline — retrying with 2x tokens")
+            max_tokens *= 2
+            continue
+        try:
+            plan = _pp.PaperPlan.model_validate(parse_llm_json(resp.content, None))
+        except ValidationError as exc:
+            logger.warning("Stage 16: structured outline attempt %d invalid: %s", attempt, exc)
+            user = (
+                f"{sp.user}\n\nYour previous reply failed validation:\n{str(exc)[:2000]}\n"
+                "Return a corrected JSON object."
+            )
+            continue
+        return _pp.validate_plan(plan, figures, SECTION_WORD_TARGETS)
+    logger.warning("Stage 16: structured outline invalid twice — using the markdown outline")
+    return None
 
 
 def _collect_raw_experiment_metrics(run_dir: Path) -> tuple[str, bool]:
@@ -347,6 +633,9 @@ def _write_paper_sections(
     citation_instruction: str,
     outline: str,
     model_name: str = "",
+    related_work_instruction: str = "",
+    outline_parts: Sequence[str] | None = None,
+    plan_figures: bool = False,
 ) -> str:
     """Write a conference-grade paper in 3 sequential LLM calls.
 
@@ -354,8 +643,24 @@ def _write_paper_sections(
     Call 2: Method + Experiments (with full experiment data)
     Call 3: Results + Discussion + Limitations + Conclusion
 
-    Each call receives prior sections for coherence.
+    Each call receives prior sections for coherence. *related_work_instruction*
+    (reference digests, ``writing.related_work.grounded``) goes to call 1 only.
+    *outline_parts* (``writing.outline.structured``) gives each call its own
+    slice of the plan instead of the whole *outline*; with *plan_figures* the
+    plan's per-section figure assignments replace the "2 figures in Results"
+    rule.
     """
+    out1, out2, out3 = outline_parts or (outline, outline, outline)
+    _results_figures = (
+        "   - Embed the figures the outline assigns to each section, using markdown image "
+        "syntax exactly as given there. Figures MUST be referenced in text: "
+        "'As shown in Figure 1, ...'\n"
+        if plan_figures
+        else "   - MUST include at least 2 figures using markdown image syntax: "
+        "![Caption](charts/filename.png)\n"
+        "     One figure MUST be a performance comparison chart. Figures MUST be referenced "
+        "     in text: 'As shown in Figure 1, ...'\n"
+    )
     # Render writing_structure block for injection
     try:
         _writing_structure = pm.block("writing_structure")
@@ -497,7 +802,8 @@ def _write_paper_sections(
     call1_user = (
         f"{preamble}\n\n"
         f"{topic_constraint}"
-        f"{citation_instruction}\n\n"
+        f"{citation_instruction}"
+        f"{related_work_instruction}\n\n"
         f"{_style_patterns_block}\n\n"
         f"{_style_fingerprint_block}\n\n"
         f"{title_guidelines}\n\n"
@@ -513,7 +819,7 @@ def _write_paper_sections(
         "paper organization paragraph. MUST cite 8-12 references.\n"
         "4. **Related Work** (600-800 words): organized into 3-4 thematic subsections, each discussing "
         "4-5 papers with proper citations. Compare approaches, identify limitations, position this work.\n\n"
-        f"Outline:\n{outline}\n\n"
+        f"Outline:\n{out1}\n\n"
         "Output markdown with ## headers. Do NOT include a References section.\n"
         "IMPORTANT: Start DIRECTLY with '## Title'. Do NOT include any preamble, "
         "data verification, condition listing, or metric enumeration before the title. "
@@ -587,7 +893,7 @@ def _write_paper_sections(
         "METHOD NAMES IN TABLES: Use SHORT abbreviations (4-8 chars) for method names "
         "in tables. Define abbreviation mappings in a footnote. "
         "NEVER put method names longer than 20 characters in table cells.\n\n"
-        f"Outline:\n{outline}\n\n"
+        f"Outline:\n{out2}\n\n"
         "Output markdown with ## headers. Continue from where Part 1 ended."
     )
     try:
@@ -644,9 +950,7 @@ def _write_paper_sections(
         "   - Follow with a PER-REGIME table (Table 2) breaking down by easy/hard regimes.\n"
         "   - Include a STATISTICAL COMPARISON table (Table 3): paired t-tests between key methods.\n"
         "   - NEVER dump raw per-seed numbers in the main text. Aggregate first, then discuss.\n"
-        "   - MUST include at least 2 figures using markdown image syntax: ![Caption](charts/filename.png)\n"
-        "     One figure MUST be a performance comparison chart. Figures MUST be referenced "
-        "     in text: 'As shown in Figure 1, ...'\n"
+        f"{_results_figures}"
         "8. **Discussion** (400-600 words): interpretation of key findings, unexpected results, "
         "comparison with prior work (CITE 3-5 papers here!), practical implications.\n"
         "9. **Limitations** (200-300 words): honest assessment of scope, dataset, methodology. "
@@ -656,6 +960,7 @@ def _write_paper_sections(
         "Suggest 2-3 concrete future directions in 1-2 sentences. "
         "Do NOT repeat any specific numbers from Results. Do NOT restate the abstract. "
         "A good conclusion is SHORT and forward-looking.\n\n"
+        f"Outline:\n{out3}\n\n"
         "CRITICAL FORMATTING RULES FOR ALL SECTIONS:\n"
         "- Write as FLOWING PROSE paragraphs, NOT bullet-point lists\n"
         "- NEVER dump raw metric paths like 'config/method_name/seed_3/primary_metric'\n"
@@ -760,6 +1065,8 @@ _BALANCE_SECTIONS = frozenset(
 def _validate_draft_quality(
     draft: str,
     stage_dir: Path | None = None,
+    extra_directives: Sequence[str] = (),
+    word_targets: Mapping[str, tuple[int, int]] | None = None,
 ) -> dict[str, Any]:
     """Validate a paper draft for section balance and prose quality.
 
@@ -768,12 +1075,19 @@ def _validate_draft_quality(
     2. Bullet-point / numbered-list density per section.
     3. Largest-to-smallest main-section word-count ratio.
 
+    *word_targets* (canonical heading -> range, from a structured outline)
+    override ``SECTION_WORD_TARGETS`` for those sections.
+
+    *extra_directives* (e.g. citation coverage) are appended to
+    ``revision_directives`` and listed in ``overall_warnings``.
+
     Returns a dict with ``section_analysis``, ``overall_warnings``, and
     ``revision_directives``.  Optionally writes ``draft_quality.json`` to
     *stage_dir*.
     """
     from berb.prompts import _SECTION_TARGET_ALIASES, SECTION_WORD_TARGETS
 
+    targets = {**SECTION_WORD_TARGETS, **(word_targets or {})}
     _heading_re = re.compile(r"^(#{1,4})\s+(.+)$", re.MULTILINE)
     matches = list(_heading_re.finditer(draft))
 
@@ -822,15 +1136,15 @@ def _validate_draft_quality(
         # BUG-24: Include subsection words in the parent's word count
         word_count = len(body.split()) + _subsection_words.get(heading_lower, 0)
         canon = heading_lower
-        if canon not in SECTION_WORD_TARGETS:
+        if canon not in targets:
             canon = _SECTION_TARGET_ALIASES.get(heading_lower, "")
         entry: dict[str, Any] = {
             "heading": sec["heading"],
             "word_count": word_count,
             "canonical": canon,
         }
-        if canon and canon in SECTION_WORD_TARGETS:
-            lo, hi = SECTION_WORD_TARGETS[canon]
+        if canon and canon in targets:
+            lo, hi = targets[canon]
             entry["target"] = [lo, hi]
             if word_count < int(lo * 0.7):
                 overall_warnings.append(
@@ -1080,6 +1394,9 @@ def _validate_draft_quality(
                 "random seeds used. Single-run results without variance reporting "
                 "are insufficient for top venues."
             )
+
+    overall_warnings.extend(extra_directives)
+    revision_directives.extend(extra_directives)
 
     result: dict[str, Any] = {
         "section_analysis": section_analysis,
@@ -1441,6 +1758,111 @@ def _resolve_draft_anchors(draft: str) -> tuple[str, tuple[Anchor, ...]]:
     return resolved, tuple(anchors)
 
 
+# ---------------------------------------------------------------------------
+# PaperOrchestra PR4: Related Work digests and citation coverage. Thin I/O
+# shells over berb/writing/reference_digest.py; both fail open to "nothing".
+# ---------------------------------------------------------------------------
+
+
+def _targeted_keys(run_dir: Path, verified_keys: set[str] | None) -> list[str]:
+    """Cite keys stage 16 found for the outline's citation hints (PR6)."""
+    data = _safe_json_loads(_read_prior_artifact(run_dir, "targeted_citations.json") or "[]", [])
+    rows = data if isinstance(data, list) else []
+    keys = [str(r["cite_key"]) for r in rows if isinstance(r, dict) and r.get("cite_key")]
+    return list(dict.fromkeys(k for k in keys if verified_keys is None or k in verified_keys))
+
+
+def _targeted_directives(
+    run_dir: Path, draft: str, verified_keys: set[str] | None, top_n: int = 10
+) -> list[str]:
+    """A stage-19 directive naming the planned citations the draft left out (PR6).
+
+    Kept apart from the PR4 shortlist ratio, which measures the screened
+    literature only. Names at most *top_n* keys, as the PR4 directive does,
+    so the reviser is not pushed to stuff citations.
+    """
+    try:
+        cited = bracket_cite_keys(draft)
+        missing = [k for k in _targeted_keys(run_dir, verified_keys) if k not in cited]
+    except Exception:  # noqa: BLE001 - advisory; never fail the draft
+        logger.warning("Stage 17: targeted citation check failed", exc_info=True)
+        return []
+    if not missing:
+        return []
+    # "available in the bibliography" is the phrase stage 19's citation-key rule admits.
+    return [
+        "The outline planned citations of these works, which are available in the "
+        "bibliography and may be cited: " + ", ".join(f"[{k}]" for k in missing[:top_n]) + "."
+    ]
+
+
+def _jsonl_rows(text: str) -> list[dict[str, Any]]:
+    rows = (_safe_json_loads(line, {}) for line in text.strip().splitlines())
+    return [r for r in rows if isinstance(r, dict)]
+
+
+def _related_work_digest_block(
+    run_dir: Path,
+    candidates_text: str,
+    verified_keys: set[str] | None,
+    rw: RelatedWorkConfig,
+) -> str:
+    try:
+        cards: list[dict[str, str]] = []
+        cards_dir = _find_prior_file(run_dir, "cards")
+        if cards_dir is not None and cards_dir.is_dir():
+            cards = [
+                _rd.parse_card_md(p.read_text(encoding="utf-8"))
+                for p in sorted(cards_dir.glob("*.md"))
+            ]
+        digests = _rd.build_digests(
+            _jsonl_rows(candidates_text),
+            _rd.index_cards(cards),
+            verified_keys,
+            gist_chars=rw.gist_chars,
+            max_refs=rw.max_digest_refs,
+        )
+        logger.info(
+            "Stage 17: %d reference digest(s) for Related Work (%d from cards)",
+            sum(bool(d.gist) for d in digests),
+            sum(d.source == "card" for d in digests),
+        )
+        return _rd.digest_block(digests, min_related_work_cites=rw.min_related_work_cites)
+    except Exception:  # noqa: BLE001 - grounding is optional; fall back to the plain prompt
+        logger.warning("Stage 17: reference digests unavailable", exc_info=True)
+        return ""
+
+
+def _coverage_directives(
+    run_dir: Path,
+    draft: str,
+    candidates_text: str,
+    verified_keys: set[str] | None,
+    rw: RelatedWorkConfig,
+) -> list[str]:
+    try:
+        keys = _rd.ranked_shortlist_keys(
+            _jsonl_rows(_read_prior_artifact(run_dir, "shortlist.jsonl") or ""),
+            _jsonl_rows(candidates_text),
+            verified_keys,
+        )
+        report = _rd.coverage_report(draft, keys)
+        logger.info(
+            "Stage 17: citation coverage — %d unique, %s in Related Work, %.0f%% of shortlist",
+            report.unique_cited,
+            report.rw_cited,
+            report.shortlist_ratio * 100,
+        )
+        return _rd.coverage_directives(
+            report,
+            min_shortlist_coverage=rw.min_shortlist_coverage,
+            min_related_work_cites=rw.min_related_work_cites,
+        )
+    except Exception:  # noqa: BLE001 - coverage is advisory; never fail the draft
+        logger.warning("Stage 17: citation coverage check failed", exc_info=True)
+        return []
+
+
 @register_stage(
     stage=Stage.PAPER_DRAFT,
     depends_on=frozenset({Stage.PAPER_OUTLINE}),
@@ -1462,6 +1884,10 @@ def _execute_paper_draft(
     prompts: PromptManager | None = None,
 ) -> StageResult:
     outline = _read_prior_artifact(run_dir, "outline.md") or ""
+    # PR5: stage 16 writes outline.json only under writing.outline.structured.
+    plan = _load_outline_plan(run_dir)
+    plan_figures = _stage14_figure_inventory(run_dir) if plan is not None else {}
+    plan_assigns_figures = plan is not None and any(s.figure_ids for s in plan.sections)
     preamble = _build_context_preamble(
         config,
         run_dir,
@@ -2063,7 +2489,10 @@ def _execute_paper_draft(
         if _fa_descriptions:
             break
 
-    if _fa_descriptions:
+    if plan_assigns_figures:
+        # PR5: the outline slices embed each figure in its section instead.
+        logger.info("Stage 17: outline assigns figures per section; figure list not injected")
+    elif _fa_descriptions:
         exp_metrics_instruction += "\n\n" + _fa_descriptions
         logger.info("Stage 17: Injected FigureAgent figure descriptions into paper draft prompt")
     else:
@@ -2242,7 +2671,8 @@ def _execute_paper_draft(
                 "  next to that key in the list above. Cross-check before citing.\n"
                 "\nCITATION QUANTITY & QUALITY CONSTRAINTS:\n"
                 "- Cite 25-40 unique references in the paper body. The Related Work\n"
-                "  section alone should cite at least 15 references.\n"
+                "  section alone should cite at least "
+                f"{config.writing.related_work.min_related_work_cites} references.\n"
                 "- Every citation MUST be directly relevant to the paper's topic.\n"
                 "- DO NOT cite papers from unrelated domains (wireless communication, "
                 "manufacturing, UAV, etc.).\n"
@@ -2270,62 +2700,32 @@ def _execute_paper_draft(
                 "- This marker is processed automatically; do not explain it in the text.\n"
             )
 
+    _rw_cfg = config.writing.related_work
+    related_work_instruction = (
+        _related_work_digest_block(run_dir, candidates_text or "", verified_keys, _rw_cfg)
+        if _rw_cfg.grounded and citation_instruction
+        else ""
+    )
+
     if llm is not None:
         _pm = prompts or PromptManager()
         topic_constraint = _pm.block("topic_constraint", topic=config.research.topic)
 
-        # EXPERIMENTAL, opt-in only (BERB_EXPERIMENTAL_PARALLEL_WRITER=1): an
-        # alternate drafting path (berb/writing/parallel_writer.py) that writes
-        # sections concurrently instead of the 3 sequential calls below. NOT
-        # the default: it plans a fixed 7-section structure regardless of the
-        # actual outline (no adapter exists to translate Berb's rich per-section
-        # word-count/citation instructions into its dict-outline format), so
-        # quality is lower than the sequential path. Any failure falls back
-        # to the sequential path below — this must never break the pipeline.
-        draft: str | None = None
-        import os as _os_pw
-
-        if _os_pw.environ.get("BERB_EXPERIMENTAL_PARALLEL_WRITER", "").strip() in (
-            "1",
-            "true",
-        ):
-            try:
-                import asyncio as _asyncio_pw
-
-                from berb.writing.parallel_writer import ParallelSectionWriter
-
-                logger.warning(
-                    "Stage 17: BERB_EXPERIMENTAL_PARALLEL_WRITER enabled — using "
-                    "experimental parallel drafting path (fixed 7-section structure, "
-                    "lower fidelity than the default sequential path)"
-                )
-                _parallel_writer = ParallelSectionWriter(llm_client=llm)
-                _parallel_paper = _asyncio_pw.run(
-                    _parallel_writer.write_sections_parallel({"outline_text": outline})
-                )
-                if _parallel_paper.sections:
-                    draft = _parallel_paper.to_markdown()
-            except Exception as _pw_exc:  # noqa: BLE001
-                logger.warning(
-                    "Stage 17: Experimental parallel writer failed (%s) — "
-                    "falling back to sequential drafting",
-                    _pw_exc,
-                )
-                draft = None
-
         # --- Section-by-section writing (3 calls) for conference-grade depth ---
-        if draft is None:
-            draft = _write_paper_sections(
-                llm=llm,
-                pm=_pm,
-                run_dir=run_dir,
-                preamble=preamble,
-                topic_constraint=topic_constraint,
-                exp_metrics_instruction=exp_metrics_instruction,
-                citation_instruction=citation_instruction,
-                outline=outline,
-                model_name=config.llm.primary_model,
-            )
+        draft = _write_paper_sections(
+            llm=llm,
+            pm=_pm,
+            run_dir=run_dir,
+            preamble=preamble,
+            topic_constraint=topic_constraint,
+            exp_metrics_instruction=exp_metrics_instruction,
+            citation_instruction=citation_instruction,
+            outline=outline,
+            model_name=config.llm.primary_model,
+            related_work_instruction=related_work_instruction,
+            outline_parts=_pp.call_slices(plan, plan_figures) if plan is not None else None,
+            plan_figures=plan_assigns_figures,
+        )
 
         # R7: Strip LLM-generated References section — it often fabricates arXiv IDs.
         import re as _re_r7
@@ -2439,8 +2839,21 @@ Generated: {_utcnow_iso()}
     except Exception:
         logger.debug("Could not run uncited-assertion/causal-overclaim screening", exc_info=True)
 
-    # Validate draft quality (section balance + bullet density)
-    _validate_draft_quality(draft, stage_dir=stage_dir)
+    # Validate draft quality (section balance + bullet density), plus the
+    # optional citation-coverage directive (writing.related_work.coverage).
+    _coverage = (
+        _coverage_directives(run_dir, draft, candidates_text or "", verified_keys, _rw_cfg)
+        if _rw_cfg.coverage
+        else []
+    )
+    if config.writing.targeted_citations.enabled:
+        _coverage += _targeted_directives(run_dir, draft, verified_keys)
+    _validate_draft_quality(
+        draft,
+        stage_dir=stage_dir,
+        extra_directives=_coverage,
+        word_targets=_pp.word_targets(plan) if plan is not None else None,
+    )
 
     return StageResult(
         stage=Stage.PAPER_DRAFT,

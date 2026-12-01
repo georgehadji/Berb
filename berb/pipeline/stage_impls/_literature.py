@@ -35,6 +35,7 @@ from berb.pipeline._helpers import (
     _utcnow_iso,
     _write_jsonl,
 )
+from berb.pipeline._io_helpers import _drop_targeted_merge
 from berb.pipeline.contracts import StageContract
 from berb.pipeline.registry import register_stage
 from berb.pipeline.stages import Stage, StageStatus
@@ -672,6 +673,7 @@ def _execute_literature_collect(
     # Write candidates
     out = stage_dir / "candidates.jsonl"
     _write_jsonl(out, candidates)
+    _drop_targeted_merge(run_dir)
 
     # BUG-50 fix: Generate BibTeX from candidates when real search failed
     # (LLM/placeholder fallback paths don't populate bibtex_entries)

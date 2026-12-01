@@ -1,8 +1,8 @@
-"""ParallelSectionWriter (RI-16, behind BERB_EXPERIMENTAL_PARALLEL_WRITER=1).
+"""ParallelSectionWriter (RI-16).
 
 A section whose LLM call kept failing was re-selected every wave, forever,
-so stage 17 hung. It now gets a bounded number of attempts and then raises,
-which makes the caller fall back to the sequential writer.
+so the caller hung. It now gets a bounded number of attempts and then raises.
+(Stage 17's BERB_EXPERIMENTAL_PARALLEL_WRITER path was removed in PR5.)
 """
 
 from __future__ import annotations
