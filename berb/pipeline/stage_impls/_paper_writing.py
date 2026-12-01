@@ -1486,24 +1486,14 @@ def _coverage_directives(
     rw: RelatedWorkConfig,
 ) -> list[str]:
     try:
-        # Shortlist rows may lack cite_key (LLM-screened); map them via title.
-        by_title = {
-            str(r.get("title", "")).lower().strip(): str(r["cite_key"])
-            for r in _jsonl_rows(candidates_text)
-            if r.get("cite_key")
-        }
-        shortlist = sorted(
+        keys = _rd.ranked_shortlist_keys(
             _jsonl_rows(_read_prior_artifact(run_dir, "shortlist.jsonl") or ""),
-            key=lambda r: -float(r.get("relevance_score") or 0.0),
+            _jsonl_rows(candidates_text),
+            verified_keys,
         )
-        keys = [
-            str(r.get("cite_key") or by_title.get(str(r.get("title", "")).lower().strip(), ""))
-            for r in shortlist
-        ]
-        keys = [k for k in keys if k and (verified_keys is None or k in verified_keys)]
         report = _rd.coverage_report(draft, keys)
         logger.info(
-            "Stage 17: citation coverage — %d unique, %d in Related Work, %.0f%% of shortlist",
+            "Stage 17: citation coverage — %d unique, %s in Related Work, %.0f%% of shortlist",
             report.unique_cited,
             report.rw_cited,
             report.shortlist_ratio * 100,

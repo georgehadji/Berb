@@ -8,6 +8,7 @@ from typing import Any
 
 from berb.config import RCConfig, RelatedWorkConfig
 from berb.pipeline.stage_impls import _paper_writing as pw
+from berb.writing import reference_digest as _rd
 from berb.writing.reference_digest import (
     CoverageReport,
     build_digests,
@@ -93,6 +94,9 @@ def test_digest_block_text() -> None:
     assert "[seminal1]" not in block
     assert "at least 12 distinct references" in block
     assert digest_block([], min_related_work_cites=12) == ""
+    # Gists are untrusted data; the rules sit after the envelope closes.
+    assert "(reference digests)" in block
+    assert block.index("(end reference digests)") < block.index("RELATED WORK RULES")
 
 
 DRAFT = """## Introduction
@@ -111,6 +115,7 @@ Uses [e2024v].
 
 def test_section_body_includes_subsections_only() -> None:
     body = section_body(DRAFT, "related work")
+    assert body is not None
     assert "[d2023w]" in body and "[e2024v]" not in body and "[a2020x]" not in body
 
 
@@ -127,10 +132,73 @@ def test_coverage_directive_text() -> None:
     (msg,) = coverage_directives(r, min_shortlist_coverage=0.5, min_related_work_cites=15)
     assert msg == (
         "Related Work cites 9 works; cite at least 15. The paper cites 30% of the "
-        "screened literature (target 50%). Unused relevant works: [k1], [k2]."
+        "screened literature (target 50%). These screened works are available in the "
+        "bibliography and may be cited: [k1], [k2]."
     )
     ok = CoverageReport(unique_cited=30, rw_cited=15, shortlist_ratio=0.5, unused=())
     assert coverage_directives(ok, min_shortlist_coverage=0.5, min_related_work_cites=15) == []
+
+
+def test_directive_matches_stage19_citation_rule() -> None:
+    """The stage 19 prompt must allow keys a MANDATORY QUALITY FIX names as available."""
+    from berb.prompts import PromptManager
+
+    user = (
+        PromptManager()
+        .for_stage(
+            "paper_revision",
+            writing_structure="",
+            topic_constraint="",
+            draft="d",
+            reviews="r",
+        )
+        .user
+    )
+    assert "listed under MANDATORY QUALITY FIXES as available in the bibliography" in user
+    r = CoverageReport(unique_cited=1, rw_cited=None, shortlist_ratio=0.0, unused=("k1",))
+    (msg,) = coverage_directives(r, min_shortlist_coverage=0.5, min_related_work_cites=15)
+    assert "available in the bibliography" in msg
+
+
+def test_missing_related_work_heading_is_not_zero() -> None:
+    draft = "## Introduction\nIntro [a2020x].\n\n## Background\nSee [b2021y]."
+    assert section_body(draft, "related work") is None
+    r = coverage_report(draft, ["a2020x"])
+    assert r.rw_cited is None
+    assert coverage_directives(r, min_shortlist_coverage=0.5, min_related_work_cites=15) == []
+    assert coverage_report("## Related Work\n\n## Method\n", []).rw_cited == 0
+
+
+def test_template_stub_is_exact_match_only() -> None:
+    card = parse_card_md(
+        "# P\n\n## Method\nTemplate matching on CT scans.\n\n## Findings\nTemplate key finding\n"
+    )
+    assert _rd._card_gist(card) == "Template matching on CT scans."
+
+
+def test_card_heading_inside_content_does_not_split_sections() -> None:
+    card = parse_card_md(
+        "# P\n\n## Findings\nIt works.\n## Notes on ablations\nStill a finding.\n\n## Method\nM.\n"
+    )
+    assert "Still a finding." in card["findings"]
+    assert card["method"] == "M."
+    assert "notes on ablations" not in card
+
+
+def test_ranked_shortlist_keys_normalises_titles_and_bad_scores() -> None:
+    shortlist = [
+        {"title": "Attention Is All You Need!", "relevance_score": "high"},
+        {"cite_key": "he2016deep", "relevance_score": 0.4},
+        {"cite_key": "nan2020x", "relevance_score": float("nan")},
+        {"cite_key": "top2021y", "relevance_score": "0.9"},
+    ]
+    assert _rd.ranked_shortlist_keys(shortlist, CANDIDATES, None) == [
+        "top2021y",
+        "he2016deep",
+        "vaswani2017attention",
+        "nan2020x",
+    ]
+    assert _rd.ranked_shortlist_keys(shortlist, CANDIDATES, {"he2016deep"}) == ["he2016deep"]
 
 
 # --- stage 17 shells ----------------------------------------------------------
@@ -166,7 +234,7 @@ def test_stage_coverage_directives(tmp_path: Path) -> None:
     (msg,) = pw._coverage_directives(
         run, "## Related Work\nOnly [he2016deep].", CAND_TEXT, verified, RelatedWorkConfig()
     )
-    assert "Unused relevant works: [smith2020x]." in msg  # title-mapped; unverified key dropped
+    assert "may be cited: [smith2020x]." in msg  # title-mapped; unverified key dropped
     assert (
         pw._coverage_directives(
             run,
@@ -215,15 +283,24 @@ def test_write_paper_sections_sends_digests_to_call1_only() -> None:
 
 
 def test_related_work_config_parsing(tmp_path: Path) -> None:
-    from tests.test_stage_refinement import _BASE
-
-    data = json.loads(json.dumps(_BASE))
-    data["writing"]["related_work"] = {
-        "grounded": True,
-        "min_shortlist_coverage": 7,
-        "gist_chars": 3,
+    data: dict[str, Any] = {
+        "project": {"name": "rc-test", "mode": "docs-first"},
+        "research": {"topic": "t", "domains": ["ml"]},
+        "runtime": {"timezone": "UTC"},
+        "notifications": {"channel": "local"},
+        "llm": {
+            "provider": "openai-compatible",
+            "base_url": "http://localhost:1234/v1",
+            "api_key_env": "RC_TEST_KEY",
+            "primary_model": "fake-model",
+        },
+        "experiment": {"mode": "sandbox"},
+        "knowledge_base": {"backend": "markdown", "root": str(tmp_path / "kb")},
+        "writing": {
+            "refinement": {"enabled": True},
+            "related_work": {"grounded": True, "min_shortlist_coverage": 7, "gist_chars": 3},
+        },
     }
-    data["knowledge_base"] = {"backend": "markdown", "root": str(tmp_path / "kb")}
     cfg = RCConfig.from_dict(data, project_root=tmp_path, check_paths=False, check_security=False)
     rw = cfg.writing.related_work
     assert rw.grounded and not rw.coverage
