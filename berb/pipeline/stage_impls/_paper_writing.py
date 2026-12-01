@@ -89,8 +89,12 @@ def _execute_paper_outline(
         include_experiment_data=True,
     )
 
+    # A --from-stage re-run must not leave an earlier merge: it would shadow
+    # stage 4's bibliography for every later reader.
+    for _stale in TARGETED_MERGE_FILES:
+        (stage_dir / _stale).unlink(missing_ok=True)
     plan_result: tuple[_pp.PaperPlan, tuple[Finding, ...]] | None = None
-    targeted: tuple[_tc.ResolvedHint, ...] = ()
+    targeted_artifacts: list[str] = []
     if llm is not None:
         _pm = prompts or PromptManager()
         # IMP-20: Pass academic style guide block for outline stage
@@ -117,12 +121,18 @@ def _execute_paper_outline(
             if plan_result is None:
                 logger.info("Stage 16: targeted citations need a structured outline — skipped")
             else:
+                # Merge before rendering: the outline may only name keys that
+                # actually reached the bibliography.
+                targeted: tuple[_tc.ResolvedHint, ...] = ()
                 try:
                     targeted = _resolve_citation_hints(llm, _pm, run_dir, config, plan_result[0])
-                    plan_result = (_with_cite_keys(plan_result[0], targeted), plan_result[1])
+                    targeted_artifacts = _write_targeted(stage_dir, run_dir, targeted)
                 except Exception:  # noqa: BLE001 - optional; the outline stands without keys
-                    logger.warning("Stage 16: targeted citation resolution failed", exc_info=True)
-                    targeted = ()
+                    logger.warning("Stage 16: targeted citations failed", exc_info=True)
+                    for _partial in TARGETED_MERGE_FILES:  # no half-written merge
+                        (stage_dir / _partial).unlink(missing_ok=True)
+                    targeted, targeted_artifacts = (), []
+                plan_result = (_with_cite_keys(plan_result[0], targeted), plan_result[1])
         if plan_result is not None:
             outline = plan_result[0].render_markdown()
         else:
@@ -152,17 +162,10 @@ def _execute_paper_outline(
     else:
         outline = _default_paper_outline(config.research.topic)
     (stage_dir / "outline.md").write_text(outline, encoding="utf-8")
-    artifacts = ["outline.md"]
+    artifacts = ["outline.md", *targeted_artifacts]
     # A --from-stage re-run must not leave an earlier plan for stage 17 to read.
-    # The merged bibliography would shadow stage 4's for every later reader.
-    for _stale in ("outline.json", "outline_findings.json", *TARGETED_MERGE_FILES):
+    for _stale in ("outline.json", "outline_findings.json"):
         (stage_dir / _stale).unlink(missing_ok=True)
-    try:
-        artifacts += _write_targeted(stage_dir, run_dir, targeted)
-    except Exception:  # noqa: BLE001 - optional; a half-written merge must not shadow stage 4
-        logger.warning("Stage 16: writing targeted citations failed", exc_info=True)
-        for _partial in TARGETED_MERGE_FILES:
-            (stage_dir / _partial).unlink(missing_ok=True)
     if plan_result is not None:
         plan, findings = plan_result
         (stage_dir / "outline.json").write_text(plan.model_dump_json(indent=2), encoding="utf-8")
@@ -1742,11 +1745,14 @@ def _targeted_keys(run_dir: Path, verified_keys: set[str] | None) -> list[str]:
     return list(dict.fromkeys(k for k in keys if verified_keys is None or k in verified_keys))
 
 
-def _targeted_directives(run_dir: Path, draft: str, verified_keys: set[str] | None) -> list[str]:
+def _targeted_directives(
+    run_dir: Path, draft: str, verified_keys: set[str] | None, top_n: int = 10
+) -> list[str]:
     """A stage-19 directive naming the planned citations the draft left out (PR6).
 
     Kept apart from the PR4 shortlist ratio, which measures the screened
-    literature only.
+    literature only. Names at most *top_n* keys, as the PR4 directive does,
+    so the reviser is not pushed to stuff citations.
     """
     try:
         cited = bracket_cite_keys(draft)
@@ -1759,7 +1765,7 @@ def _targeted_directives(run_dir: Path, draft: str, verified_keys: set[str] | No
     # "available in the bibliography" is the phrase stage 19's citation-key rule admits.
     return [
         "The outline planned citations of these works, which are available in the "
-        "bibliography and may be cited: " + ", ".join(f"[{k}]" for k in missing) + "."
+        "bibliography and may be cited: " + ", ".join(f"[{k}]" for k in missing[:top_n]) + "."
     ]
 
 

@@ -1647,6 +1647,32 @@ class TestLiteratureCollectExpansionRounds:
 
         assert call_count["n"] == 3
 
+    def test_rerun_drops_the_stage16_targeted_merge(
+        self,
+        run_dir: Path,
+        rc_config: RCConfig,
+        adapters: AdapterBundle,
+    ) -> None:
+        # PR6: stage 16's merged copies outrank stage 4's; a re-run must clear them.
+        stale = run_dir / "stage-16"
+        stale.mkdir(parents=True, exist_ok=True)
+        for name in ("candidates.jsonl", "references.bib", "targeted_citations.json"):
+            (stale / name).write_text("previous run", encoding="utf-8")
+        (stale / "outline.md").write_text("kept", encoding="utf-8")
+        import unittest.mock
+
+        with unittest.mock.patch(
+            "berb.literature.search.search_papers_multi_query",
+            return_value=[self._fake_paper("Fresh Paper", 10)],
+        ):
+            stage_dir = run_dir / "stage-04"
+            stage_dir.mkdir(parents=True, exist_ok=True)
+            rc_executor._execute_literature_collect(
+                stage_dir, run_dir, rc_config, adapters, llm=None
+            )
+
+        assert sorted(p.name for p in stale.iterdir()) == ["outline.md"]
+
     def test_year_max_from_queries_json_reaches_search(
         self,
         tmp_path: Path,
