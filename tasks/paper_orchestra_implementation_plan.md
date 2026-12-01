@@ -456,6 +456,43 @@ def parse_card_md(text: str) -> Mapping[str, str]   # stage-06 card sections
 - Tests: card parsing (with and without `Cite_Key`), digest priority, stub
   detection, coverage maths, and the directive text.
 
+### Status (implemented 2026-12-01, uncommitted)
+
+Shipped:
+
+- `berb/writing/reference_digest.py`, a pure module:
+  - `parse_card_md`, `index_cards`, `build_digests`, `digest_block`;
+  - `section_body`, `coverage_report`, `coverage_directives`.
+- Stage 17 shells in `_paper_writing.py`:
+  - `_related_work_digest_block` and `_coverage_directives`, both fail open;
+  - a `related_work_instruction` kwarg on `_write_paper_sections`, used by
+    call 1 only;
+  - an `extra_directives` kwarg on `_validate_draft_quality`.
+- Config:
+  - `RelatedWorkConfig` under `writing.related_work`;
+  - a documented `writing:` section in `configs/config.arc.example.yaml`
+    (PR2 had left `refinement` undocumented).
+- `revision_guard._bracket_cite_keys` is now public as `bracket_cite_keys`,
+  so coverage parses citations the same way the guard does.
+- Tests: `tests/test_reference_digest.py` (12).
+
+Deviations from 4.1–4.4:
+
+- `ReferenceDigest` drops `first_author`, `year` and `venue`. The
+  `cite_lines` list already shows them; the digest carries only key, title,
+  gist and source.
+- `citation_instruction` is not split into two variants. Call 1 instead
+  gets a separate `REFERENCE DIGESTS` block with the contrast rules, so
+  calls 2 and 3 and the cached system prefix stay byte-identical.
+- The count-only instruction stays, with its "15" now read from
+  `min_related_work_cites`.
+- A second flag, `coverage: bool = False`, was added. The coverage directive
+  changes stage-19 behaviour, so under "ship dark" it needs its own switch
+  separate from `grounded`.
+- Unused-work order comes from stage-5 `relevance_score`. Shortlist rows
+  without a `cite_key` are mapped through the candidate titles, and keys
+  that failed pre-verification are excluded.
+
 ---
 
 ## PR5 — Structured outline (stage 16 → 17)

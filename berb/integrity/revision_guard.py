@@ -74,7 +74,8 @@ def _extract_numbers(text: str) -> set[str]:
     return {_normalize_number(tok) for tok in _RE_NUMBER_TOKEN.findall(text[:_MAX_SCAN_CHARS])}
 
 
-def _bracket_cite_keys(text: str) -> set[str]:
+def bracket_cite_keys(text: str) -> set[str]:
+    """``[key]`` / ``[k1, k2; k3]`` citation keys in a markdown draft."""
     keys: set[str] = set()
     for m in _RE_BRACKET_GROUP.finditer(text):
         parts = [p.strip() for p in _RE_LIST_SEP.split(m.group(1)) if p.strip()]
@@ -90,7 +91,7 @@ def _extract_citation_keys(text: str, known_keys: Collection[str] | None = None)
             stripped = key.strip()
             if stripped:
                 keys.add(stripped)
-    bracket = _bracket_cite_keys(text[:_MAX_SCAN_CHARS])
+    bracket = bracket_cite_keys(text[:_MAX_SCAN_CHARS])
     keys.update(bracket if known_keys is None else bracket & set(known_keys))
     return keys
 

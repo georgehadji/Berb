@@ -5,11 +5,12 @@ from __future__ import annotations
 import json
 import logging
 import re
+from collections.abc import Sequence
 from pathlib import Path
 from typing import Any
 
 from berb.adapters import AdapterBundle
-from berb.config import RCConfig
+from berb.config import RCConfig, RelatedWorkConfig
 from berb.integrity import (
     Anchor,
     ClaimManifest,
@@ -35,11 +36,12 @@ from berb.pipeline._helpers import (
     _safe_json_loads,
     _utcnow_iso,
 )
-from berb.pipeline._io_helpers import _is_archived_stage_path, _stage_rank
+from berb.pipeline._io_helpers import _find_prior_file, _is_archived_stage_path, _stage_rank
 from berb.pipeline.contracts import StageContract
 from berb.pipeline.registry import register_stage
 from berb.pipeline.stages import Stage, StageStatus
 from berb.prompts import PromptManager
+from berb.writing import reference_digest as _rd
 from berb.writing.anti_ai import AntiAIEncoder
 
 logger = logging.getLogger(__name__)
@@ -328,6 +330,7 @@ def _write_paper_sections(
     citation_instruction: str,
     outline: str,
     model_name: str = "",
+    related_work_instruction: str = "",
 ) -> str:
     """Write a conference-grade paper in 3 sequential LLM calls.
 
@@ -335,7 +338,8 @@ def _write_paper_sections(
     Call 2: Method + Experiments (with full experiment data)
     Call 3: Results + Discussion + Limitations + Conclusion
 
-    Each call receives prior sections for coherence.
+    Each call receives prior sections for coherence. *related_work_instruction*
+    (reference digests, ``writing.related_work.grounded``) goes to call 1 only.
     """
     # Render writing_structure block for injection
     try:
@@ -478,7 +482,8 @@ def _write_paper_sections(
     call1_user = (
         f"{preamble}\n\n"
         f"{topic_constraint}"
-        f"{citation_instruction}\n\n"
+        f"{citation_instruction}"
+        f"{related_work_instruction}\n\n"
         f"{_style_patterns_block}\n\n"
         f"{_style_fingerprint_block}\n\n"
         f"{title_guidelines}\n\n"
@@ -742,6 +747,7 @@ _BALANCE_SECTIONS = frozenset(
 def _validate_draft_quality(
     draft: str,
     stage_dir: Path | None = None,
+    extra_directives: Sequence[str] = (),
 ) -> dict[str, Any]:
     """Validate a paper draft for section balance and prose quality.
 
@@ -749,6 +755,9 @@ def _validate_draft_quality(
     1. Per-section word count vs ``SECTION_WORD_TARGETS``.
     2. Bullet-point / numbered-list density per section.
     3. Largest-to-smallest main-section word-count ratio.
+
+    *extra_directives* (e.g. citation coverage) are appended to
+    ``revision_directives`` and listed in ``overall_warnings``.
 
     Returns a dict with ``section_analysis``, ``overall_warnings``, and
     ``revision_directives``.  Optionally writes ``draft_quality.json`` to
@@ -1062,6 +1071,9 @@ def _validate_draft_quality(
                 "random seeds used. Single-run results without variance reporting "
                 "are insufficient for top venues."
             )
+
+    overall_warnings.extend(extra_directives)
+    revision_directives.extend(extra_directives)
 
     result: dict[str, Any] = {
         "section_analysis": section_analysis,
@@ -1421,6 +1433,89 @@ def _resolve_draft_anchors(draft: str) -> tuple[str, tuple[Anchor, ...]]:
 
     resolved = _RE_PSEUDO_ANCHOR.sub(_replace, draft)
     return resolved, tuple(anchors)
+
+
+# ---------------------------------------------------------------------------
+# PaperOrchestra PR4: Related Work digests and citation coverage. Thin I/O
+# shells over berb/writing/reference_digest.py; both fail open to "nothing".
+# ---------------------------------------------------------------------------
+
+
+def _jsonl_rows(text: str) -> list[dict[str, Any]]:
+    rows = (_safe_json_loads(line, {}) for line in text.strip().splitlines())
+    return [r for r in rows if isinstance(r, dict)]
+
+
+def _related_work_digest_block(
+    run_dir: Path,
+    candidates_text: str,
+    verified_keys: set[str] | None,
+    rw: RelatedWorkConfig,
+) -> str:
+    try:
+        cards: list[dict[str, str]] = []
+        cards_dir = _find_prior_file(run_dir, "cards")
+        if cards_dir is not None and cards_dir.is_dir():
+            cards = [
+                _rd.parse_card_md(p.read_text(encoding="utf-8"))
+                for p in sorted(cards_dir.glob("*.md"))
+            ]
+        digests = _rd.build_digests(
+            _jsonl_rows(candidates_text),
+            _rd.index_cards(cards),
+            verified_keys,
+            gist_chars=rw.gist_chars,
+            max_refs=rw.max_digest_refs,
+        )
+        logger.info(
+            "Stage 17: %d reference digest(s) for Related Work (%d from cards)",
+            sum(bool(d.gist) for d in digests),
+            sum(d.source == "card" for d in digests),
+        )
+        return _rd.digest_block(digests, min_related_work_cites=rw.min_related_work_cites)
+    except Exception:  # noqa: BLE001 - grounding is optional; fall back to the plain prompt
+        logger.warning("Stage 17: reference digests unavailable", exc_info=True)
+        return ""
+
+
+def _coverage_directives(
+    run_dir: Path,
+    draft: str,
+    candidates_text: str,
+    verified_keys: set[str] | None,
+    rw: RelatedWorkConfig,
+) -> list[str]:
+    try:
+        # Shortlist rows may lack cite_key (LLM-screened); map them via title.
+        by_title = {
+            str(r.get("title", "")).lower().strip(): str(r["cite_key"])
+            for r in _jsonl_rows(candidates_text)
+            if r.get("cite_key")
+        }
+        shortlist = sorted(
+            _jsonl_rows(_read_prior_artifact(run_dir, "shortlist.jsonl") or ""),
+            key=lambda r: -float(r.get("relevance_score") or 0.0),
+        )
+        keys = [
+            str(r.get("cite_key") or by_title.get(str(r.get("title", "")).lower().strip(), ""))
+            for r in shortlist
+        ]
+        keys = [k for k in keys if k and (verified_keys is None or k in verified_keys)]
+        report = _rd.coverage_report(draft, keys)
+        logger.info(
+            "Stage 17: citation coverage — %d unique, %d in Related Work, %.0f%% of shortlist",
+            report.unique_cited,
+            report.rw_cited,
+            report.shortlist_ratio * 100,
+        )
+        return _rd.coverage_directives(
+            report,
+            min_shortlist_coverage=rw.min_shortlist_coverage,
+            min_related_work_cites=rw.min_related_work_cites,
+        )
+    except Exception:  # noqa: BLE001 - coverage is advisory; never fail the draft
+        logger.warning("Stage 17: citation coverage check failed", exc_info=True)
+        return []
 
 
 @register_stage(
@@ -2224,7 +2319,8 @@ def _execute_paper_draft(
                 "  next to that key in the list above. Cross-check before citing.\n"
                 "\nCITATION QUANTITY & QUALITY CONSTRAINTS:\n"
                 "- Cite 25-40 unique references in the paper body. The Related Work\n"
-                "  section alone should cite at least 15 references.\n"
+                "  section alone should cite at least "
+                f"{config.writing.related_work.min_related_work_cites} references.\n"
                 "- Every citation MUST be directly relevant to the paper's topic.\n"
                 "- DO NOT cite papers from unrelated domains (wireless communication, "
                 "manufacturing, UAV, etc.).\n"
@@ -2251,6 +2347,13 @@ def _execute_paper_draft(
                 "this marker to every citation, and do NOT fabricate a quote to use it.\n"
                 "- This marker is processed automatically; do not explain it in the text.\n"
             )
+
+    _rw_cfg = config.writing.related_work
+    related_work_instruction = (
+        _related_work_digest_block(run_dir, candidates_text or "", verified_keys, _rw_cfg)
+        if _rw_cfg.grounded and citation_instruction
+        else ""
+    )
 
     if llm is not None:
         _pm = prompts or PromptManager()
@@ -2307,6 +2410,7 @@ def _execute_paper_draft(
                 citation_instruction=citation_instruction,
                 outline=outline,
                 model_name=config.llm.primary_model,
+                related_work_instruction=related_work_instruction,
             )
 
         # R7: Strip LLM-generated References section — it often fabricates arXiv IDs.
@@ -2421,8 +2525,14 @@ Generated: {_utcnow_iso()}
     except Exception:
         logger.debug("Could not run uncited-assertion/causal-overclaim screening", exc_info=True)
 
-    # Validate draft quality (section balance + bullet density)
-    _validate_draft_quality(draft, stage_dir=stage_dir)
+    # Validate draft quality (section balance + bullet density), plus the
+    # optional citation-coverage directive (writing.related_work.coverage).
+    _coverage = (
+        _coverage_directives(run_dir, draft, candidates_text or "", verified_keys, _rw_cfg)
+        if _rw_cfg.coverage
+        else []
+    )
+    _validate_draft_quality(draft, stage_dir=stage_dir, extra_directives=_coverage)
 
     return StageResult(
         stage=Stage.PAPER_DRAFT,

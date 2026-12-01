@@ -316,6 +316,33 @@ export:
   bib_file: "references"
 
 # =============================================================================
+# Paper Writing Quality (PaperOrchestra-derived; every feature ships off)
+# =============================================================================
+
+writing:
+  # Score-gated revision loop at stages 18-19: revise, re-review with a
+  # persona subset, keep the best draft. Multiplies review/revision LLM calls.
+  refinement:
+    enabled: false
+    max_rounds: 2
+    epsilon: 0.25            # score noise band for accept/revert
+    loop_personas: ["reviewer_1", "reviewer_3", "reviewer_4"]
+    reviewer_model: ""       # empty = writer model (self-preference bias)
+    veto_on_dropped_citations: true
+
+  # Stage 17 Related Work. grounded: give the Intro + Related Work call a
+  # per-reference GIST from stage-06 cards or abstracts (~5k extra tokens).
+  # coverage: a shortfall against the stage-5 shortlist becomes a stage-19
+  # revision directive (never a gate).
+  related_work:
+    grounded: false
+    coverage: false
+    gist_chars: 500
+    max_digest_refs: 40
+    min_shortlist_coverage: 0.5
+    min_related_work_cites: 15
+
+# =============================================================================
 # Prompts Configuration
 # =============================================================================
 
