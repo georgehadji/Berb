@@ -151,6 +151,8 @@ def test_refinement_chart_plots_only_the_kept_draft(tmp_path: Path, monkeypatch)
         seen.update(scores=scores, **kw)
 
     monkeypatch.setattr(visualize, "plot_iteration_scores", fake_plot)
+    # CI installs [dev] without matplotlib; the plotter is faked, so force the guard open.
+    monkeypatch.setattr(visualize, "HAS_MATPLOTLIB", True)
     visualize.generate_all_charts(tmp_path, tmp_path / "charts")
     assert seen["scores"] == [6.0, 6.5] and seen["threshold"] is None
 
