@@ -75,25 +75,6 @@ def _execute_paper_outline(
         include_experiment_data=True,
     )
 
-    # WS-5.2: Read iteration feedback if available (multi-round iteration)
-    feedback = ""
-    iter_ctx_path = run_dir / "iteration_context.json"
-    if iter_ctx_path.exists():
-        try:
-            ctx = json.loads(iter_ctx_path.read_text(encoding="utf-8"))
-            iteration = ctx.get("iteration", 1)
-            prev_score = ctx.get("quality_score")
-            reviews_excerpt = ctx.get("reviews_excerpt", "")
-            if iteration > 1 and reviews_excerpt:
-                feedback = (
-                    f"\n\n## Iteration {iteration} Feedback\n"
-                    f"Previous quality score: {prev_score}/10\n"
-                    f"Reviewer feedback to address:\n{reviews_excerpt[:2000]}\n"
-                    f"\nYou MUST address these reviewer concerns in this revision.\n"
-                )
-        except (json.JSONDecodeError, KeyError):
-            pass
-
     if llm is not None:
         _pm = prompts or PromptManager()
         # IMP-20: Pass academic style guide block for outline stage
@@ -107,7 +88,7 @@ def _execute_paper_outline(
             evolution_overlay=_overlay,
             preamble=preamble,
             topic_constraint=_pm.block("topic_constraint", topic=config.research.topic),
-            feedback=feedback,
+            feedback="",
             analysis=analysis,
             decision=decision,
             academic_style_guide=_asg,
@@ -656,6 +637,7 @@ def _write_paper_sections(
         "Suggest 2-3 concrete future directions in 1-2 sentences. "
         "Do NOT repeat any specific numbers from Results. Do NOT restate the abstract. "
         "A good conclusion is SHORT and forward-looking.\n\n"
+        f"Outline:\n{outline}\n\n"
         "CRITICAL FORMATTING RULES FOR ALL SECTIONS:\n"
         "- Write as FLOWING PROSE paragraphs, NOT bullet-point lists\n"
         "- NEVER dump raw metric paths like 'config/method_name/seed_3/primary_metric'\n"

@@ -63,21 +63,6 @@ for r in results:
     print(f"Stage {r.stage.name}: {r.status.value}")
 ```
 
-**Option C: Iterative Pipeline (multi-round improvement)**
-
-```python
-from researchclaw.pipeline.runner import execute_iterative_pipeline
-
-results = execute_iterative_pipeline(
-    run_dir=Path("artifacts/my-run"),
-    run_id="research-001",
-    config=config,
-    adapters=AdapterBundle(),
-    max_iterations=3,
-    convergence_rounds=2,
-)
-```
-
 ### Output Structure
 
 After a successful run, the output directory contains:

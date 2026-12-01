@@ -16,6 +16,7 @@ from __future__ import annotations
 
 import json
 import logging
+import re
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from pathlib import Path
@@ -137,6 +138,15 @@ def _safe_json_loads(text: str, default: Any) -> Any:
         return result
     except (json.JSONDecodeError, ValueError, TypeError, AttributeError):
         return default
+
+
+def parse_llm_json(text: str, default: Any) -> Any:
+    """Parse JSON from an LLM reply, tolerating a surrounding markdown code fence."""
+    stripped = (text or "").strip()
+    if stripped.startswith("```"):
+        stripped = re.sub(r"^```(?:json)?\s*\n?", "", stripped)
+        stripped = re.sub(r"\n?```\s*$", "", stripped)
+    return _safe_json_loads(stripped, default)
 
 
 def _write_stage_meta(
