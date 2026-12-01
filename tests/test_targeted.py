@@ -249,6 +249,8 @@ def test_stage16_merges_resolved_hints_and_keys_the_outline(tmp_path: Path, monk
     assert "available in the bibliography" in directive
     assert "[krizhevsky2009multiple]" in directive and "he2016deep" not in directive
     assert pw._targeted_directives(run, "[krizhevsky2009multiple] [he2016deep]", None) == []
+    (capped,) = pw._targeted_directives(run, "", None, top_n=1)
+    assert "[krizhevsky2009multiple]" in capped and "he2016deep" not in capped
 
 
 def test_stage16_retries_an_empty_title_reply(tmp_path: Path, monkeypatch) -> None:
@@ -275,6 +277,9 @@ def test_stage16_failed_merge_write_leaves_no_partial_set(tmp_path: Path, monkey
     result = _stage16(run, stage, _config(tmp_path), llm)
     assert result.artifacts[0] == "outline.md" and "references.bib" not in result.artifacts
     assert not (stage / "candidates.jsonl").exists() and not (stage / "references.bib").exists()
+    # The outline names no key that never reached a bibliography.
+    assert "krizhevsky2009multiple" not in (stage / "outline.md").read_text(encoding="utf-8")
+    assert "krizhevsky2009multiple" not in (stage / "outline.json").read_text(encoding="utf-8")
 
 
 def test_stage4_rerun_drops_the_stage16_merge(tmp_path: Path) -> None:
