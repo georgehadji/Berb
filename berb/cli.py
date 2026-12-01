@@ -1075,6 +1075,77 @@ def cmd_rebuttal(args: argparse.Namespace) -> int:
     return _not_implemented("rebuttal")
 
 
+def cmd_eval(args: argparse.Namespace) -> int:
+    """Paper-vs-paper evaluation: ``eval citations`` and ``eval sxs``."""
+    import json
+
+    from berb.benchmarks import paper_quality as pq
+
+    def _read(p: str) -> str | None:
+        path = Path(p)
+        if not path.is_file():
+            print(f"Error: file not found: {p}", file=sys.stderr)
+            return None
+        return path.read_text(encoding="utf-8")
+
+    if args.eval_command == "citations":
+        gen, ref = _read(args.generated), _read(args.reference)
+        if gen is None or ref is None:
+            return 1
+        p0 = {k.strip() for k in (args.p0 or "").split(",") if k.strip()}
+        score = pq.citation_prf(pq.refs_from_bibtex(gen), pq.refs_from_bibtex(ref), p0)
+        print(json.dumps(score.to_dict(), indent=2))
+        return 0
+
+    if args.eval_command == "sxs":
+        if len(args.a) != len(args.b):
+            print("Error: --a and --b need the same number of files", file=sys.stderr)
+            return 1
+        pairs = [(_read(a), _read(b)) for a, b in zip(args.a, args.b, strict=True)]
+        if any(a is None or b is None for a, b in pairs):
+            return 1
+        if args.dry_run:
+            print(f"Dry run: {len(pairs)} pair(s), {2 * len(pairs)} judge call(s). No LLM used.")
+            return 0
+        config_path = _resolve_config_or_exit(args)
+        if config_path is None:
+            return 1
+        from berb.llm import create_llm_client
+
+        config = RCConfig.load(config_path, check_paths=False)
+        # With no --judge-model the client's primary (writer) model judges.
+        if (args.judge_model or config.llm.primary_model) == config.llm.primary_model:
+            print(
+                "Warning: judge model equals the writer model; self-preference bias likely.",
+                file=sys.stderr,
+            )
+        judge = pq.llm_judge(create_llm_client(config), model=args.judge_model)
+        results: list[pq.SxSResult] = []
+        rows: list[dict[str, object]] = []
+        for i, (a, b) in enumerate(pairs):
+            try:
+                r = pq.sxs(a or "", b or "", judge=judge)
+            except Exception as exc:  # noqa: BLE001 - one bad call must not lose the batch
+                print(f"Warning: pair {i} failed: {exc}", file=sys.stderr)
+                rows.append({"index": i, "error": str(exc)})
+                continue
+            results.append(r)
+            rows.append({"index": i, **r.to_dict()})
+        errors = len(pairs) - len(results)
+        report = {
+            "summary": pq.summarize(results).to_dict(),
+            "errors": errors,
+            "pairs": rows,
+        }
+        print(json.dumps(report, indent=2))
+        if args.output:
+            Path(args.output).write_text(json.dumps(report, indent=2), encoding="utf-8")
+        return 1 if errors else 0
+
+    print("Usage: berb eval {citations,sxs} ...", file=sys.stderr)
+    return 1
+
+
 def cmd_survey(args: argparse.Namespace) -> int:
     """Write a comprehensive literature review via Perplexity sonar-deep-research.
 
@@ -1342,6 +1413,22 @@ def main(argv: list[str] | None = None) -> int:
         "--yes", "-y", action="store_true", help="Skip cost confirmation prompt"
     )
 
+    eval_p = sub.add_parser("eval", help="Evaluate generated papers (citations, pairwise judge)")
+    eval_sub = eval_p.add_subparsers(dest="eval_command")
+    ev_cit = eval_sub.add_parser(
+        "citations", help="Citation precision/recall/F1 from two .bib files"
+    )
+    _ = ev_cit.add_argument("--generated", required=True, help="Generated paper's .bib")
+    _ = ev_cit.add_argument("--reference", required=True, help="Reference .bib")
+    _ = ev_cit.add_argument("--p0", help="Comma-separated reference cite keys that are P0")
+    ev_sxs = eval_sub.add_parser("sxs", help="Order-swapped pairwise paper judge")
+    _ = ev_sxs.add_argument("--a", nargs="+", required=True, help="Paper A markdown file(s)")
+    _ = ev_sxs.add_argument("--b", nargs="+", required=True, help="Paper B markdown file(s)")
+    _ = ev_sxs.add_argument("--config", help="Config path")
+    _ = ev_sxs.add_argument("--judge-model", help="Judge model (should differ from the writer's)")
+    _ = ev_sxs.add_argument("--output", "-o", help="Write the JSON report here")
+    _ = ev_sxs.add_argument("--dry-run", action="store_true", help="Validate inputs, no LLM calls")
+
     # D4: Conference deadline calendar
     cal_p = sub.add_parser("calendar", help="Conference deadline calendar")
     _ = cal_p.add_argument("--upcoming", action="store_true", help="Show upcoming deadlines")
@@ -1399,6 +1486,8 @@ def main(argv: list[str] | None = None) -> int:
         return cmd_rebuttal(args)
     elif command == "survey":
         return cmd_survey(args)
+    elif command == "eval":
+        return cmd_eval(args)
     # Claude Scholar commands
     elif command == "research-init":
         return cmd_research_init(args)

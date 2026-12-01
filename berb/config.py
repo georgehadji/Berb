@@ -178,7 +178,7 @@ class DiscoveryConfig:
     times, so the cost multiplier is large and deliberate. What it buys is the
     one thing the pipeline could not do: iterate on *which* research direction
     to pursue, rather than only on how the eventual result is written up
-    (`pipeline/iterative.py` covers stages 16-22).
+    (the stage 18-19 refinement loop covers that).
 
     See berb/pipeline/discovery.py and berb/research/discovery_loop.py.
     """
@@ -934,6 +934,75 @@ class LlmCascadeConfig:
 
 
 @dataclass(frozen=True)
+class RefinementConfig:
+    """Score-gated revision loop at stages 18-19 (berb/review/refinement.py).
+
+    Off by default: it multiplies review and revision LLM calls. Each round is
+    one revision plus one re-review by ``loop_personas``; the best draft seen
+    is kept, never the last.
+    """
+
+    enabled: bool = False
+    max_rounds: int = 2
+    epsilon: float = 0.25
+    loop_personas: tuple[str, ...] = ("reviewer_1", "reviewer_3", "reviewer_4")
+    reviewer_model: str = ""
+    veto_on_dropped_citations: bool = True
+
+
+@dataclass(frozen=True)
+class RelatedWorkConfig:
+    """Stage 17 Related Work grounding and coverage (berb/writing/reference_digest.py).
+
+    ``grounded`` adds a per-reference GIST (stage-06 card findings/method or the
+    abstract) to the Introduction + Related Work call. ``coverage`` turns a
+    shortfall against the stage-5 shortlist into a stage-19 revision
+    directive; it is never a gate. Both ship off.
+    """
+
+    grounded: bool = False
+    coverage: bool = False
+    gist_chars: int = 500
+    max_digest_refs: int = 40
+    min_shortlist_coverage: float = 0.5
+    min_related_work_cites: int = 15
+
+
+@dataclass(frozen=True)
+class OutlineConfig:
+    """Stage 16 structured outline (berb/writing/paper_plan.py).
+
+    ``structured`` asks for a JSON outline, writes ``outline.json`` next to
+    ``outline.md``, and gives each stage-17 call only its own sections and
+    figures. Falls back to the markdown outline on two invalid replies.
+    """
+
+    structured: bool = False
+
+
+@dataclass(frozen=True)
+class TargetedCitationConfig:
+    """Stage 16 citation-hint resolution (berb/literature/targeted.py).
+
+    Resolves the structured outline's ``citation_hints`` to real papers and
+    adds them to the run's bibliography. Needs ``outline.structured``.
+    """
+
+    enabled: bool = False
+    max_hints: int = 20
+
+
+@dataclass(frozen=True)
+class WritingConfig:
+    """Paper-writing quality features (PaperOrchestra-derived); each ships off."""
+
+    refinement: RefinementConfig = field(default_factory=RefinementConfig)
+    related_work: RelatedWorkConfig = field(default_factory=RelatedWorkConfig)
+    outline: OutlineConfig = field(default_factory=OutlineConfig)
+    targeted_citations: TargetedCitationConfig = field(default_factory=TargetedCitationConfig)
+
+
+@dataclass(frozen=True)
 class NadirClawConfig:
     """Prompt-complexity model routing (see berb/llm/nadirclaw_router.py).
 
@@ -990,6 +1059,7 @@ class RCConfig:
     calendar: CalendarConfig = field(default_factory=CalendarConfig)
     cascade: LlmCascadeConfig = field(default_factory=LlmCascadeConfig)
     nadirclaw: NadirClawConfig = field(default_factory=NadirClawConfig)
+    writing: WritingConfig = field(default_factory=WritingConfig)
 
     def to_dict(self) -> dict[str, Any]:
         return asdict(self)
@@ -1052,6 +1122,7 @@ class RCConfig:
         calendar_data = data.get("calendar") or {}
         cascade_data = data.get("cascade") or {}
         nadirclaw_data = data.get("nadirclaw") or {}
+        writing_data = data.get("writing") or {}
 
         return cls(
             project=ProjectConfig(name=project["name"], mode=project.get("mode", "docs-first")),
@@ -1159,6 +1230,7 @@ class RCConfig:
             calendar=_parse_calendar_config(calendar_data),
             cascade=_parse_cascade_config(cascade_data),
             nadirclaw=_parse_nadirclaw_config(nadirclaw_data),
+            writing=_parse_writing_config(writing_data),
         )
 
     @classmethod
@@ -1304,6 +1376,24 @@ def validate_config(
             for stage in hitl_required_stages:
                 if not isinstance(stage, int) or not 1 <= stage <= 23:
                     errors.append(f"Invalid security.hitl_required_stages entry: {stage}")
+
+    loop_personas = _get_by_path(data, "writing.refinement.loop_personas")
+    if loop_personas is not None:
+        # Lazy import keeps config free of import-time dependencies on the
+        # review subsystem (ensemble.py itself imports only berb.utils).
+        from berb.review.ensemble import REVIEWER_PERSONAS
+
+        known = {p.id for p in REVIEWER_PERSONAS}
+        ids = [loop_personas] if isinstance(loop_personas, str) else loop_personas
+        if not isinstance(ids, list) or not ids:
+            errors.append("writing.refinement.loop_personas must be a non-empty list")
+        else:
+            for pid in ids:
+                if pid not in known:
+                    errors.append(
+                        f"writing.refinement.loop_personas: unknown persona {pid!r} "
+                        f"(known: {', '.join(sorted(known))})"
+                    )
 
     integrity_mode = _get_by_path(data, "integrity.mode")
     if not _is_blank(integrity_mode) and (
@@ -1871,6 +1961,61 @@ def _parse_cascade_config(data: dict[str, Any]) -> LlmCascadeConfig:
         steps=tuple(steps),
         quick_eval_enabled=bool(data.get("quick_eval_enabled", True)),
         fallback_model=str(data.get("fallback_model", "") or ""),
+    )
+
+
+def _parse_writing_config(data: dict[str, Any]) -> WritingConfig:
+    return WritingConfig(
+        refinement=_parse_refinement_config(data.get("refinement") or {}),
+        related_work=_parse_related_work_config(data.get("related_work") or {}),
+        outline=OutlineConfig(
+            structured=bool((data.get("outline") or {}).get("structured", False))
+        ),
+        targeted_citations=_parse_targeted_citation_config(data.get("targeted_citations") or {}),
+    )
+
+
+def _parse_targeted_citation_config(tc: dict[str, Any]) -> TargetedCitationConfig:
+    d = TargetedCitationConfig()
+    return TargetedCitationConfig(
+        enabled=bool(tc.get("enabled", False)),
+        max_hints=max(1, _safe_int(tc.get("max_hints"), d.max_hints)),
+    )
+
+
+def _parse_refinement_config(ref: dict[str, Any]) -> RefinementConfig:
+    default = RefinementConfig()
+    if not ref:
+        return default
+    personas = ref.get("loop_personas") or default.loop_personas
+    if isinstance(personas, str):
+        personas = (personas,)
+    return RefinementConfig(
+        enabled=bool(ref.get("enabled", False)),
+        max_rounds=max(1, _safe_int(ref.get("max_rounds"), default.max_rounds)),
+        epsilon=max(0.0, _safe_float(ref.get("epsilon"), default.epsilon)),
+        loop_personas=tuple(str(p) for p in personas),
+        reviewer_model=str(ref.get("reviewer_model", "") or ""),
+        veto_on_dropped_citations=bool(ref.get("veto_on_dropped_citations", True)),
+    )
+
+
+def _parse_related_work_config(rw: dict[str, Any]) -> RelatedWorkConfig:
+    d = RelatedWorkConfig()
+    if not rw:
+        return d
+    return RelatedWorkConfig(
+        grounded=bool(rw.get("grounded", False)),
+        coverage=bool(rw.get("coverage", False)),
+        gist_chars=max(50, _safe_int(rw.get("gist_chars"), d.gist_chars)),
+        max_digest_refs=max(1, _safe_int(rw.get("max_digest_refs"), d.max_digest_refs)),
+        min_shortlist_coverage=min(
+            1.0,
+            max(0.0, _safe_float(rw.get("min_shortlist_coverage"), d.min_shortlist_coverage)),
+        ),
+        min_related_work_cites=max(
+            0, _safe_int(rw.get("min_related_work_cites"), d.min_related_work_cites)
+        ),
     )
 
 

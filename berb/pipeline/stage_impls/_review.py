@@ -34,8 +34,10 @@ from berb.pipeline._helpers import (
 from berb.pipeline._io_helpers import _is_archived_stage_path, _stage_rank
 from berb.pipeline.contracts import StageContract
 from berb.pipeline.registry import register_stage
+from berb.pipeline.stage_impls import _refinement as _ref
 from berb.pipeline.stages import Stage, StageStatus
 from berb.prompts import PromptManager
+from berb.review.refinement import RevisionOutcome, RevisionRejectedError
 from berb.writing.anti_ai import AntiAIEncoder
 
 logger = logging.getLogger(__name__)
@@ -182,6 +184,35 @@ def _execute_peer_review(
         except Exception:  # noqa: BLE001
             pass
 
+    if llm is not None and config.writing.refinement.enabled:
+        # Score-gated loop: structured persona-subset review of the draft. The
+        # report doubles as reviews.md, so stage 19's contract is unchanged.
+        # _quality_suffix is left out on purpose: it describes the stage-17 draft,
+        # so it would bias stage 19's re-reviews of revisions that fixed those
+        # issues. Stage 19 hands the same issues to the reviser via _quality_prefix.
+        try:
+            _ens = _ref.build_ensemble(llm, config.writing.refinement)
+            _card, _revs, _meta = _ref.review_text(
+                _ens, draft + experiment_evidence, run_dir / "stage-17" / "paper_draft.md"
+            )
+            if _card.n_real > 0:
+                _report = _ens.generate_review_report(_revs, _meta)
+                (stage_dir / "reviews.md").write_text(_report, encoding="utf-8")
+                (stage_dir / "reviews.json").write_text(
+                    _ref.reviews_to_json(_card, _revs), encoding="utf-8"
+                )
+                return StageResult(
+                    stage=Stage.PEER_REVIEW,
+                    status=StageStatus.DONE,
+                    artifacts=("reviews.md", "reviews.json"),
+                    evidence_refs=("stage-18/reviews.md", "stage-18/reviews.json"),
+                )
+            logger.info("Stage 18: ensemble gave no signal; using single-prompt review")
+        except Exception:  # noqa: BLE001 - fail open to the single-prompt review
+            logger.warning(
+                "Stage 18: ensemble review failed; using single-prompt review", exc_info=True
+            )
+
     if llm is not None:
         _pm = prompts or PromptManager()
         _overlay = _get_evolution_overlay(run_dir, "peer_review")
@@ -250,7 +281,6 @@ def _execute_paper_revision(
 ) -> StageResult:
     draft = _read_prior_artifact(run_dir, "paper_draft.md") or ""
     reviews = _read_prior_artifact(run_dir, "reviews.md") or ""
-    draft_word_count = len(draft.split())
 
     # R4-2: Collect real metrics for anti-fabrication guard in revision
     # BUG-47: _collect_raw_experiment_metrics returns tuple[str, bool], must unpack
@@ -308,95 +338,114 @@ def _execute_paper_revision(
         # loaded into _quality_prefix above) since it runs AntiAIEncoder on
         # this same draft text. No need to re-detect here.
 
-        _overlay = _get_evolution_overlay(run_dir, "paper_revision")
-        sp = _pm.for_stage(
-            "paper_revision",
-            evolution_overlay=_overlay,
-            topic_constraint=_pm.block("topic_constraint", topic=config.research.topic),
-            writing_structure=_ws_revision,
-            draft=draft,
-            reviews=_quality_prefix + reviews + data_integrity_revision,
-            **_rev_blocks,
-        )
-        # R10-Fix2: Ensure max_tokens is sufficient for full paper revision
-        revision_max_tokens = sp.max_tokens
-        if revision_max_tokens and draft_word_count > 0:
-            # ~1.5 tokens per word, 20% headroom
-            min_tokens_needed = int(draft_word_count * 1.5 * 1.2)
-            if revision_max_tokens < min_tokens_needed:
-                revision_max_tokens = min_tokens_needed
-                logger.info(
-                    "Stage 19: Increased max_tokens from %d to %d to fit full paper revision",
-                    sp.max_tokens,
-                    revision_max_tokens,
-                )
+        def _revise_once(draft: str, reviews: str, *, strict: bool = False) -> str:
+            draft_word_count = len(draft.split())
+            _overlay = _get_evolution_overlay(run_dir, "paper_revision")
+            sp = _pm.for_stage(
+                "paper_revision",
+                evolution_overlay=_overlay,
+                topic_constraint=_pm.block("topic_constraint", topic=config.research.topic),
+                writing_structure=_ws_revision,
+                draft=draft,
+                reviews=_quality_prefix + reviews + data_integrity_revision,
+                **_rev_blocks,
+            )
+            # R10-Fix2: Ensure max_tokens is sufficient for full paper revision
+            revision_max_tokens = sp.max_tokens
+            if revision_max_tokens and draft_word_count > 0:
+                # ~1.5 tokens per word, 20% headroom
+                min_tokens_needed = int(draft_word_count * 1.5 * 1.2)
+                if revision_max_tokens < min_tokens_needed:
+                    revision_max_tokens = min_tokens_needed
+                    logger.info(
+                        "Stage 19: Increased max_tokens from %d to %d to fit full paper revision",
+                        sp.max_tokens,
+                        revision_max_tokens,
+                    )
 
-        # R10-Fix4: Retry on timeout for paper revision (critical stage)
-        resp = _chat_with_prompt(
-            llm,
-            sp.system,
-            sp.user,
-            json_mode=sp.json_mode,
-            max_tokens=revision_max_tokens,
-            retries=2,
-        )
-        revised = resp.content
-        revised_word_count = len(revised.split())
-        # Length guard: if revision is shorter than 80% of draft, retry once
-        if draft_word_count > 500 and revised_word_count < int(draft_word_count * 0.8):
-            logger.warning(
-                "Paper revision (%d words) is shorter than draft (%d words). "
-                "Retrying with stronger length enforcement.",
-                revised_word_count,
-                draft_word_count,
-            )
-            retry_user = (
-                f"CRITICAL LENGTH REQUIREMENT: The draft is {draft_word_count} words. "
-                f"Your revision MUST be at least {draft_word_count} words — ideally longer. "
-                f"Do NOT summarize or condense ANY section. Copy each section verbatim "
-                f"and ONLY make targeted improvements to address reviewer comments. "
-                f"If a section has no reviewer comments, include it UNCHANGED.\n\n" + sp.user
-            )
-            resp2 = _chat_with_prompt(
+            # R10-Fix4: Retry on timeout for paper revision (critical stage)
+            resp = _chat_with_prompt(
                 llm,
                 sp.system,
-                retry_user,
+                sp.user,
                 json_mode=sp.json_mode,
                 max_tokens=revision_max_tokens,
+                retries=2,
             )
-            revised2 = resp2.content
-            revised2_word_count = len(revised2.split())
-            if revised2_word_count >= int(draft_word_count * 0.8):
-                revised = revised2
-            elif revised2_word_count > revised_word_count:
-                # Retry improved but still not enough — use the longer version
-                revised = revised2
+            revised = resp.content
+            revised_word_count = len(revised.split())
+            # Length guard: if revision is shorter than 80% of draft, retry once
+            if draft_word_count > 500 and revised_word_count < int(draft_word_count * 0.8):
                 logger.warning(
-                    "Retry improved (%d → %d words) but still shorter than draft (%d).",
+                    "Paper revision (%d words) is shorter than draft (%d words). "
+                    "Retrying with stronger length enforcement.",
                     revised_word_count,
-                    revised2_word_count,
                     draft_word_count,
                 )
-            else:
-                # Both attempts produced short output — preserve full original draft
-                logger.warning(
-                    "Retry also produced short output (%d words). "
-                    "Falling back to FULL ORIGINAL DRAFT to prevent content loss.",
-                    revised2_word_count,
+                retry_user = (
+                    f"CRITICAL LENGTH REQUIREMENT: The draft is {draft_word_count} words. "
+                    f"Your revision MUST be at least {draft_word_count} words — ideally longer. "
+                    f"Do NOT summarize or condense ANY section. Copy each section verbatim "
+                    f"and ONLY make targeted improvements to address reviewer comments. "
+                    f"If a section has no reviewer comments, include it UNCHANGED.\n\n" + sp.user
                 )
-                # Extract useful revision points as appendix
-                revision_words = revised.split()
-                revision_summary = (
-                    " ".join(revision_words[:500]) + "\n\n*(Revision summary truncated)*"
-                    if len(revision_words) > 500
-                    else revised
+                resp2 = _chat_with_prompt(
+                    llm,
+                    sp.system,
+                    retry_user,
+                    json_mode=sp.json_mode,
+                    max_tokens=revision_max_tokens,
                 )
-                if revision_summary.strip():
-                    # Save revision notes to internal file, not paper body
-                    (stage_dir / "revision_notes_internal.md").write_text(
-                        revision_summary, encoding="utf-8"
+                revised2 = resp2.content
+                revised2_word_count = len(revised2.split())
+                if revised2_word_count >= int(draft_word_count * 0.8):
+                    revised = revised2
+                elif revised2_word_count > revised_word_count:
+                    # Retry improved but still not enough — use the longer version
+                    revised = revised2
+                    logger.warning(
+                        "Retry improved (%d → %d words) but still shorter than draft (%d).",
+                        revised_word_count,
+                        revised2_word_count,
+                        draft_word_count,
                     )
-                revised = draft
+                else:
+                    # Both attempts produced short output — preserve full original draft
+                    logger.warning(
+                        "Retry also produced short output (%d words). "
+                        "Falling back to FULL ORIGINAL DRAFT to prevent content loss.",
+                        revised2_word_count,
+                    )
+                    # Extract useful revision points as appendix
+                    revision_words = revised.split()
+                    revision_summary = (
+                        " ".join(revision_words[:500]) + "\n\n*(Revision summary truncated)*"
+                        if len(revision_words) > 500
+                        else revised
+                    )
+                    if revision_summary.strip():
+                        # Save revision notes to internal file, not paper body
+                        (stage_dir / "revision_notes_internal.md").write_text(
+                            revision_summary, encoding="utf-8"
+                        )
+                    if strict:
+                        raise RevisionRejectedError(RevisionOutcome.REJECTED_LENGTH)
+                    revised = draft
+            return revised
+
+        _loop = None
+        if config.writing.refinement.enabled:
+            _loop = _ref.run_refinement_loop(
+                draft=draft,
+                run_dir=run_dir,
+                stage_dir=stage_dir,
+                llm=llm,
+                config=config,
+                revise_once=_revise_once,
+                postprocess=AntiAIEncoder().fix_mechanical,
+                review_context=_collect_experiment_evidence(run_dir),
+            )
+        revised = _revise_once(draft, reviews) if _loop is None else _loop.best_text
     else:
         revised = draft
     if revised:
@@ -416,7 +465,9 @@ def _execute_paper_revision(
     evidence_refs = ["stage-19/paper_revised.md"]
     if draft and revised:
         try:
-            revision_findings = conserved_tokens(draft, revised)
+            revision_findings = conserved_tokens(
+                draft, revised, known_keys=_ref.bib_keys(run_dir) or None
+            )
         except Exception:  # noqa: BLE001 - advisory check must never fail the stage
             logger.debug("Revision token-conservation check failed", exc_info=True)
             revision_findings = ()

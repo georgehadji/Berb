@@ -110,7 +110,7 @@ berb/pipeline/
 ├── packaging.py           # ~280 lines — _package_deliverables + _filter_cite
 ├── checkpoint.py          # ~100 lines — read/write/validate checkpoint + heartbeat
 ├── summary.py             # ~60 lines — _build_pipeline_summary
-├── iterative.py           # ~120 lines — execute_iterative_pipeline
+├── iterative.py           # rollback helpers: decision history, stage versioning
 ├── metaclaw_post.py       # ~130 lines — _metaclaw_post_pipeline
 ├── executor.py            # unchanged
 ├── stages.py              # unchanged

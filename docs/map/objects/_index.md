@@ -67,5 +67,5 @@ Cards verified 2026-10-22 @ fb7bd25. Two defects found by this audit are fixed (
 - dashboard — `berb/dashboard/` — live — stub
 - copilot mode — `berb/copilot/` — unverified — stub
 - discovery loop (stages 7-15, off by default) — `berb/research/discovery_loop.py`, `berb/pipeline/discovery.py` — live — stub
-- iterative loop (stages 16-22) — `berb/pipeline/iterative.py` — live — stub
+- rollback helpers (PIVOT/REFINE) — `berb/pipeline/iterative.py` — live — stub
 - bridges: `metaclaw_bridge` live; `mnemo_bridge`, `reasoner_bridge` parked — `berb/` — mixed — stub

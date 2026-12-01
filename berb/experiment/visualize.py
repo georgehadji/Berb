@@ -639,7 +639,7 @@ def plot_iteration_scores(
     scores: list[float | None],
     output_path: Path,
     *,
-    threshold: float = 7.0,
+    threshold: float | None = 7.0,
     title: str = "Quality Score by Iteration",
 ) -> Path | None:
     """Line chart of quality scores across iterations."""
@@ -666,20 +666,21 @@ def plot_iteration_scores(
         markeredgewidth=2,
         markeredgecolor=_PAUL_TOL_BRIGHT[5],
     )
-    ax.axhline(
-        y=threshold,
-        color=_PAUL_TOL_BRIGHT[1],
-        linestyle="--",
-        alpha=0.7,
-        linewidth=1.5,
-        label=f"Threshold ({threshold})",
-    )
+    if threshold is not None:
+        ax.axhline(
+            y=threshold,
+            color=_PAUL_TOL_BRIGHT[1],
+            linestyle="--",
+            alpha=0.7,
+            linewidth=1.5,
+            label=f"Threshold ({threshold})",
+        )
+        ax.legend(loc="lower right")
     ax.fill_between(iters, vals, alpha=0.06, color=_PAUL_TOL_BRIGHT[5])
     ax.set_xlabel("Iteration")
     ax.set_ylabel("Quality Score")
     ax.set_title(title)
     ax.set_ylim(0, 10.5)
-    ax.legend(loc="lower right")
     fig.tight_layout()
     fig.savefig(_ensure_dir(output_path), dpi=300, bbox_inches="tight")
     plt.close(fig)
@@ -786,19 +787,26 @@ def generate_all_charts(
         except (json.JSONDecodeError, OSError):
             pass
 
-    # 3. Iteration scores
-    iter_path = run_dir / "iteration_summary.json"
+    # 3. Refinement scores (stage 19 revision_log.json): the kept draft's
+    # trajectory, i.e. the baseline plus accepted rounds; rejected drafts are discarded.
+    iter_path = run_dir / "stage-19" / "revision_log.json"
     if iter_path.exists():
         try:
-            iter_data = json.loads(iter_path.read_text(encoding="utf-8"))
-            scores = iter_data.get("iteration_scores", [])
-            threshold = iter_data.get("quality_threshold", 7.0)
+            log = json.loads(iter_path.read_text(encoding="utf-8"))
+            scores = [log["baseline"]["overall"]] + [
+                r["after"]["overall"]
+                for r in log.get("rounds", [])
+                if r.get("after") and str(r.get("outcome", "")).startswith("accepted")
+            ]
             path = plot_iteration_scores(
-                scores, output_dir / "iteration_scores.png", threshold=threshold
+                scores,
+                output_dir / "iteration_scores.png",
+                threshold=None,
+                title="Refinement score (kept draft)",
             )
             if path:
                 generated.append(path)
-        except (json.JSONDecodeError, OSError):
+        except (json.JSONDecodeError, OSError, KeyError, TypeError):
             pass
 
     logger.info("Generated %d chart(s) in %s", len(generated), output_dir)

@@ -1,23 +1,15 @@
-"""Iterative pipeline — quality-driven improvement loop.
-
-Runs the full pipeline, then iteratively re-runs stages 16-22 (paper writing +
-finalization) with review feedback until quality threshold is met or convergence
-is detected.
+"""Rollback helpers for PIVOT/REFINE: decision history, stage versioning, best-run promotion.
 
 Extracted from pipeline/runner.py as part of the Phase 2 runner split.
-
-# Author: Georgios-Chrysovalantis Chatzivantsidis
 """
 
 from __future__ import annotations
 
 import json
 import logging
-import threading
 from datetime import UTC, datetime
 from pathlib import Path
 
-from berb.adapters import AdapterBundle
 from berb.config import RCConfig
 from berb.pipeline.stages import Stage
 
@@ -102,35 +94,6 @@ def record_decision_history(
         }
     )
     history_path.write_text(json.dumps(history, indent=2), encoding="utf-8")
-
-
-def read_quality_score(run_dir: Path) -> float | None:
-    """Extract quality score from the most recent quality_report.json."""
-    report_path = run_dir / "stage-20" / "quality_report.json"
-    if not report_path.exists():
-        return None
-    try:
-        data = json.loads(report_path.read_text(encoding="utf-8"))
-        if isinstance(data, dict):
-            for key in ("score_1_to_10", "score", "quality_score", "overall_score"):
-                if key in data:
-                    return float(data[key])
-    except (json.JSONDecodeError, ValueError, TypeError):
-        pass
-    return None
-
-
-def write_iteration_context(
-    run_dir: Path, iteration: int, reviews: str, quality_score: float | None
-) -> None:
-    """Write iteration feedback file so next round can read it."""
-    ctx = {
-        "iteration": iteration,
-        "quality_score": quality_score,
-        "reviews_excerpt": reviews[:3000] if reviews else "",
-        "generated": _utcnow_iso(),
-    }
-    (run_dir / "iteration_context.json").write_text(json.dumps(ctx, indent=2), encoding="utf-8")
 
 
 def _version_rollback_stages(run_dir: Path, rollback_target: Stage, attempt: int) -> None:
@@ -318,132 +281,3 @@ def _check_experiment_quality(run_dir: Path, pivot_count: int) -> tuple[bool, st
         return False, f"Analysis quality score {quality}/10 — below minimum threshold"
 
     return True, "Quality checks passed"
-
-
-async def execute_iterative_pipeline(
-    *,
-    run_dir: Path,
-    run_id: str,
-    config: RCConfig,
-    adapters: AdapterBundle,
-    auto_approve_gates: bool = False,
-    kb_root: Path | None = None,
-    max_iterations: int = 3,
-    quality_threshold: float = 7.0,
-    convergence_rounds: int = 2,
-    stop_event: threading.Event | None = None,
-) -> dict[str, object]:
-    """Run the full pipeline with iterative quality improvement.
-
-    After the first full pass (stages 1-22), if the quality gate score is below
-    *quality_threshold*, re-run stages 16-22 (paper writing + finalization) with
-    review feedback injected. Stops when:
-      - Score >= quality_threshold, OR
-      - Score hasn't improved for *convergence_rounds* consecutive iterations, OR
-      - *max_iterations* reached.
-
-    Returns a summary dict with iteration history.
-    """
-    from berb.pipeline.packaging import package_deliverables
-    from berb.pipeline.runner import execute_pipeline
-    from berb.pipeline.stages import Stage
-
-    iteration_scores: list[float | None] = []
-    all_results: list[list[object]] = []
-
-    # First full pass
-    logger.info("Iteration 1/%d: running full pipeline (stages 1-22)", max_iterations)
-    results = await execute_pipeline(
-        run_dir=run_dir,
-        run_id=f"{run_id}-iter1",
-        config=config,
-        adapters=adapters,
-        auto_approve_gates=auto_approve_gates,
-        kb_root=kb_root,
-        stop_event=stop_event,
-    )
-    all_results.append(results)
-    score = read_quality_score(run_dir)
-    iteration_scores.append(score)
-    logger.info("Iteration 1 score: %s", score)
-
-    for iteration in range(2, max_iterations + 1):
-        if stop_event is not None and stop_event.is_set():
-            logger.info("Stop requested. Not starting iteration %d.", iteration)
-            break
-        if score is not None and score >= quality_threshold:
-            logger.info(
-                "Quality threshold %.1f met (score=%.1f). Stopping.",
-                quality_threshold,
-                score,
-            )
-            break
-
-        if len(iteration_scores) >= convergence_rounds:
-            recent = iteration_scores[-convergence_rounds:]
-            if all(s is not None for s in recent):
-                recent_scores = [float(s) for s in recent if s is not None]
-                if max(recent_scores) - min(recent_scores) < 0.5:
-                    logger.info(
-                        "Convergence detected: scores %s unchanged for %d rounds. Stopping.",
-                        recent,
-                        convergence_rounds,
-                    )
-                    break
-
-        reviews_text = ""
-        reviews_path = run_dir / "stage-18" / "reviews.md"
-        if reviews_path.exists():
-            reviews_text = reviews_path.read_text(encoding="utf-8")
-        write_iteration_context(run_dir, iteration, reviews_text, score)
-
-        logger.info(
-            "Iteration %d/%d: re-running stages 16-22 with feedback",
-            iteration,
-            max_iterations,
-        )
-        results = await execute_pipeline(
-            run_dir=run_dir,
-            run_id=f"{run_id}-iter{iteration}",
-            config=config,
-            adapters=adapters,
-            from_stage=Stage.PAPER_OUTLINE,
-            auto_approve_gates=auto_approve_gates,
-            kb_root=kb_root,
-            stop_event=stop_event,
-        )
-        all_results.append(results)
-        score = read_quality_score(run_dir)
-        iteration_scores.append(score)
-        logger.info("Iteration %d score: %s", iteration, score)
-
-    converged = False
-    if len(iteration_scores) >= convergence_rounds:
-        recent_window = iteration_scores[-convergence_rounds:]
-        if all(s is not None for s in recent_window):
-            recent_scores = [float(s) for s in recent_window if s is not None]
-            converged = max(recent_scores) - min(recent_scores) < 0.5
-
-    summary: dict[str, object] = {
-        "run_id": run_id,
-        "total_iterations": len(iteration_scores),
-        "iteration_scores": iteration_scores,
-        "quality_threshold": quality_threshold,
-        "converged": converged,
-        "final_score": iteration_scores[-1] if iteration_scores else None,
-        "met_threshold": score is not None and score >= quality_threshold,
-        "stages_per_iteration": [len(r) for r in all_results],
-        "generated": _utcnow_iso(),
-    }
-    (run_dir / "iteration_summary.json").write_text(
-        json.dumps(summary, indent=2, default=str), encoding="utf-8"
-    )
-
-    try:
-        deliverables_dir = package_deliverables(run_dir, run_id, config)
-        if deliverables_dir is not None:
-            print(f"[{run_id}] Deliverables packaged -> {deliverables_dir}")
-    except Exception:
-        logger.warning("Deliverables packaging failed", exc_info=True)
-
-    return summary

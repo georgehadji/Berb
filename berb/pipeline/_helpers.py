@@ -61,6 +61,7 @@ from berb.pipeline._prompt_helpers import (
     wrap_untrusted,
 )
 from berb.pipeline.stages import Stage, StageStatus
+from berb.utils.json_parse import parse_llm_json  # noqa: F401  (re-exported)
 
 logger = logging.getLogger(__name__)
 
