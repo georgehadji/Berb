@@ -499,3 +499,18 @@ acpx exit 2 says to upgrade acpx; an acpx launch `OSError` is a
 limit); a source check has one 10 s budget across redirects; the route
 wiring test moved to `tests/test_berb_adapters.py`. Suite: 4737 passed, only
 the 6 baseline failures.
+
+# PaperOrchestra PR1–PR5 (2026-11-24 → 2026-12-01)
+
+Detailed plans, deviations and verification:
+`tasks/paper_orchestra_implementation_plan.md` (status block per PR) and
+`tasks/paper_orchestra_pr5_plan.md`. PR georgehadji/Berb#26.
+
+- [x] PR1 groundwork and dead-code removal
+- [x] PR2 score-gated revision loop (`writing.refinement`)
+- [x] PR3 paper-quality eval harness (`berb eval`)
+- [x] PR4 grounded Related Work and coverage (`writing.related_work`)
+- [x] PR5 structured outline (`writing.outline.structured`)
+- [x] Review fixes: rounds 2, 3 (PR4) and 4 (PR5)
+- [ ] Real-LLM run with the features on, then `berb eval` SxS before any default flip
+- [ ] PR6 targeted citation resolution (consumes PR5 `citation_hints`)
