@@ -62,6 +62,20 @@ def test_dropped_bracket_citation_key_is_flagged() -> None:
     assert "citation key" in findings[0].message
 
 
+def test_dropped_key_in_multi_key_bracket_is_flagged() -> None:
+    before = "Shown before [he2016deep, vaswani2017attention; smith2020x]."
+    after = "Shown before [he2016deep]."
+    findings = conserved_tokens(before, after)
+    assert [f.locator for f in findings] == ["smith2020x", "vaswani2017attention"]
+
+
+def test_non_citation_brackets_yield_no_citation_keys() -> None:
+    # A group counts only when every part is key-shaped.
+    before = "See [see Table 2] and [he2016deep, note]."
+    findings = conserved_tokens(before, "See nothing.")
+    assert [f for f in findings if "citation key" in f.message] == []
+
+
 def test_bracket_citation_digits_are_not_counted_as_numbers() -> None:
     before = "See [he2016deep]."
     after = "See [he2016deep] again."

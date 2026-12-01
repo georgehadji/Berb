@@ -137,8 +137,14 @@ def run_refinement_loop(
     config: RCConfig,
     revise_once: Callable[..., str],
     postprocess: Callable[[str], str] = lambda t: t,
+    review_context: str = "",
 ) -> RefinementResult | None:
-    """Run the loop, or return ``None`` when it cannot (caller does one plain pass)."""
+    """Run the loop, or return ``None`` when it cannot (caller does one plain pass).
+
+    *review_context* (stage 18's experiment evidence) is appended to every text
+    the ensemble scores, so candidates are scored on the same input as the
+    stage-18 baseline. It never enters the revised paper.
+    """
     rcfg = config.writing.refinement
     source = run_dir / "stage-17" / "paper_draft.md"
     try:
@@ -148,7 +154,7 @@ def run_refinement_loop(
         if saved is not None and saved.exists():
             baseline = reviews_from_json(saved.read_text(encoding="utf-8"))
         if baseline is None:
-            card, reviews, _ = review_text(ensemble, draft, source)
+            card, reviews, _ = review_text(ensemble, draft + review_context, source)
             baseline = (card, reviews)
         if baseline[0].n_real == 0:
             logger.info("Stage 19: refinement baseline has no real review; single pass")
@@ -158,7 +164,7 @@ def run_refinement_loop(
             return postprocess(revise_once(text, reviews_to_directives(reviews), strict=True))
 
         def review(text: str) -> tuple[ScoreCard, list[Review]]:
-            card, reviews, _ = review_text(ensemble, text, source)
+            card, reviews, _ = review_text(ensemble, text + review_context, source)
             return card, reviews
 
         result = refine(

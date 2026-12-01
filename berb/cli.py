@@ -1113,21 +1113,34 @@ def cmd_eval(args: argparse.Namespace) -> int:
         from berb.llm import create_llm_client
 
         config = RCConfig.load(config_path, check_paths=False)
-        if args.judge_model and args.judge_model == config.llm.primary_model:
+        # With no --judge-model the client's primary (writer) model judges.
+        if (args.judge_model or config.llm.primary_model) == config.llm.primary_model:
             print(
                 "Warning: judge model equals the writer model; self-preference bias likely.",
                 file=sys.stderr,
             )
         judge = pq.llm_judge(create_llm_client(config), model=args.judge_model)
-        results = [pq.sxs(a or "", b or "", judge=judge) for a, b in pairs]
+        results: list[pq.SxSResult] = []
+        rows: list[dict[str, object]] = []
+        for i, (a, b) in enumerate(pairs):
+            try:
+                r = pq.sxs(a or "", b or "", judge=judge)
+            except Exception as exc:  # noqa: BLE001 - one bad call must not lose the batch
+                print(f"Warning: pair {i} failed: {exc}", file=sys.stderr)
+                rows.append({"index": i, "error": str(exc)})
+                continue
+            results.append(r)
+            rows.append({"index": i, **r.to_dict()})
+        errors = len(pairs) - len(results)
         report = {
             "summary": pq.summarize(results).to_dict(),
-            "pairs": [r.to_dict() for r in results],
+            "errors": errors,
+            "pairs": rows,
         }
         print(json.dumps(report, indent=2))
         if args.output:
             Path(args.output).write_text(json.dumps(report, indent=2), encoding="utf-8")
-        return 0
+        return 1 if errors else 0
 
     print("Usage: berb eval {citations,sxs} ...", file=sys.stderr)
     return 1

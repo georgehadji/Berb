@@ -187,6 +187,9 @@ def _execute_peer_review(
     if llm is not None and config.writing.refinement.enabled:
         # Score-gated loop: structured persona-subset review of the draft. The
         # report doubles as reviews.md, so stage 19's contract is unchanged.
+        # _quality_suffix is left out on purpose: it describes the stage-17 draft,
+        # so it would bias stage 19's re-reviews of revisions that fixed those
+        # issues. Stage 19 hands the same issues to the reviser via _quality_prefix.
         try:
             _ens = _ref.build_ensemble(llm, config.writing.refinement)
             _card, _revs, _meta = _ref.review_text(
@@ -440,6 +443,7 @@ def _execute_paper_revision(
                 config=config,
                 revise_once=_revise_once,
                 postprocess=AntiAIEncoder().fix_mechanical,
+                review_context=_collect_experiment_evidence(run_dir),
             )
         revised = _revise_once(draft, reviews) if _loop is None else _loop.best_text
     else:

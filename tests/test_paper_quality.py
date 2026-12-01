@@ -41,12 +41,35 @@ def test_refs_normalise_doi_and_arxiv() -> None:
     assert gen["x2"].arxiv == "1512.03385"
 
 
+def test_arxiv_id_only_from_real_arxiv_sources() -> None:
+    bib = """
+@inproceedings{acm, title={XGBoost}, doi={10.1145/2939672.2939785},
+  url={https://dl.acm.org/doi/10.1145/2939672.2939785}}
+@misc{adoi, title={T}, doi={10.48550/arXiv.1706.03762}}
+@misc{ep, title={T}, eprint={arXiv:1512.03385v2}}
+@misc{u, title={T}, url={https://arxiv.org/pdf/2101.00001v3}}
+"""
+    got = {r.key: r.arxiv for r in refs_from_bibtex(bib)}
+    assert got == {"acm": "", "adoi": "1706.03762", "ep": "1512.03385", "u": "2101.00001"}
+
+
 def test_same_paper_resolution_order() -> None:
     assert same_paper(Ref("1", "x", doi="10.1/a"), Ref("2", "y", doi="10.1/a"))
-    assert not same_paper(Ref("1", "same", doi="10.1/a"), Ref("2", "same", doi="10.1/b"))
+    # Identifiers confirm but never veto: different DOIs fall back to the title.
+    assert same_paper(Ref("1", "same", doi="10.1/a"), Ref("2", "same", doi="10.1/b"))
+    assert not same_paper(Ref("1", "Alpha study", doi="10.1/a"), Ref("2", "Beta", doi="10.1/b"))
     assert same_paper(Ref("1", "x", arxiv="1.1"), Ref("2", "y", arxiv="1.1"))
     assert same_paper(Ref("1", "Adam Optimizer Paper"), Ref("2", "adam optimizer paper!"))
     assert not same_paper(Ref("1", ""), Ref("2", ""))
+
+
+def test_preprint_matches_venue_version() -> None:
+    pre = Ref("p", "Attention Is All You Need", doi="10.48550/arxiv.1706.03762")
+    venue = Ref("v", "Attention Is All You Need", doi="10.5555/3295222.3295349")
+    assert same_paper(pre, venue)
+    # An arXiv DOI and an eprint field resolve to the same id.
+    gen = refs_from_bibtex("@misc{g, title={Other}, doi={10.48550/arXiv.1706.03762}}")[0]
+    assert same_paper(gen, Ref("r", "Unrelated title", arxiv="1706.03762"))
 
 
 def test_citation_prf_with_p0_split() -> None:
@@ -139,3 +162,61 @@ def test_cli_sxs_dry_run_and_errors(tmp_path: Path, capsys: pytest.CaptureFixtur
     assert main(["eval", "sxs", "--a", str(a), "--b", str(b), str(b), "--dry-run"]) == 1
     assert main(["eval", "sxs", "--a", str(a), "--b", "missing.md", "--dry-run"]) == 1
     assert main(["eval"]) == 1
+
+
+_CFG = """\
+project: {name: t, mode: docs-first}
+research: {topic: t, domains: [ml]}
+runtime: {timezone: UTC}
+notifications: {channel: local}
+openclaw_bridge: {use_memory: true, use_message: true}
+llm: {provider: openai-compatible, base_url: "http://localhost:1/v1",
+      api_key_env: RC_TEST_KEY, primary_model: writer-model}
+experiment: {mode: sandbox}
+knowledge_base: {backend: markdown, root: kb}
+"""
+
+
+def test_cli_sxs_keeps_results_when_a_judge_call_fails(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import json
+
+    import berb.llm
+    from berb.benchmarks import paper_quality as pq
+
+    cfg = tmp_path / "config.yaml"
+    cfg.write_text(_CFG, encoding="utf-8")
+    files = []
+    for name in ("a1", "a2", "b1", "b2"):
+        (tmp_path / f"{name}.md").write_text(name, encoding="utf-8")
+        files.append(str(tmp_path / f"{name}.md"))
+    calls = iter(["first", "second", "boom"])
+
+    def judge(first: str, second: str) -> str:
+        v = next(calls)
+        if v == "boom":
+            raise RuntimeError("rate limited")
+        return v
+
+    monkeypatch.setattr(berb.llm, "create_llm_client", lambda config: object())
+    monkeypatch.setattr(pq, "llm_judge", lambda llm, model=None: judge)
+    out = tmp_path / "report.json"
+    argv = [
+        "eval",
+        "sxs",
+        "--a",
+        *files[:2],
+        "--b",
+        *files[2:],
+        "--config",
+        str(cfg),
+        "-o",
+        str(out),
+    ]
+    assert main(argv) == 1
+    report = json.loads(out.read_text(encoding="utf-8"))
+    assert report["errors"] == 1 and report["summary"]["a_wins"] == 1
+    assert report["pairs"][1] == {"index": 1, "error": "rate limited"}
+    # No --judge-model: the writer model judges, so the bias warning fires.
+    assert "self-preference" in capsys.readouterr().err

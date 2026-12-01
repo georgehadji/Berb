@@ -10,9 +10,7 @@ from __future__ import annotations
 
 import json
 import logging
-from collections.abc import Sequence
 from pathlib import Path
-from typing import Any
 
 from berb.config import RCConfig
 from berb.llm.client import LLMClient, LLMResponse
@@ -151,7 +149,6 @@ def _chat_with_prompt(
     call_timeout_sec: int | None = None,
     cached_prefix: str | None = None,
     cache_ttl: str = "5m",
-    images: Sequence[Path | str] = (),
 ) -> LLMResponse:
     """Send a prompt to the LLM and return the full response.
 
@@ -165,20 +162,11 @@ def _chat_with_prompt(
             calls in one stage) marked with a provider-side cache_control
             breakpoint. See `LLMClient.chat`'s docstring for the mechanic.
         cache_ttl: "5m" (default) or "1h" — see `LLMClient.chat`.
-        images: Image files attached to the user message. `LLMClient.chat`
-            refuses text-only models per model in its fallback chain, so
-            callers that can live without the images must catch the
-            failure and retry text-only.
     """
-    messages: list[dict[str, Any]] = []
+    messages: list[dict[str, str]] = []
     if system_prompt:
         messages.append({"role": "system", "content": system_prompt})
-    if images:
-        from berb.llm.vision import image_message
-
-        messages.append(image_message(user_prompt, list(images)))
-    else:
-        messages.append({"role": "user", "content": user_prompt})
+    messages.append({"role": "user", "content": user_prompt})
 
     # Only touch llm.config when actually overriding the timeout — test
     # doubles and other minimal LLMClient-shaped callers may not have a

@@ -128,7 +128,9 @@ Avoided on purpose:
    written without the outline (`_paper_writing.py:624-663`). Inject
    `Outline:\n{outline}` as calls 1 and 2 do (`:513`, `:587`). This is a
    one-line fix.
-6. **`_chat_with_prompt` accepts images.**
+6. **`_chat_with_prompt` accepts images.** *Moved to PR7 (review #2, finding
+   G1): it shipped in PR1 with no caller and was removed; PR7 adds it with
+   its first caller.*
    - Add `images: Sequence[Path] = ()` to `pipeline/_prompt_helpers.py:139`.
    - When non-empty, build the user message with `llm.vision.image_message`.
    - Drop the images (log once) when `model_supports_vision(model) is False`,
@@ -360,7 +362,7 @@ Any change to stage 20 gate semantics, `quality_threshold` or
     artifacts, for ground-truth citation F1. PaperWritingBench is not
     released.
 
-### Status (implemented, uncommitted)
+### Status (implemented, committed `0f9af7d`)
 
 - Shipped: `berb/benchmarks/paper_quality.py` (`citation_prf` with P0/P1 recall, DOI > arXiv > title
   matching, order-swapped `sxs` judge, Wilson summary) and `berb eval citations|sxs [--dry-run]`.
@@ -648,7 +650,7 @@ class FigureCritic(Protocol):
 ### 7.3 Figures to the writer
 
 - When `writing.figures.pass_images_to_writer` is set, draft call 3
-  (Results) passes up to 6 chart PNGs through PR1's `images=` parameter.
+  (Results) passes up to 6 chart PNGs through an `images=` parameter on `_chat_with_prompt`, which this PR adds (PR1 item 6).
   - Files are taken from `figure_plan` order and filtered by
     `encode_image`'s 5 MB and type limits.
   - The prompt says: "describe only what the images show; numbers must come
