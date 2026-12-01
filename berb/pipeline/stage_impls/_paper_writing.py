@@ -24,6 +24,10 @@ from berb.integrity import (
 )
 from berb.integrity import VerifiedEvidenceRegistry as _IntegrityRegistry  # noqa: N814
 from berb.integrity.findings import Finding
+from berb.literature import targeted as _tc
+from berb.literature.models import Paper
+from berb.literature.search import _normalise_title, search_papers
+from berb.literature.verify import parse_bibtex_entries
 from berb.llm.client import LLMClient
 from berb.pipeline._domain import _detect_domain
 from berb.pipeline._helpers import (
@@ -80,6 +84,7 @@ def _execute_paper_outline(
     )
 
     plan_result: tuple[_pp.PaperPlan, tuple[Finding, ...]] | None = None
+    targeted: tuple[_tc.ResolvedHint, ...] = ()
     if llm is not None:
         _pm = prompts or PromptManager()
         # IMP-20: Pass academic style guide block for outline stage
@@ -102,6 +107,16 @@ def _execute_paper_outline(
                 plan_result = _structured_outline(llm, _pm, run_dir, _prompt_vars)
             except Exception:  # noqa: BLE001 - optional; the markdown outline below still runs
                 logger.warning("Stage 16: structured outline failed", exc_info=True)
+        if config.writing.targeted_citations.enabled:
+            if plan_result is None:
+                logger.info("Stage 16: targeted citations need a structured outline — skipped")
+            else:
+                try:
+                    targeted = _resolve_citation_hints(llm, _pm, run_dir, config, plan_result[0])
+                    plan_result = (_with_cite_keys(plan_result[0], targeted), plan_result[1])
+                except Exception:  # noqa: BLE001 - optional; the outline stands without keys
+                    logger.warning("Stage 16: targeted citation resolution failed", exc_info=True)
+                    targeted = ()
         if plan_result is not None:
             outline = plan_result[0].render_markdown()
         else:
@@ -133,8 +148,10 @@ def _execute_paper_outline(
     (stage_dir / "outline.md").write_text(outline, encoding="utf-8")
     artifacts = ["outline.md"]
     # A --from-stage re-run must not leave an earlier plan for stage 17 to read.
-    for _stale in ("outline.json", "outline_findings.json"):
+    # The merged bibliography would shadow stage 4's for every later reader.
+    for _stale in ("outline.json", "outline_findings.json", *_TARGETED_FILES):
         (stage_dir / _stale).unlink(missing_ok=True)
+    artifacts += _write_targeted(stage_dir, run_dir, targeted)
     if plan_result is not None:
         plan, findings = plan_result
         (stage_dir / "outline.json").write_text(plan.model_dump_json(indent=2), encoding="utf-8")
@@ -155,6 +172,120 @@ def _execute_paper_outline(
         artifacts=tuple(artifacts),
         evidence_refs=("stage-16/outline.md",),
     )
+
+
+_TARGETED_FILES = ("candidates.jsonl", "references.bib", "targeted_citations.json")
+
+
+def _pre_outline_text(run_dir: Path, name: str) -> str:
+    """Newest copy of *name* from a stage before 16.
+
+    A re-run must merge into stage 4's set, never into its own earlier merge
+    or into a later stage's copy (``_read_prior_artifact`` would find both).
+    """
+    paths = [p for p in run_dir.glob(f"stage-*/{name}") if 0 <= _stage_rank(p)[0] < 16]
+    return max(paths, key=_stage_rank).read_text(encoding="utf-8") if paths else ""
+
+
+def _resolve_citation_hints(
+    llm: LLMClient,
+    pm: PromptManager,
+    run_dir: Path,
+    config: RCConfig,
+    plan: _pp.PaperPlan,
+) -> tuple[_tc.ResolvedHint, ...]:
+    """PR6: look the outline's citation hints up in OpenAlex / Semantic Scholar."""
+    hints = [h for s in plan.sections for h in s.citation_hints]
+    if not hints:
+        return ()
+    existing: dict[str, str] = {}
+    for row in _jsonl_rows(_pre_outline_text(run_dir, "candidates.jsonl")):
+        if row.get("title") and row.get("cite_key"):
+            existing[_normalise_title(str(row["title"]))] = str(row["cite_key"])
+    for entry in parse_bibtex_entries(_pre_outline_text(run_dir, "references.bib")):
+        if entry.get("title") and entry.get("key"):
+            existing.setdefault(_normalise_title(entry["title"]), entry["key"])
+
+    def propose_titles(batch: Sequence[_pp.CitationHint]) -> list[str | None]:
+        items = [h.model_dump(include={"kind", "name", "description", "year_hint"}) for h in batch]
+        sp = pm.for_stage("targeted_citation_titles", hints=json.dumps(items, indent=1))
+        resp = llm.chat(
+            [{"role": "system", "content": sp.system}, {"role": "user", "content": sp.user}],
+            json_mode=True,
+            temperature=0.0,
+            max_tokens=sp.max_tokens,
+        )
+        data = _safe_json_loads(resp.content, {})
+        titles = data.get("titles") if isinstance(data, dict) else None
+        if not isinstance(titles, list):
+            raise ValueError("reply has no 'titles' list")
+        return [t if isinstance(t, str) else None for t in titles]
+
+    def search(title: str) -> list[Paper]:
+        # arXiv is left out: OpenAlex indexes it, and each source adds a rate-limit sleep.
+        return search_papers(
+            title,
+            limit=3,
+            sources=("openalex", "semantic_scholar"),
+            s2_api_key=config.llm.s2_api_key,
+        )
+
+    results = _tc.resolve_hints(
+        hints,
+        propose_titles=propose_titles,
+        search=search,
+        existing=existing,
+        max_hints=config.writing.targeted_citations.max_hints,
+    )
+    logger.info(
+        "Stage 16: targeted citations — %d of %d hint(s) resolved, %d already cited",
+        sum(r.outcome == "resolved" for r in results),
+        len(results),
+        sum(r.outcome == "duplicate" for r in results),
+    )
+    return results
+
+
+def _with_cite_keys(plan: _pp.PaperPlan, results: Sequence[_tc.ResolvedHint]) -> _pp.PaperPlan:
+    """*plan* with each resolved hint's ``cite_key`` filled, matched by normalised name."""
+    keys = {_normalise_title(r.hint.name): r.cite_key for r in results if r.cite_key}
+    if not keys:
+        return plan
+    sections = [
+        s.model_copy(
+            update={
+                "citation_hints": [
+                    h.model_copy(update={"cite_key": keys.get(_normalise_title(h.name))})
+                    for h in s.citation_hints
+                ]
+            }
+        )
+        for s in plan.sections
+    ]
+    return plan.model_copy(update={"sections": sections})
+
+
+def _write_targeted(
+    stage_dir: Path, run_dir: Path, results: Sequence[_tc.ResolvedHint]
+) -> list[str]:
+    """Write the resolution log, and the merged bibliography when a hint resolved."""
+    if not results:
+        return []
+    (stage_dir / "targeted_citations.json").write_text(
+        json.dumps([r.to_dict() for r in results], indent=2), encoding="utf-8"
+    )
+    papers = [r.paper for r in results if r.paper is not None]
+    if not papers:
+        return ["targeted_citations.json"]
+    (stage_dir / "candidates.jsonl").write_text(
+        _tc.merge_candidates(_pre_outline_text(run_dir, "candidates.jsonl"), papers),
+        encoding="utf-8",
+    )
+    (stage_dir / "references.bib").write_text(
+        _tc.merge_bibtex(_pre_outline_text(run_dir, "references.bib"), papers),
+        encoding="utf-8",
+    )
+    return ["targeted_citations.json", "candidates.jsonl", "references.bib"]
 
 
 def _load_outline_plan(run_dir: Path) -> _pp.PaperPlan | None:
@@ -1584,6 +1715,14 @@ def _resolve_draft_anchors(draft: str) -> tuple[str, tuple[Anchor, ...]]:
 # ---------------------------------------------------------------------------
 
 
+def _targeted_keys(run_dir: Path, verified_keys: set[str] | None) -> list[str]:
+    """Cite keys stage 16 found for the outline's citation hints (PR6)."""
+    data = _safe_json_loads(_read_prior_artifact(run_dir, "targeted_citations.json") or "[]", [])
+    rows = data if isinstance(data, list) else []
+    keys = [str(r["cite_key"]) for r in rows if isinstance(r, dict) and r.get("cite_key")]
+    return [k for k in keys if verified_keys is None or k in verified_keys]
+
+
 def _jsonl_rows(text: str) -> list[dict[str, Any]]:
     rows = (_safe_json_loads(line, {}) for line in text.strip().splitlines())
     return [r for r in rows if isinstance(r, dict)]
@@ -1634,6 +1773,8 @@ def _coverage_directives(
             _jsonl_rows(candidates_text),
             verified_keys,
         )
+        # The outline asked for these by name, so they rank first.
+        keys = _targeted_keys(run_dir, verified_keys) + keys
         report = _rd.coverage_report(draft, keys)
         logger.info(
             "Stage 17: citation coverage — %d unique, %s in Related Work, %.0f%% of shortlist",

@@ -2309,6 +2309,19 @@ _DEFAULT_STAGES: dict[str, dict[str, Any]] = {
         "json_mode": True,
         "max_tokens": 8192,
     },
+    "targeted_citation_titles": {
+        "system": "You are a research librarian with deep knowledge of the scientific literature.",
+        "user": (
+            "For each item below, give the exact title of the paper that introduced it "
+            "(the dataset, benchmark, metric, baseline or method), or of the paper its "
+            "description points to. Use null when you are not certain: a wrong title is "
+            "worse than null.\n"
+            'Return only {{"titles": [title or null, ...]}}, one entry per item, in order.\n\n'
+            "ITEMS:\n{hints}"
+        ),
+        "json_mode": True,
+        "max_tokens": 2048,
+    },
     "paper_draft": {
         "system": (
             "You are a top-tier academic paper author writing for leading venues.\n\n"
