@@ -3,13 +3,13 @@ type: object
 cluster: literature
 universe: live
 status: verified
-verified: 2026-10-22 @ fb7bd25
+verified: 2026-12-26 at 017fba8
 entity: berb/literature/__init__.py
 ---
 
 # berb.literature public API and the modules behind it
 
-`from berb.literature import ...` is a supported contract (decided 2026-09-02, root `CLAUDE.md`). `scripts/check_reachability.py` treats the modules behind `__all__` as entry points; `tests/test_public_api_contract.py` asserts every name resolves. Exports are lazy (PEP 562), so importing the package does not load arxiv, httpx or the LLM client (`__init__.py:9-11`, `98`).
+`from berb.literature import ...` is a supported contract, decided 2026-09-02 (root `CLAUDE.md`). `scripts/check_reachability.py`, `PUBLIC_API_PACKAGES` makes the modules behind `__all__` entry points, and `tests/test_public_api_contract.py` asserts that every name resolves. Exports are lazy (`berb/_lazy.py`, `lazy_exports`), so importing the package does not load arxiv, httpx or the LLM client.
 
 ## Why this shape
 
@@ -17,28 +17,32 @@ Much of `__all__` is not used by the pipeline. It is a published surface, so int
 
 ## Which modules are actually wired
 
-| Module | Wired by | Evidence |
-|---|---|---|
-| `search`, `models`, `verify`, `retraction`, `paper_mill`, `pdf_ingestor`, `novelty`, `cache`, `_rate_limiter` | pipeline stages | see the other cards |
-| `perplexity_search` | lazily by `search.py:379` | |
-| `arxiv_client`, `semantic_scholar`, `openalex_client` | `search.py`, `trends/feeds.py` | |
-| `zotero_integration` | `commands/claude_scholar.py` | importer only; CLI wiring not checked |
-| `citation_classifier`, `evidence_map`, `citation_graph`, `section_analysis`, `structured_notes`, `recency_filter`, `multimodal_search` | nothing in `berb/` outside `literature/` | no importer found by grep of `from berb.literature...`; live only by contract |
-| `fs_processor`, `fs_query` | `pipeline/optimization_integration/literature_integration.py` (package parked, `.reachability-allowlist:104`) and `benchmarks/performance_suite.py` | |
-| `grey_search`, `searxng_client`, `full_text`, `specification`, `trends` | no one | parked, revisit 2026-12-01, strike 1 (`.reachability-allowlist:132-136`) |
+All of these live in `berb/literature/`.
+
+| Module | Wired by |
+|---|---|
+| `search`, `models`, `verify`, `retraction`, `paper_mill`, `pdf_ingestor`, `novelty`, `cache`, `_rate_limiter` | pipeline stages; see the other cards |
+| `targeted` (not in `__all__`) | stage 16, `berb/pipeline/stage_impls/_paper_writing.py`, `_resolve_citation_hints` |
+| `perplexity_search` | `search`, lazily |
+| `arxiv_client`, `semantic_scholar`, `openalex_client` | `search`, and `berb/trends/feeds.py` |
+| `zotero_integration` | `berb/commands/claude_scholar.py`; the command line path was not traced |
+| `citation_classifier`, `evidence_map`, `citation_graph`, `section_analysis`, `structured_notes`, `recency_filter`, `multimodal_search` | nothing in `berb/` outside this package; live only by contract |
+| `fs_processor`, `fs_query` | `berb/pipeline/optimization_integration/literature_integration.py` (its package is parked) and `berb/benchmarks/performance_suite.py` |
+| `grey_search`, `searxng_client`, `full_text`, `specification`, `trends` | no one; parked in `.reachability-allowlist` with revisit date 2026-12-01, strike 1 |
 
 ## Collisions inside the contract
 
-- Two `Paper` classes (`models.Paper`, `citation_graph.Paper`); the second is exported as `CitationGraphPaper` (`__init__.py:61`).
-- Two `PaperCitationProfile` classes (`citation_classifier`, `section_analysis`); the second is exported as `SectionPaperCitationProfile` (`__init__.py:71`).
-- `berb.writing.citation_engine` is parked separately (`.reachability-allowlist:110`); `literature/models.py` is the wired BibTeX path.
+- Two `Paper` classes, in `models` and `citation_graph`; the second is exported as `CitationGraphPaper`.
+- Two `PaperCitationProfile` classes, in `citation_classifier` and `section_analysis`; the second is exported as `SectionPaperCitationProfile`.
+- `berb/writing/citation_engine.py` is parked separately; `berb/literature/models.py` is the wired BibTeX path.
 
 ## If you change this
 
-- **Hits:** external importers; `tests/test_public_api_contract.py`; the reachability ratchet.
-- **Hits:** deleting a module in the "contract only" row needs a product decision, not just a green gate.
-- **Does not hit:** pipeline behaviour for any module outside the first rows.
+- **Hits:** external importers; `tests/test_public_api_contract.py`; the dead-code ratchet in CI.
+- **Hits:** deleting a module that is live only by contract needs a product decision, not just a green gate.
+- **Does not hit:** pipeline behaviour, for the contract-only and parked modules.
 
 ## See
 
 - Source: `berb/literature/__init__.py`, `.reachability-allowlist`
+- The other card with this name: [berb.llm public API](../llm/public-api.md)
