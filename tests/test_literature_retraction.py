@@ -63,14 +63,14 @@ def test_openalex_retracted_true() -> None:
     assert "OpenAlex" in record.detail
 
 
-def test_crossref_no_update_to_is_none() -> None:
+def test_crossref_no_updated_by_is_none() -> None:
     record = parse_retraction("k1", crossref={"title": ["Some Paper"]})
     assert record.state is RetractionState.NONE
 
 
 def test_crossref_retraction_event() -> None:
     payload = {
-        "update-to": [
+        "updated-by": [
             {"type": "retraction", "updated": {"date-parts": [[2026, 3, 1]]}},
         ]
     }
@@ -80,21 +80,28 @@ def test_crossref_retraction_event() -> None:
     assert "2026-3-1" in record.detail
 
 
+def test_crossref_retraction_notice_is_not_itself_retracted() -> None:
+    """``update-to`` sits on the notice and names the paper it retracts."""
+    payload = {"update-to": [{"DOI": "10.1234/paper", "type": "retraction", "updated": {}}]}
+    record = parse_retraction("k1", crossref=payload)
+    assert record.state is RetractionState.NONE
+
+
 def test_crossref_expression_of_concern() -> None:
-    payload = {"update-to": [{"type": "Expression of Concern", "updated": {}}]}
+    payload = {"updated-by": [{"type": "Expression of Concern", "updated": {}}]}
     record = parse_retraction("k1", crossref=payload)
     assert record.state is RetractionState.CONCERN
 
 
 def test_crossref_unrelated_update_type_is_none() -> None:
-    payload = {"update-to": [{"type": "correction", "updated": {}}]}
+    payload = {"updated-by": [{"type": "correction", "updated": {}}]}
     record = parse_retraction("k1", crossref=payload)
     assert record.state is RetractionState.NONE
 
 
 def test_crossref_multiple_events_worst_wins() -> None:
     payload = {
-        "update-to": [
+        "updated-by": [
             {"type": "correction", "updated": {}},
             {"type": "expression of concern", "updated": {}},
             {"type": "retraction", "updated": {}},
@@ -104,13 +111,13 @@ def test_crossref_multiple_events_worst_wins() -> None:
     assert record.state is RetractionState.RETRACTED
 
 
-def test_crossref_update_to_not_a_list_is_none() -> None:
-    record = parse_retraction("k1", crossref={"update-to": "garbage"})
+def test_crossref_updated_by_not_a_list_is_none() -> None:
+    record = parse_retraction("k1", crossref={"updated-by": "garbage"})
     assert record.state is RetractionState.NONE
 
 
 def test_crossref_event_entries_not_dicts_are_skipped() -> None:
-    record = parse_retraction("k1", crossref={"update-to": ["garbage", 42, None]})
+    record = parse_retraction("k1", crossref={"updated-by": ["garbage", 42, None]})
     assert record.state is RetractionState.NONE
 
 
@@ -126,7 +133,7 @@ def test_both_sources_worse_state_wins_openalex_retracted() -> None:
 def test_both_sources_worse_state_wins_crossref_retracted() -> None:
     record = parse_retraction(
         "k1",
-        crossref={"update-to": [{"type": "retraction", "updated": {}}]},
+        crossref={"updated-by": [{"type": "retraction", "updated": {}}]},
         openalex={"is_retracted": False},
     )
     assert record.state is RetractionState.RETRACTED
@@ -140,7 +147,7 @@ def test_one_source_unknown_other_none_reports_none() -> None:
 
 
 def test_excess_events_are_capped_and_do_not_crash() -> None:
-    payload = {"update-to": [{"type": "correction", "updated": {}}] * 500}
+    payload = {"updated-by": [{"type": "correction", "updated": {}}] * 500}
     record = parse_retraction("k1", crossref=payload)
     assert record.state is RetractionState.NONE  # no adverse event among them
 
@@ -201,7 +208,7 @@ def test_screen_bibliography_sorted_by_cite_key() -> None:
 
 
 def test_cache_round_trip(tmp_path) -> None:
-    record = RetractionRecord("k1", RetractionState.RETRACTED, "Crossref update-to: retraction")
+    record = RetractionRecord("k1", RetractionState.RETRACTED, "Crossref updated-by: retraction")
     assert cached_lookup("k1", cache_base=tmp_path) is None
     store_lookup(record, cache_base=tmp_path)
     fetched = cached_lookup("k1", cache_base=tmp_path)
@@ -252,7 +259,9 @@ def test_resolve_retraction_empty_doi_short_circuits_no_network(tmp_path) -> Non
 
 def test_resolve_retraction_uses_cache_before_network(tmp_path) -> None:
     # The cache is keyed by DOI, not cite_key (cite_keys collide across papers).
-    store_lookup(RetractionRecord("doi:10.1234/x", RetractionState.RETRACTED), cache_base=tmp_path)
+    store_lookup(
+        RetractionRecord("v2:doi:10.1234/x", RetractionState.RETRACTED), cache_base=tmp_path
+    )
     with patch("urllib.request.urlopen") as mock_urlopen:
         record = resolve_retraction("k1", "10.1234/x", cache_base=tmp_path)
     mock_urlopen.assert_not_called()
@@ -261,7 +270,7 @@ def test_resolve_retraction_uses_cache_before_network(tmp_path) -> None:
 
 def test_resolve_retraction_fetches_and_caches(tmp_path) -> None:
     crossref_resp = _mock_response(
-        {"message": {"update-to": [{"type": "retraction", "updated": {}}]}}
+        {"message": {"updated-by": [{"type": "retraction", "updated": {}}]}}
     )
     openalex_resp = _mock_response({"is_retracted": False})
 
