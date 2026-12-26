@@ -83,7 +83,7 @@ _STATE_SEVERITY: dict[RetractionState, Severity] = {
     RetractionState.RETRACTED: Severity.BLOCK,
 }
 
-# Crossref `update-to[].type` values (and OpenAlex's boolean, handled
+# Crossref `updated-by[].type` values (and OpenAlex's boolean, handled
 # separately) that count as adverse events, ranked by severity so a work
 # with multiple events reports its worst one.
 _ADVERSE_TYPES: dict[str, RetractionState] = {
@@ -135,7 +135,8 @@ def _truncate(value: Any) -> str:
 def _from_crossref(message: dict[str, Any] | None) -> tuple[RetractionState, str]:
     if not isinstance(message, dict) or message.get("__not_found__"):
         return RetractionState.UNKNOWN, ""
-    updates = message.get("update-to")
+    # "updated-by" is on the affected paper; "update-to" is on the notice itself.
+    updates = message.get("updated-by")
     if not isinstance(updates, list) or not updates:
         return RetractionState.NONE, ""
 
@@ -156,7 +157,7 @@ def _from_crossref(message: dict[str, Any] | None) -> tuple[RetractionState, str
                 parts = updated.get("date-parts")
                 if isinstance(parts, list) and parts and isinstance(parts[0], list):
                     date_str = "-".join(str(p) for p in parts[0])
-            best_detail = _truncate(f"Crossref update-to: {raw_type} ({date_str})".strip())
+            best_detail = _truncate(f"Crossref updated-by: {raw_type} ({date_str})".strip())
     return best_state, best_detail
 
 
@@ -324,7 +325,8 @@ def resolve_retraction(
         return RetractionRecord(cite_key, RetractionState.UNKNOWN)
 
     # Keyed by DOI: cite_keys like "smith2023" collide across papers and runs.
-    doi_key = f"doi:{doi.lower()}"
+    # v2: earlier records were read from the wrong Crossref field.
+    doi_key = f"v2:doi:{doi.lower()}"
     cached = cached_lookup(doi_key, cache_base=cache_base)
     if cached is not None:
         return replace(cached, cite_key=cite_key)

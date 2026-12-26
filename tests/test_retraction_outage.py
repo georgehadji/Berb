@@ -118,3 +118,10 @@ def test_openalex_404_with_clean_crossref_is_none_and_cached(tmp_path):
     with patch("urllib.request.urlopen") as net:
         resolve_retraction("k", "10.1/a", cache_base=tmp_path)
     net.assert_not_called()
+
+
+def test_record_cached_from_the_wrong_crossref_field_is_not_reused(tmp_path):
+    store_lookup(RetractionRecord("doi:10.1/a", RetractionState.RETRACTED), cache_base=tmp_path)
+    with patch("urllib.request.urlopen", _urlopen_for(_CROSSREF_OK, {"is_retracted": False})):
+        record = resolve_retraction("k", "10.1/a", cache_base=tmp_path)
+    assert record.state is RetractionState.NONE
