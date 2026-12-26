@@ -3,12 +3,13 @@ type: object
 cluster: {cluster}
 universe: live
 status: stub
+verified: {date} at {commit}
 entity: {path to the owning file}
 ---
 
 # {Name}
 
-{One sentence. If the product word and the file/type name differ, say both.}
+{One sentence with the owning citation: `{full/path/from/root.py}`, `{symbol}`. If the product word and the file/type name differ, say both.}
 
 ## Why this shape
 
@@ -16,9 +17,7 @@ entity: {path to the owning file}
 
 ## Shape
 
-- {keys, constraints, or owning files}
-
-Citations: `{path}:{line}`
+- {keys, constraints, or owning files; cite as `{full/path/from/root.py}`, `{symbol}`, never a line number}
 
 ## Connected to
 
@@ -29,8 +28,10 @@ Citations: `{path}:{line}`
 
 ## If you change this
 
-- **Hits:**
+- **Hits:** {callers, readers of its output, tests by full path}
 - **Does not hit:**
+
+{Only if a cited file is dirty: Checked against the working tree, which had uncommitted edits to `{file}`.}
 
 ## Surfaces
 
@@ -40,4 +41,4 @@ Citations: `{path}:{line}`
 
 ## See
 
-- Source: `{path}`
+- Source: `{full/path/from/root.py}`

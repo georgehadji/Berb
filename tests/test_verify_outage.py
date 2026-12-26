@@ -9,6 +9,7 @@ See tasks/implicit_state_machines_plan.md wave 2.
 from __future__ import annotations
 
 import hashlib
+import io
 import json
 import urllib.error
 from pathlib import Path
@@ -249,3 +250,24 @@ def test_session_miss_expires(tmp_verify_cache, monkeypatch):
 
     assert verify._read_cache("T") is None
     verify._session_misses.clear()
+
+
+def test_openalex_match_keeps_its_doi_through_the_cache(tmp_verify_cache, monkeypatch):
+    """Retraction screening needs the DOI of a citation confirmed by title only."""
+    work = {
+        "title": "Attention Is All You Need",
+        "doi": "https://doi.org/10.1/abc",
+        "publication_year": 2017,
+    }
+    calls: list[object] = []
+
+    def _openalex(*args, **_kw):
+        calls.append(args)
+        return io.BytesIO(json.dumps({"results": [work]}).encode())
+
+    monkeypatch.setattr(verify.urllib.request, "urlopen", _openalex)
+
+    for _ in range(2):  # fresh, then from the cache
+        paper = verify.verify_citations(_BIB).results[0].matched_paper
+        assert paper is not None and paper.doi == "10.1/abc"
+    assert len(calls) == 1

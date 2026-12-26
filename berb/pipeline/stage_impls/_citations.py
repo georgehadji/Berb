@@ -473,10 +473,10 @@ def _execute_citation_verify(
 
     from berb.literature.verify import parse_bibtex_entries
 
-    _n_entries = len(parse_bibtex_entries(bib_text))
+    _entries = parse_bibtex_entries(bib_text)
     logger.info(
         "[citation-verify] Verifying %d references (DOI→CrossRef > OpenAlex > arXiv > S2)…",
-        _n_entries,
+        len(_entries),
     )
     report = verify_citations(bib_text, s2_api_key=s2_api_key)
     logger.info(
@@ -490,14 +490,16 @@ def _execute_citation_verify(
     )
 
     # tasks/ars_integration_plan.md W2: retraction / expression-of-concern
-    # screening on citations with a resolved DOI. This is the enforcing
+    # screening on citations with a DOI: the one the bibliography cites, else
+    # the one the verifier matched by title. This is the enforcing
     # touchpoint — screening at stage 5 (LITERATURE_SCREEN) is advisory
     # only. Gated on config.integrity.mode: draft mode never fails
     # (IntegrityConfig's documented "draft (warn only)" contract), so this
     # cannot regress any existing draft-mode run.
+    _bib_dois = {e["key"]: e.get("doi", "") for e in _entries}
     retraction_records: dict[str, RetractionRecord] = {}
     for cr in report.results:
-        doi = (cr.matched_paper.doi if cr.matched_paper else "") or ""
+        doi = _bib_dois.get(cr.cite_key) or (cr.matched_paper.doi if cr.matched_paper else "")
         if not doi:
             continue
         try:
