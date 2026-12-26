@@ -508,6 +508,13 @@ def verify_by_openalex(title: str) -> CitationResult | None:
             confidence=best_sim,
             method="openalex",
             details=f"Confirmed via OpenAlex: '{best_result.get('title', '')}'",
+            matched_paper=Paper(
+                paper_id=str(best_result.get("id") or ""),
+                title=str(best_result.get("title") or ""),
+                year=int(best_result.get("publication_year") or 0),
+                doi=str(best_result.get("doi") or "").removeprefix("https://doi.org/"),
+                source="openalex",
+            ),
         )
     elif best_sim >= 0.50:
         return CitationResult(
@@ -538,8 +545,9 @@ _CACHE_DIR = Path.home() / ".cache" / "berb" / "citation_verify"
 
 # Bump when the meaning of a cached verdict changes. v2: entries written
 # before it may be outage artefacts (a HALLUCINATED recorded while every
-# source was down), so they are never read again.
-_CACHE_VERSION = "v2"
+# source was down), so they are never read again. v3: OpenAlex verdicts written
+# before it lack the DOI that retraction screening needs.
+_CACHE_VERSION = "v3"
 
 
 def _cache_key(title: str, doi: str = "", arxiv_id: str = "") -> str:
