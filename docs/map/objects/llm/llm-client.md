@@ -3,47 +3,50 @@ type: object
 cluster: llm
 universe: live
 status: verified
-verified: 2026-10-22 @ f2b4be7
+verified: 2026-12-26 at 017fba8
 entity: berb/llm/client.py
 ---
 
 # LLMClient (and MultiProviderLLMClient)
 
-The one real HTTP caller: `LLMClient.chat(...)` (`client.py:576`) with retry, model fallback chain, circuit breaker and optional rate limiter. `MultiProviderLLMClient` (`client.py:1253`) fails over across several providers' clients.
+The one real HTTP caller (`berb/llm/client.py`, `LLMClient`), with retry, a model fallback chain, a circuit breaker and an optional rate limiter. `MultiProviderLLMClient` in the same file fails over across several providers' clients.
 
 ## Why this shape
 
-Everything above it (smart client, cascade) is a wrapper exposing the same `chat`/`config` seam, so `chat` is the stable contract. Fallback is a model chain `[primary] + fallback_models` (`client.py:444`); an explicit `model=` skips the chain (`client.py:668`). `_raw_call` is the single choke point (`client.py:867`): both the OpenAI-wire path and the Anthropic-adapter path end in the same parse and `_record_llm_cost` (`client.py:1042`), so cost is recorded exactly once per attempt.
+Everything above it (smart client, cascade) is a wrapper exposing the same `chat` and `config` seam, so `chat` is the stable contract. Fallback is a model chain, the primary model followed by `fallback_models` (`_model_chain`); an explicit `model=` skips the chain. `_raw_call` is the single choke point: both the OpenAI wire path and the Anthropic adapter path end in `_record_llm_cost`, so cost is recorded exactly once per attempt.
 
 ## Shape
 
-- `chat` order: rate limit -> stage token cap -> prepend `system` -> per-model loop -> `_call_with_retry` (backoff, transient-400 detection, circuit breaker) (`client.py:632-704`, `747-`).
-- Refuses an image sent to a catalogued text-only model before any spend (`client.py:681-682`); see [[vision]].
-- `cached_prefix` folds into the system message with provider cache_control only for models that need it (`client.py:1070-1104`).
-- `strip_thinking=True` strips `<think>` tags from the result (`client.py:686`).
-- `from_rc_config` builds `LLMConfig`: base URL from config or `PROVIDER_PRESETS`; MetaClaw bridge swaps in a proxy URL; `rate_limit_enabled=False` is hardcoded (`client.py:499-563`). Anthropic and kimi-anthropic get an `AnthropicAdapter` on the ORIGINAL URL, not the proxy (`client.py:566-573`).
-- Wire format: `chat_completions` or `responses`, chosen by `config.wire_api` (`client.py:478-492`).
-- Cost: `ACPClient` (`llm/acp_client.py`) has no cost-recording call; ACP runs are absent from `cost_report.json`.
+- Order inside `chat`: rate limit, stage token cap, prepend `system`, loop over models, then `_call_with_retry` (backoff, transient-400 detection, circuit breaker).
+- It refuses an image sent to a catalogued text-only model before any spend; see [[vision]].
+- `cached_prefix` folds into the system message, with provider cache control only for models that need it (`_apply_cached_prefix`).
+- `strip_thinking=True` strips `<think>` tags from the result.
+- `from_rc_config` builds the `LLMConfig`: base URL from config or `PROVIDER_PRESETS`, retries from config, and the MetaClaw bridge may swap in a proxy URL. `rate_limit_enabled=False` is hardcoded there, so the rate limiter is off in a pipeline run. Anthropic and kimi-anthropic get an `AnthropicAdapter` on the ORIGINAL URL, not the proxy.
+- Wire format is `chat_completions` or `responses`, chosen by `wire_api`.
+- `LLMResponse` carries the provider-reported `cost` and `cached_tokens`.
+- Across providers: a fallback provider reads its key from the environment variable named after it with `_API_KEY`, must have a preset base URL, and gets its models from `fallback_provider_models`. An explicit `model=` is sent to every provider in turn.
+- ACP runs do not go through here. `berb/llm/acp_client.py`, `ACPClient` records no cost, so they are absent from `cost_report.json`.
 
 ## Connected to
 
-- **owns:** retry/backoff, circuit breaker state, request encoding per wire format.
-- **joins:** [[cost-tracker]] (records), [[vision]] (gate and encoders), [[llm-factory]] (builds and wraps it), `llm/registry.py` (`model_pins_temperature`, `model_uses_max_completion_tokens`), `llm/anthropic_adapter.py`, `llm/prompt_cache.py`.
-- **looks-like-but-is-not:** `llm/output_limits.py` defines its OWN `Stage(IntEnum)` (`output_limits.py:21`), separate from `berb.pipeline.stages.Stage`. `chat(stage=...)` is bridged only by int value (`output_limits.py:116-126`). The pipeline funnel passes `stage=` (`pipeline/_prompt_helpers.py:190`). Renumbering either enum silently changes token caps. Note the cap only applies when `max_tokens is None` (`client.py:659`), and that funnel passes `max_tokens=` explicitly, so the stage cap is bypassed whenever a stage sets one.
+- **owns:** retry and backoff, circuit breaker state, request encoding per wire format.
+- **joins:** [[cost-tracker]] (records), [[vision]] (gate and encoders), [[llm-factory]] (builds and wraps it), `berb/llm/registry.py`, `model_pins_temperature`, `berb/llm/anthropic_adapter.py`, `berb/llm/prompt_cache.py`.
+- **looks-like-but-is-not:** `berb/llm/output_limits.py`, `Stage` is its OWN enum, separate from the pipeline's. `chat(stage=...)` bridges them by integer value only, so renumbering either silently changes token caps. The cap applies only when `max_tokens` is None, and the pipeline's call path always passes `max_tokens` (`berb/pipeline/_prompt_helpers.py`, `_chat_with_prompt`), so it is bypassed there.
 
 ## If you change this
 
-- **Hits:** every LLM call. Direct constructors bypassing the factory: `hyperagent/meta_agent.py:130`, `pipeline/metaclaw_post.py:51`. `chat` signature changes hit the wrappers ([[smart-client-router]], [[model-cascade]]) and `pipeline/_prompt_helpers.py:185`.
-- **Hits:** tests `tests/test_berb_llm.py`, `test_llm_prompt_caching.py`, `test_llm_provider_utils.py`, `test_smart_client_seam.py`.
-- **Does not hit:** model choice policy (that is `registry.py` and [[smart-client-router]]).
-- **Watch:** failures are swallowed into "All models failed" (`client.py:704`); `RuntimeError` hides the cause type (use `__cause__`, see `preflight`).
+- **Hits:** every LLM call. A change to the `chat` signature also hits the wrappers ([[smart-client-router]], [[model-cascade]]) and `_chat_with_prompt`.
+- **Hits:** code that builds an `LLMClient` directly and so bypasses the factory: `berb/pipeline/stage_impls/_literature.py`, `_execute_knowledge_extract` (a fast model for stage 6, only on OpenRouter); `berb/pipeline/stage_impls/_export.py`, `adversarial_client` (cross-model check); `berb/pipeline/metaclaw_post.py`; `berb/hyperagent/meta_agent.py` (its package is parked); and `create_client_from_yaml` in this file.
+- **Hits:** tests `tests/test_berb_llm.py`, `tests/test_llm_prompt_caching.py`, `tests/test_smart_client_seam.py`, `tests/test_output_limits.py`, `tests/test_minimax_provider.py`, `tests/test_critical_components.py` (breaker and rate limiter).
+- **Does not hit:** model choice policy, which is `berb/llm/registry.py` and [[smart-client-router]].
+- **Watch:** when every model fails the caller sees a `RuntimeError` saying so; the real reason is in `__cause__`, as `preflight` shows.
 
 ## Surfaces
 
 | Surface | Role |
 |---|---|
-| `execute_stage` via factory | builds and passes it to every stage |
-| `berb run` preflight (`cli.py:287`) | calls `preflight()`; only `LLMClient`, `MultiProviderLLMClient`, `ACPClient` define it |
+| `execute_stage` through the factory | builds it and passes it to every stage |
+| `berb run` preflight | calls `preflight`, which every client and wrapper defines |
 
 ## See
 

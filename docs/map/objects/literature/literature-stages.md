@@ -3,51 +3,61 @@ type: object
 cluster: literature
 universe: live
 status: verified
-verified: 2026-10-22 @ fb7bd25
+verified: 2026-12-26 at 017fba8
 entity: berb/pipeline/stage_impls/_literature.py
 ---
 
 # Literature stages (3-6): strategy, collect, screen, extract
 
-Stages `SEARCH_STRATEGY`, `LITERATURE_COLLECT`, `LITERATURE_SCREEN`, `KNOWLEDGE_EXTRACT` in one module. Chain: `problem_tree.md` to `search_plan.yaml` + `queries.json` to `candidates.jsonl` (+ `references.bib`, `search_meta.json`) to `shortlist.jsonl` to `cards/` (contracts `contracts.py:240-285`).
+Stages `SEARCH_STRATEGY`, `LITERATURE_COLLECT`, `LITERATURE_SCREEN` and `KNOWLEDGE_EXTRACT` in one module, `berb/pipeline/stage_impls/_literature.py`. The chain is `problem_tree.md`, then `search_plan.yaml` with `queries.json`, then `candidates.jsonl` (with `references.bib` and `search_meta.json`), then `shortlist.jsonl`, then `cards/`.
 
-Depth: stages 4 and 5 were read in full. Stages 3 and 6 were checked for contracts only.
+## Why this shape
 
-## Stage 4 candidate ladder (`_literature.py:413-744`)
+Each stage has a fallback for a missing LLM or a dead network, so the chain always produces files. The `real_search` flag in `search_meta.json` is what keeps that honest: it is True only if the academic search returned papers, and stage 5 checks it.
 
-1. Academic search, up to 3 expansion rounds (`_MAX_EXPANSION_ROUNDS`), 40 results per query. A round that adds fewer than 3 new papers stops expansion (`_literature.py:98-99`, `490-498`). Uses [[search-cascade]]. `year_min` defaults to 2020 from `queries.json`.
+## Stage 3, strategy (`_execute_search_strategy`)
+
+It writes the search plan, `sources.json` and `queries.json`. The queries file holds the queries and a `year_min` (default 2020).
+
+## Stage 4, candidate ladder (`_execute_literature_collect`)
+
+1. Academic search through [[search-cascade]], 40 results per query, with up to 3 expansion rounds (`_MAX_EXPANSION_ROUNDS`). A round that adds fewer than 3 new papers stops the expansion.
 2. Uploaded PDFs, always included ([[pdf-ingestor]]).
-3. Seminal-paper library via `berb.data.load_seminal_papers`.
+3. The seminal-paper library (`berb/data/__init__.py`, `load_seminal_papers`).
 4. LLM-invented candidates, only if the list is still empty.
-5. Optional web search augmentation (`config.web_search.enabled`).
-6. Placeholder rows (`is_placeholder: true`, `example.org` URLs, at least 20) if still empty.
+5. Optional web search (`berb/web/agent.py`, `WebSearchAgent`), when `web_search.enabled`.
+6. Placeholder rows (`is_placeholder: true`), at least 20, if the list is still empty.
 
-`search_meta.json` records `real_search` (True only if the academic search returned papers); it is what the next stage checks.
+It then removes stage 16's merged copies of its files (see [[contract]]) and writes `references.bib` from the BibTeX the search returned. Only when the search returned none does it build entries from the candidate rows.
 
-## Stage 5 screen (`_literature.py:753-955`)
+## Stage 5, screen (`_execute_literature_screen`)
 
-- Fails immediately when `search_meta.real_search is False` (P0-04): a candidate corpus that was LLM-generated or placeholder is refused (`_literature.py:784-797`).
-- Keyword pre-filter, at least 1 topic-keyword hit; if it drops everything it is skipped (`_literature.py:802-825`).
-- LLM relevance/quality screen. Fewer than 15 returned, or no LLM: the shortlist is padded from candidates with made-up scores (`relevance_score` 0.75 minus 0.02 per row, reason "Template screened entry") (`_literature.py:855-885`). Those scores are not measurements.
-- Advisory retraction and tortured-phrase screens run on the shortlist ([[advisory-screens]]); they never fail the stage.
-- Stage 5 is a gate stage, so it blocks for approval unless auto-approve is set ([[stage]]).
+- Fails immediately when `real_search` is False, even if uploaded papers exist.
+- Keyword pre-filter: at least 1 topic keyword. If it drops everything it is skipped.
+- LLM relevance and quality screen. Below 15 rows (`_MIN_SHORTLIST`) the shortlist is padded from the candidates with made-up scores, marked "Template screened entry" or "Supplemented to meet minimum shortlist". Those scores are not measurements.
+- Advisory retraction and tortured-phrase screens run on the shortlist and never fail the stage ([[advisory-screens]]).
+- It is a gate stage, so it blocks for approval unless auto-approve is set ([[stage]]).
+- A failure here ends the run. The comment in the code about rolling back through `GATE_ROLLBACK` does not describe what the runner does.
 
-## Known doc/behaviour mismatch
+## Stage 6, extract (`_execute_knowledge_extract`)
 
-The P0-04 comment says the failure rolls back to `LITERATURE_COLLECT` via `GATE_ROLLBACK` (`_literature.py:782-783`). That table is only used by `advance()` ([[stage]]). In the runner a FAILED stage that is not noncritical ends the run (`runner.py:508-512`), so the run stops at stage 5 rather than retrying collection.
+It reads the shortlist in batches of 5, skips a batch that fails, removes duplicate titles, and writes one file per card. If no card was extracted it writes template cards marked "Template method summary". On OpenRouter it uses its own fast client instead of the one it was given (see [[llm-client]]).
 
 ## Connected to
 
 - **owns:** the candidate ladder and the `real_search` flag.
-- **joins:** [[search-cascade]], [[pdf-ingestor]], [[advisory-screens]], [[executor]] (output validation), `berb/data` seminal library, `web/agent.py`.
-- **looks-like-but-is-not:** `pipeline/optimization_integration/literature_integration.py` (parked).
+- **joins:** [[search-cascade]], [[pdf-ingestor]], [[advisory-screens]], [[executor]] (output validation), and stage 16, which may look up missing papers and write merged copies of these files (`berb/literature/targeted.py`, `resolve_hints`, behind `writing.targeted_citations.enabled`).
+- **looks-like-but-is-not:** `berb/pipeline/optimization_integration/literature_integration.py` (parked).
 
 ## If you change this
 
-- **Hits:** `candidates.jsonl` rows are read by stage 5, by `novelty` (`_synthesis.py:473`), and by stage 17 for citable keys (`_paper_writing.py:2185-2200`); changing row keys breaks all three.
-- **Hits:** `references.bib` is the source for [[citation-verify]] in stages 17, 22 and 23.
-- **Does not hit:** stage 6 consumers beyond `cards/` (not read).
+- **Hits:** the row keys of `candidates.jsonl`, read by stage 5, by [[novelty]] in stage 8 (`berb/pipeline/stage_impls/_synthesis.py`), and by stages 16 and 17 (`berb/pipeline/stage_impls/_paper_writing.py`, `_execute_paper_draft`) for citable keys and abstracts.
+- **Hits:** `references.bib`, the source for [[citation-verify]] in stages 17, 22 and 23. A paper without an entry there cannot be cited in the draft.
+- **Hits:** tests `tests/test_literature_expansion.py`, `tests/test_berb_literature.py`, `tests/test_targeted.py`, `tests/test_berb_executor.py`.
+- **Does not hit:** verdict rules or ranking rules; those are [[citation-verify]] and [[search-cascade]].
+
+Checked against the working tree, which had uncommitted edits to `tests/test_berb_executor.py`.
 
 ## See
 
-- Source: `berb/pipeline/stage_impls/_literature.py`; tests `tests/test_literature_expansion.py`, `tests/test_berb_literature.py`
+- Source: `berb/pipeline/stage_impls/_literature.py`
