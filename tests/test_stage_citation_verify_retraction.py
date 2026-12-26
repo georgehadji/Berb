@@ -251,3 +251,30 @@ def test_resolve_retraction_exception_does_not_crash_stage(
     )
     assert result.status is StageStatus.DONE
     assert "retraction_findings.json" not in result.artifacts
+
+
+def test_bibliography_doi_is_screened_when_verifier_returns_no_paper(
+    run_dir: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The DOI layer confirms a citation without a matched paper, so the DOI
+    has to come from references.bib or a retracted paper passes unchecked."""
+    (run_dir / "stage-22" / "references.bib").write_text(
+        "@article{nodoi2024x, title={A Paper}, doi={10.1234/retracted}}\n", encoding="utf-8"
+    )
+    looked_up: list[str] = []
+
+    def _retracted(ck: str, doi: str, **_k: Any) -> RetractionRecord:
+        looked_up.append(doi)
+        return RetractionRecord(ck, RetractionState.RETRACTED, "mocked")
+
+    result = _run(
+        monkeypatch,
+        run_dir,
+        tmp_path,
+        report=_no_doi_report(),
+        mode="strict",
+        resolve_side_effect=_retracted,
+    )
+    assert looked_up == ["10.1234/retracted"]
+    assert result.status is StageStatus.FAILED
+    assert "nodoi2024x" in (result.error or "")
