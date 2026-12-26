@@ -3,55 +3,50 @@ type: object
 cluster: literature
 universe: live
 status: verified
-verified: 2026-10-22 @ fb7bd25
+verified: 2026-12-26 at bee1252
 entity: berb/literature/search.py
 ---
 
 # Search cascade (OpenAlex, Semantic Scholar, arXiv, Perplexity top-up)
 
-`search_papers` and `search_papers_multi_query` (`search.py:145`, `283`) query three free academic APIs, merge, deduplicate and rank. The only live way Berb finds papers.
+`berb/literature/search.py`, `search_papers` and `search_papers_multi_query` query three free academic APIs, merge, deduplicate and rank. Every academic search by the pipeline stages goes through one of the two; the optional web search of stage 4 is separate code.
 
 ## Why this shape
 
-Sources run in order OpenAlex, Semantic Scholar, arXiv: most generous rate limit first, arXiv (1 request per 3 s) last (`search.py:34-36`). A paid Perplexity search is a backstop, not a fourth source: it fires once per run only when the free cascade under-delivers (`search.py:333-353`).
+Sources run in the order OpenAlex, Semantic Scholar, arXiv: the most generous rate limit first, arXiv last. A paid Perplexity search is a backstop, not a fourth source: it runs for one query only, when the free cascade under-delivers.
 
 ## Shape
 
-- Per source: client call, then `cache_put`, then a fixed sleep (0.5 s after OpenAlex, 1.0 s after S2) (`search.py:195-226`). `multi_query` adds `inter_query_delay` 1.5 s between queries.
-- Dedup priority DOI, then arXiv id, then normalised title; the higher `citation_count` wins (`search.py:405-484`).
-- Rank: `citation_count` times 1.1 for a top-tier venue name, then year, descending (`search.py:68-77`, `275-278`). `year_max` drops later work; `year == 0` is never dropped (`search.py:265-272`).
-- Perplexity top-up when fewer than `perplexity_min_candidates` (default 10) survive, or when at least `perplexity_min_failed_sources` (default 2) sources failed (`search.py:333-337`). Stage 4 enables it on round 0 only (`_literature.py:461`).
-- Search cache: `.berb_cache/literature/` relative to the current directory; TTL arXiv 1 d, S2 and OpenAlex 3 d (`cache.py:25-33`); capped at 2 GiB (`cache.py:169`). Written only for non-empty results; read only in the failure branch of `search_papers`.
-- Clients: `openalex_client.py`, `semantic_scholar.py` (breaker trips after 3 consecutive 429s), `arxiv_client.py` (own breaker); all share `_rate_limiter.RateLimiter`.
-
-## Fixed 2026-10-22 (uncommitted): failures were invisible
-
-The clients used to swallow failures and return `[]`, so the `except` branch in `search_papers` (cache fallback plus `failure_counter`) never ran, an outage overwrote a good cache entry with `[]`, and the "sources down" Perplexity trigger could never fire. Now:
-- Each client takes `raise_on_failure=False` (default unchanged, so `trends/feeds.py` and direct callers behave as before). With it set they raise `RuntimeError` on request failure, an open circuit breaker, or a missing arxiv library (`openalex_client.py`, `semantic_scholar.py`, `arxiv_client.py`).
-- `search_papers` passes `raise_on_failure=True` to all three, so a failed source reaches the cache fallback and increments `failure_counter` (`search.py:195-240`).
-- `_cache_if_found` skips empty results, so neither an outage nor a genuinely empty answer can replace a good cache entry (`search.py:89-98`).
-- Tests: `tests/test_literature_failure_signals.py` (8 search tests).
-- Not changed: a cache entry only helps within its TTL (arXiv 1 d, others 3 d), and a legitimately empty query still returns `[]`.
+- Per source: the client call, a cache write, then a fixed sleep (0.5 s after OpenAlex, 1.0 s after Semantic Scholar). The multi-query form also waits 1.5 s between queries.
+- `_deduplicate` matches on DOI, then arXiv id, then normalised title; the higher `citation_count` wins.
+- Rank is `citation_count`, times 1.1 for a top-tier venue name (`_venue_boost_factor`), then year. `year_max` drops later work; a paper with year 0 is never dropped.
+- The Perplexity top-up runs when fewer than `perplexity_min_candidates` (default 10) survive, or when at least `perplexity_min_failed_sources` (default 2) failed. Stage 4 enables it on round 0 only, and only if `perplexity.enabled`.
+- Failure signal: the clients take `raise_on_failure`, default False, in which case they return an empty list. `search_papers` passes True, so a failed source raises, falls back to the cache and is counted as failed.
+- Cache (`berb/literature/cache.py`): `.berb_cache/literature/` under the current directory; entries live 1 day for arXiv and 3 days for the other two (`_SOURCE_TTL`), capped at 2 GiB. Empty results are never written, and the cache is read only when a source fails.
+- Clients: `berb/literature/openalex_client.py`, `berb/literature/semantic_scholar.py`, `berb/literature/arxiv_client.py`. The last two each have a circuit breaker.
 
 ## Connected to
 
-- **owns:** the dedup and ranking rules, the search cache.
-- **joins:** [[paper-model]] (`Paper`), [[literature-stages]] (stage 4 and `novelty` call it), `perplexity_search.py` (lazy import `search.py:379`), `trends/feeds.py` (imports the three clients directly, not this module).
-- **looks-like-but-is-not:** `searxng_client.py` and `grey_search.py` (parked, never called); the verification path in [[citation-verify]], which does its own lookups.
+- **owns:** the dedup and ranking rules, and the use of the search cache.
+- **joins:** [[paper-model]] (`Paper`), [[literature-stages]] (stage 4), [[novelty]] (stage 8), [[citation-verify]] (last lookup layer), `berb/literature/perplexity_search.py` (imported lazily).
+- **looks-like-but-is-not:** `berb/trends/feeds.py` calls the three clients directly, not this module, and so keeps the default `raise_on_failure=False`.
+- **looks-like-but-is-not:** `berb/literature/searxng_client.py` and `berb/literature/grey_search.py` are parked and never called.
 
 ## If you change this
 
-- **Hits:** stage 4 (`_literature.py:442`), [[novelty]] (`novelty.py:323`), `_citations.py:192`; tests `tests/test_berb_literature.py`, `test_berb_cache.py`, `test_literature_expansion.py`.
-- **Hits:** the `raise_on_failure` contract: `search_papers` depends on it for the cache fallback and the Perplexity trigger; any new client must support it.
-- **Does not hit:** citation verification, retraction lookups (separate HTTP code).
+- **Hits:** `search_papers_multi_query`: stage 4 and the novelty check.
+- **Hits:** `search_papers`: citation verification (`berb/literature/verify.py`, `verify_by_title_search`), the repair of missing citations at stage 22 (`berb/pipeline/stage_impls/_citations.py`, `_resolve_missing_citations`), and the targeted lookups of stage 16 (`berb/literature/targeted.py`, `resolve_hints`). Stage 16 names its sources itself (`berb/pipeline/stage_impls/_paper_writing.py`, `sources=("openalex", "semantic_scholar")`), so a new default source does not reach it.
+- **Hits:** adding a source needs a client that supports `raise_on_failure`, a branch in `search_papers`, and an entry in `_DEFAULT_SOURCES`. An entry in `_SOURCE_TTL` is optional; without one, results are kept for 7 days (`_TTL_SEC`). A source name without a branch only logs a warning. The Perplexity top-up starts when 2 sources fail (`perplexity_min_failed_sources`), a number chosen for three sources.
+- **Hits:** tests `tests/test_berb_literature.py`, `tests/test_berb_cache.py`, `tests/test_literature_expansion.py`, `tests/test_literature_failure_signals.py`.
+- **Does not hit:** retraction lookups. They use separate HTTP code and share only the cache module.
 
 ## Surfaces
 
 | Surface | Role |
 |---|---|
-| `berb run` stage 4 | main consumer |
+| `berb run` stages 4, 8, 16, 17, 22, 23 | consumers |
 | `berb literature` (stages 1-8) | same path |
 
 ## See
 
-- Source: `berb/literature/search.py`, `cache.py`, `openalex_client.py`, `semantic_scholar.py`, `arxiv_client.py`
+- Source: `berb/literature/search.py`

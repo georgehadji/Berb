@@ -3,45 +3,49 @@ type: object
 cluster: llm
 universe: live
 status: verified
-verified: 2026-10-22 @ f2b4be7
+verified: 2026-12-26 at 017fba8
 entity: berb/llm/cost_tracker.py
 ---
 
 # CostTracker (real spend accounting)
 
-Process-wide singleton (`get_cost_tracker`, `cost_tracker.py:306`) that records one `CostEvent` per LLM call and reports totals by stage, phase, purpose and node (`cost_tracker.py:111-275`). Output: `cost_report.json` in the run dir (`runner.py:531-538`).
+Process-wide singleton (`berb/llm/cost_tracker.py`, `get_cost_tracker`) that records one `CostEvent` per LLM call and reports totals by stage, phase, purpose and node. The runner writes the result to `cost_report.json` in the run directory.
 
 ## Why this shape
 
-Attribution travels by `contextvars`, not arguments: the runner wraps each stage in `stage_attribution(stage_num, phase_of(stage))` (`runner.py:198`), and `_record_llm_cost` reads `current_attribution()` at the single choke point `LLMClient._raw_call` (`client.py:1042-1066`). ContextVars survive `asyncio.to_thread`, so stage bodies in worker threads inherit the right stage (`cost_tracker.py` comment above line 57).
+Attribution travels by `contextvars`, not arguments: [[runner]] wraps each stage in `stage_attribution`, and `berb/llm/client.py`, `_record_llm_cost` reads `current_attribution` at the client's single choke point. Context variables survive `asyncio.to_thread`, so stage bodies in worker threads inherit the right stage.
 
 ## Shape
 
-- Recording failures are swallowed (`client.py:1067-1068`): a broken tracker never fails a call.
-- Pricing lookup: `llm/pricing.py`; a missing price yields `cost_usd=0.0` rather than an error (`pricing.py:254` comment), so unpriced models under-report silently.
-- Not recorded: ACP calls (no recording in `acp_client.py`).
-- Singleton is recreated if closed (`cost_tracker.py:311`).
-- `logging_setup.py:36,82` reads `current_attribution()` to stamp stage on log records.
-- Other readers: `experiment/search/runner.py:152`, `pipeline/stage_impls/_execution.py:419-454`.
+- A cost above zero reported by the provider wins over the price table (`berb/llm/pricing.py`, `PricingTable`).
+- A model with no price is recorded at 0 dollars, warned about once, and listed in the report under `unpriced_models`.
+- Recording failures are swallowed: a broken tracker never fails a call.
+- The singleton outlives a run in the same process. `execute_pipeline` resets it only when called with `reset_cost_tracker`.
+- Not recorded: ACP calls (`berb/llm/acp_client.py`).
+- `berb/logging_setup.py` reads `current_attribution` to stamp the stage on log records.
+- The stage 12 tree search attributes cost per node with `node_attribution`, and its budget counts only what was spent since the search began (`berb/experiment/search/runner.py`, `SearchRunner`).
 
 ## Connected to
 
 - **owns:** the cost numbers that matter.
-- **joins:** [[llm-client]] (writes), `pipeline/runner.py` (attribution and report), `llm/pricing.py`.
-- **looks-like-but-is-not:** (1) `SmartLLMClient._estimate_cost`, a fixed-rate per-response guess (`smart_client.py:129-132`); (2) `metrics/reasoning_cost_tracker.py`, a different `get_cost_tracker` used by `deep_query_client.py:432`.
+- **joins:** [[llm-client]] (writes), [[runner]] (attribution and report), `berb/llm/pricing.py`, `berb/llm/deep_query_client.py` (records here too), `berb/pipeline/stage_impls/_execution.py` (passes the tracker to the search).
+- **looks-like-but-is-not:** `berb/llm/smart_client.py`, `_estimate_cost`, a fixed-rate guess per response.
+- **looks-like-but-is-not:** `berb/metrics/reasoning_cost_tracker.py`, `get_cost_tracker`, a different tracker with the same function name, re-exported by `berb/metrics/__init__.py`.
 
 ## If you change this
 
-- **Hits:** `cost_report.json` consumers; `logging_setup.py`; budget/cost fields wherever `by_stage()` is read; tests for the tracker and pricing.
-- **Hits:** adding a provider client: it must call `_record_llm_cost` or its spend is invisible.
-- **Does not hit:** routing decisions; nothing reads the tracker to choose a model.
+- **Hits:** readers of `cost_report.json`, such as `berb/report.py`; `berb/logging_setup.py`; the stop condition of the stage 12 search; `tests/test_cost_accounting.py`.
+- **Hits:** adding a provider client: it must record its cost here, or its spend is invisible.
+- **Does not hit:** model routing; nothing reads the tracker to choose a model.
+
+Checked against the working tree, which had uncommitted edits to `berb/pipeline/stage_impls/_execution.py`.
 
 ## Surfaces
 
 | Surface | Role |
 |---|---|
-| `cost_report.json` | per-run output (outermost call only) |
-| `berb/metrics/__init__.py` | re-exports a different tracker, same function name |
+| `cost_report.json` | per-run output, written by the outermost call only |
+| `berb/report.py` | reads that file |
 
 ## See
 

@@ -3,51 +3,49 @@ type: object
 cluster: literature
 universe: live
 status: verified
-verified: 2026-10-22 @ fb7bd25
+verified: 2026-12-26 at bee1252
 entity: berb/literature/verify.py
 ---
 
 # Citation verification (`verify_citations`)
 
-Checks every BibTeX entry against real APIs and labels it `verified`, `suspicious`, `hallucinated` or `skipped` (`verify.py:44-117`). Three call sites in one run: stage 17, stage 22, stage 23.
+Checks every BibTeX entry against real APIs and labels it `verified`, `suspicious`, `hallucinated` or `skipped` (`berb/literature/verify.py`, `verify_citations`). One run calls it from three stages: 17, 22 and 23.
 
 ## Why this shape
 
-LLM-written papers invent references; the pipeline must not ship them. Status comes from title similarity: at least 0.80 verified, 0.50 to 0.80 suspicious, below 0.50 or not found hallucinated (`verify.py:12-14`). Layers run in this order: DOI via CrossRef/DataCite (final), OpenAlex title search (a match is final; a miss is provisional), arXiv id, Semantic Scholar title search. Network failure returns `None` and falls through.
+LLM-written papers invent references, and the pipeline must not ship them. It must also not call a real paper invented because an API was down. So "hallucinated" is reserved for a positive finding of absence, and "skipped" means "not confirmed either way".
+
+## Shape
+
+- Status comes from title similarity: at least 0.80 is verified, 0.50 to 0.80 is suspicious, lower is no match. A DOI or arXiv id that exists but carries a different title is suspicious, never hallucinated.
+- Layers, in order: DOI (CrossRef, or DataCite for arXiv and Zenodo DOIs), whose verdict is final; OpenAlex title search, where a match is final and a miss is provisional; arXiv id; and a title search through [[search-cascade]].
+- If OpenAlex misses and no later layer gives an answer, the verdict is `skipped`, not `hallucinated`. `verify_by_title_search` gives no answer when any of its sources failed, unless it found a match.
+- The whole pass has a 5 minute budget; entries left over are `skipped`.
+- Cache: `~/.cache/berb/citation_verify/`, per user, no expiry. The key covers a version tag, title, DOI and arXiv id (`_cache_key`). `hallucinated` is never written to disk, only remembered in the process for 30 minutes (`_MISS_TTL_SEC`). `skipped` is not stored.
+- `filter_verified_bibtex` keeps `skipped` entries.
 
 ## Call sites
 
 | Stage | What it does with the report |
 |---|---|
-| 17 `PAPER_DRAFT` | Pre-verify; drops hallucinated entries from the set of citable keys the draft prompt may use (`_paper_writing.py:2167-2200`). Does not pass `s2_api_key`. |
-| 22 `EXPORT_PUBLISH` | Any hallucinated entry fails export with `E22_EXPORT_FAIL`; a verifier exception lets export proceed with no gate (`_export.py:993-1025`). |
-| 23 `CITATION_VERIFY` | Full report; retraction and anchor gating by `config.integrity.mode`; LLM relevance score, drop below 0.5 and cap at 60; fall back to the original bib if over 50% would be stripped; prune uncited entries (`_citations.py:424-725`). |
-
-## Fixed 2026-10-22 (uncommitted): an OpenAlex miss was final
-
-`verify_by_openalex` returns `HALLUCINATED` when OpenAlex has no or poor matches, and the old caller treated any non-`None` result as final, so the arXiv-id and Semantic Scholar layers ran only if OpenAlex itself failed. A real preprint with a valid `eprint` but no OpenAlex hit was labelled hallucinated, cached, and failed stage 22. Now an OpenAlex `HALLUCINATED` is held as `openalex_miss` and the chain continues; a positive from the arXiv-id or S2 layer overrides it, and if none answers the miss stands (`verify.py:778-800`, `821-824`). A DOI verdict is still final. Tests: `tests/test_literature_failure_signals.py` (4 verify tests).
-
-Cost: every OpenAlex miss now also costs one Semantic Scholar title search (about 1 s) when there is no `eprint`.
-
-Cache caveat: verdicts cached before this fix persist (no TTL). Delete `~/.cache/berb/citation_verify/` to clear false `hallucinated` entries from earlier runs.
-
-## Other facts
-
-- Cache: `~/.cache/berb/citation_verify/`, key `sha256(title)[:16]`, no TTL, every non-`SKIPPED` result stored, including `hallucinated` (`verify.py:535-572`, `842-844`). Keyed by title only, per user, not per run. `cache.py` has a `citation_verify` TTL entry (`cache.py:32`) that nothing reads.
-- Global 5 minute budget; the remainder is marked `SKIPPED` (`verify.py:691-718`).
-- `berb verify-citations` (CLI) does NOT use this module: `cmd_verify_citations` uses `pipeline/citation_verification.CitationVerifier` on DOIs found by regex (`commands/claude_scholar.py:496-530`).
+| 17 `PAPER_DRAFT` | `berb/pipeline/stage_impls/_paper_writing.py`, `_execute_paper_draft`: drops hallucinated entries, and offers the draft only papers whose key is still in the bibliography. It does not pass the Semantic Scholar key. |
+| 22 `EXPORT_PUBLISH` | `berb/pipeline/stage_impls/_export.py`, `_execute_export_publish`: any hallucinated entry, or a citation key with no entry, fails the export with `E22_EXPORT_FAIL`. If the verifier itself raises, the export goes on without this gate. |
+| 23 `CITATION_VERIFY` | `berb/pipeline/stage_impls/_citations.py`, `_execute_citation_verify`: full report; retraction and anchor gates by `integrity.mode`; LLM relevance score, drop below 0.5, cap at 60; keep the original bibliography if over half would be stripped; prune uncited entries. |
 
 ## Connected to
 
-- **owns:** verdict rules and the verification cache.
-- **joins:** [[paper-model]] (`matched_paper`), [[advisory-screens]] (stage 23 retraction gate), [[literature-stages]] (`references.bib` source), `pipeline/hallucination_detector.py` (documents this as the earlier pass), `evidence`/anchors in `integrity/`.
-- **looks-like-but-is-not:** `pipeline/citation_verification.py` (CLI verifier).
+- **owns:** the verdict rules and the verification cache.
+- **joins:** [[paper-model]] (`matched_paper`), [[search-cascade]] (last layer), [[advisory-screens]] (stage 23 gate), [[literature-stages]] (source of `references.bib`), `berb/pipeline/hallucination_detector.py` (treats this as the earlier pass).
+- **looks-like-but-is-not:** `berb/pipeline/citation_verification.py`, `CitationVerifier`. The command `berb verify-citations` uses that class (`berb/commands/claude_scholar.py`, `cmd_verify_citations`), not this module.
+- **looks-like-but-is-not:** the `citation_verify` entry in `berb/literature/cache.py`, which nothing reads.
 
 ## If you change this
 
-- **Hits:** stages 17, 22, 23 behaviour and run failure; tests `tests/test_berb_citation_verify.py`, `test_stage_citation_verify_anchors.py`, `test_stage_citation_verify_retraction.py`.
-- **Hits:** changing a verdict rule leaves old results in the cache; clear `~/.cache/berb/citation_verify` or stale verdicts persist.
-- **Does not hit:** search ([[search-cascade]]).
+- **Hits:** what stages 17, 22 and 23 keep, and whether the run fails at 22 or 23.
+- **Hits:** changing what a verdict means: raise `_CACHE_VERSION`, or old verdicts stay in every user's cache for good.
+- **Hits:** `matched_paper`: stage 23 takes the DOI for its retraction check from there when the entry in `references.bib` has none. The DOI and arXiv layers do not set it.
+- **Hits:** tests `tests/test_berb_citation_verify.py`, `tests/test_berb_citation_resolve.py`, `tests/test_stage_citation_verify_anchors.py`, `tests/test_stage_citation_verify_retraction.py`, `tests/test_literature_failure_signals.py`.
+- **Does not hit:** how search ranks or collects papers. The reverse is not true: a change in search does reach the last layer here.
 
 ## See
 
