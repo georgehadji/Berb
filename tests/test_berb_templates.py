@@ -20,6 +20,7 @@ from berb.templates.conference import (
 )
 from berb.templates.converter import (
     _build_body,
+    _convert_block,
     _convert_inline,
     _escape_algo_line,
     _escape_latex,
@@ -746,3 +747,35 @@ class TestAlgorithmEscaping:
         result = _render_code_block("python", code)
         assert r"\begin{verbatim}" in result
         assert "x_1" in result  # NOT escaped in verbatim
+
+    def test_image_with_a_label_becomes_a_figure(self) -> None:
+        tex = _convert_block("![Figure 2: Scores](charts/a_b.png){#fig:a_b}")
+        assert r"\includegraphics[width=0.95\columnwidth]{charts/a_b.png}" in tex
+        assert r"\caption{Scores}" in tex
+        assert r"\label{fig:a_b}" in tex
+
+    def test_bold_caption_above_a_blank_line_moves_into_the_table(self) -> None:
+        tex = _convert_block("**Table 3. Scores by seed.**\n\n| A | B |\n|---|---|\n| 1 | 2 |")
+        assert r"\caption{Scores by seed.}" in tex
+        assert "Table 3" not in tex
+
+    def test_caption_with_only_the_number_bold_moves_into_the_table(self) -> None:
+        tex = _convert_block("**Table 2.** Settings used.\n\n| A | B |\n|---|---|\n| 1 | 2 |")
+        assert r"\caption{Settings used.}" in tex
+        assert "Table 2" not in tex
+
+    def test_ampersand_in_a_table_cell_stays_escaped(self) -> None:
+        md = "# T\n\n## Setup\n\n| A | B |\n|---|---|\n| Optimizer & LR | Adam |\n"
+        assert r"Optimizer \& LR & Adam \\" in markdown_to_latex(md, NEURIPS_2024)
+
+    def test_title_comes_before_the_abstract(self) -> None:
+        tex = NEURIPS_2024.render_preamble("T", "A", "Text")
+        assert tex.index(r"\maketitle") < tex.index(r"\begin{abstract}")
+
+    def test_algpseudocode_commands_become_algorithmic(self) -> None:
+        body = (
+            "\\begin{algorithmic}\n\\For{$k$}\n\\State $x$\n\\EndFor\n"
+            "\\State \\Return $x$\n\\end{algorithmic}"
+        )
+        tex = markdown_to_latex(f"# T\n\n## Method\n\n{body}\n", NEURIPS_2024)
+        assert "\\FOR{$k$}\n\\STATE $x$\n\\ENDFOR\n\\RETURN $x$" in tex

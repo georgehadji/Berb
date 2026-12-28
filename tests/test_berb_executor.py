@@ -3157,7 +3157,7 @@ class TestHypothesisRepair:
                     return LLMResponse(content=_REVISED, model="fake")
                 return LLMResponse(
                     content="## Hypothesis 1\nOur method improves performance on "
-                    "benchmark tasks in some unspecified way.",
+                    "benchmark tasks in some unspecified way." + " More detail." * 200 + " THE END",
                     model="fake",
                 )
 
@@ -3175,6 +3175,12 @@ class TestHypothesisRepair:
         assert result.status == StageStatus.DONE
         final_hypotheses = (stage_dir / "hypotheses.md").read_text(encoding="utf-8")
         assert _REVISED in final_hypotheses
+        # The repair replaces the whole hypothesis, not just its first 1000 characters.
+        assert final_hypotheses.split(_REVISED, 1)[1][:1] in ("", "\n")
+        critic_prompts = [
+            c[-1]["content"] for c in llm.calls if "interrogative critic" in c[-1]["content"]
+        ]
+        assert "THE END" in critic_prompts[0]
 
         state = json.loads((stage_dir / "hypothesis_state.json").read_text(encoding="utf-8"))
         assert any(h.get("repaired") for h in state["hypotheses"])
@@ -3634,6 +3640,31 @@ class TestCollectExperimentEvidence:
         result = rc_executor._collect_experiment_evidence(run_dir)
         assert "main.py" in result
         assert "hello" in result
+
+    def test_setup_comes_from_the_version_behind_the_reported_result(self, run_dir: Path) -> None:
+        stage = run_dir / "stage-13"
+        for name, steps in (("experiment_v1", 100), ("experiment_v2", 200)):
+            (stage / name).mkdir(parents=True)
+            (stage / name / "main.py").write_text(f"STEPS = {steps}", encoding="utf-8")
+        log = {
+            "iterations": [
+                {
+                    "version_dir": "experiment_v1/",
+                    "sandbox": {"metrics": {"m": 0.1}, "stdout": "ran 93"},
+                },
+                {
+                    "version_dir": "experiment_v2/",
+                    "sandbox": {"metrics": {"m": 0.2}, "stdout": "ran 150"},
+                },
+            ]
+        }
+        (stage / "refinement_log.json").write_text(json.dumps(log), encoding="utf-8")
+        (run_dir / "experiment_summary_best.json").write_text(
+            json.dumps({"best_run": {"metrics": {"m": 0.1}}}), encoding="utf-8"
+        )
+        result = rc_executor._collect_experiment_evidence(run_dir)
+        assert "STEPS = 100" in result and "ran 93" in result
+        assert "STEPS = 200" not in result and "ran 150" not in result
 
     def test_includes_run_metrics(self, run_dir: Path) -> None:
         runs_dir = run_dir / "stage-12" / "runs"

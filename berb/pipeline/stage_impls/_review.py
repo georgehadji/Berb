@@ -58,6 +58,12 @@ def _get_collect_raw_experiment_metrics():
     return _collect_raw_experiment_metrics
 
 
+def _get_collect_experiment_setup():
+    from berb.pipeline.stage_impls._paper_writing import _collect_experiment_setup
+
+    return _collect_experiment_setup
+
+
 def _get_review_compiled_pdf():
     from berb.pipeline.stage_impls._paper_writing import _review_compiled_pdf
 
@@ -73,15 +79,10 @@ def _collect_experiment_evidence(run_dir: Path) -> str:
     """Collect actual experiment parameters and results for peer review."""
     evidence_parts: list[str] = []
 
-    # 1. Read experiment code to find actual trial count, methods used
-    exp_dir = _read_prior_artifact(run_dir, "experiment/")
-    if exp_dir and Path(exp_dir).is_dir():
-        main_py = Path(exp_dir) / "main.py"
-        if main_py.exists():
-            code = main_py.read_text(encoding="utf-8")
-            evidence_parts.append(
-                f"### Actual Experiment Code (main.py)\n```python\n{code[:3000]}\n```"
-            )
+    # 1. The code that produced the reported results, and what it printed
+    setup = _get_collect_experiment_setup()(run_dir)
+    if setup:
+        evidence_parts.append(setup.strip())
 
     # 2. Read sandbox run results (actual metrics, runtime, stderr)
     runs_text = _read_prior_artifact(run_dir, "runs/")
@@ -375,7 +376,7 @@ def _execute_paper_revision(
             "experiment data above. If a reviewer asks for additional results "
             "you do not have, state 'Due to computational constraints, "
             "this analysis was not conducted' instead of fabricating data.\n"
-        )
+        ) + _get_collect_experiment_setup()(run_dir)
 
     if llm is not None:
         _pm = prompts or PromptManager()

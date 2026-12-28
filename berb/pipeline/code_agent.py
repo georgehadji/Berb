@@ -961,8 +961,7 @@ class CodeAgent:
 
         fixed = self._extract_files(resp.content)
         if fixed:
-            merged = dict(files)
-            merged.update(fixed)
+            merged = self._merge_repair(files, fixed)
             self._log_event(f"  Repair updated {len(fixed)} file(s): {', '.join(sorted(fixed))}")
             return merged
 
@@ -1117,8 +1116,7 @@ class CodeAgent:
 
         fixed = self._extract_files(resp.content)
         if fixed:
-            merged = dict(files)
-            merged.update(fixed)
+            merged = self._merge_repair(files, fixed)
             return merged
         return files
 
@@ -1225,12 +1223,12 @@ class CodeAgent:
                 fixed = {target_file: code_match.group(1).strip()}
 
         if fixed and target_file in fixed:
-            merged = dict(files)
-            merged.update(fixed)
-            self._log_event(
-                f"  Targeted repair applied to {target_file} "
-                f"({len(fixed[target_file].split(chr(10)))} lines)"
-            )
+            merged = self._merge_repair(files, fixed)
+            if merged[target_file] == fixed[target_file]:
+                self._log_event(
+                    f"  Targeted repair applied to {target_file} "
+                    f"({len(fixed[target_file].split(chr(10)))} lines)"
+                )
             return merged
 
         return None
@@ -1403,8 +1401,7 @@ class CodeAgent:
 
             fixed = self._extract_files(fix_resp.content)
             if fixed:
-                files = dict(files)
-                files.update(fixed)
+                files = self._merge_repair(files, fixed)
 
         return files, rounds
 
@@ -1476,6 +1473,24 @@ class CodeAgent:
 
         return _extract_multi_file_blocks(content)
 
+    def _merge_repair(self, files: dict[str, str], fixed: dict[str, str]) -> dict[str, str]:
+        """Apply repaired files, except one that no longer parses where the old one did."""
+
+        def parses(code: str) -> bool:
+            try:
+                ast.parse(code)
+            except (SyntaxError, ValueError):
+                return False
+            return True
+
+        merged = dict(files)
+        for fname, code in fixed.items():
+            if fname.endswith(".py") and not parses(code) and parses(files.get(fname, "")):
+                self._log_event(f"  WARNING: rejected repair of {fname}: it does not parse")
+                continue
+            merged[fname] = code
+        return merged
+
     @staticmethod
     def _format_files_scoped(
         files: dict[str, str],
@@ -1488,8 +1503,7 @@ class CodeAgent:
         every generated file — appropriate for a full review pass, but not
         for a repair loop that reruns per attempt). Non-target siblings are
         dropped once `char_limit` is reached; target files are always
-        included, truncated if necessary, since they're what's being
-        repaired.
+        included whole, since the reply replaces the whole file.
         """
         known_modules = {f[:-3] for f in files if f.endswith(".py")}
         needed = set(target_files)
@@ -1503,8 +1517,9 @@ class CodeAgent:
         stable = sorted(f for f in needed if f in files and f not in target_files)
         targets = sorted(f for f in needed if f in files and f in target_files)
 
+        target_blocks = [f"```filename:{fname}\n{files[fname]}\n```" for fname in targets]
         blocks: list[str] = []
-        used = 0
+        used = sum(map(len, target_blocks))
         for fname in stable:
             code = files[fname]
             block = f"```filename:{fname}\n{code}\n```"
@@ -1518,24 +1533,7 @@ class CodeAgent:
             blocks.append(block)
             used += len(block)
 
-        for fname in targets:
-            code = files[fname]
-            block = f"```filename:{fname}\n{code}\n```"
-            if used + len(block) > char_limit:
-                allowed = max(char_limit - used, 0)
-                logger.warning(
-                    "Repair context: truncating target %s from %d to %d chars — "
-                    "char limit %d reached",
-                    fname,
-                    len(block),
-                    allowed,
-                    char_limit,
-                )
-                block = block[:allowed]
-            blocks.append(block)
-            used += len(block)
-
-        return "\n\n".join(blocks)
+        return "\n\n".join(blocks + target_blocks)
 
     @staticmethod
     def _format_files(files: dict[str, str]) -> str:

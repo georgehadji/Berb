@@ -1351,6 +1351,7 @@ def _execute_iterative_refine(
                     iter_record["sandbox_after_fix"] = {
                         "returncode": rerun2.returncode,
                         "metrics": rerun2.metrics,
+                        "stdout": rerun2.stdout[:4000] if rerun2.stdout else "",
                         "elapsed_sec": rerun2.elapsed_sec,
                         "timed_out": rerun2.timed_out,
                     }

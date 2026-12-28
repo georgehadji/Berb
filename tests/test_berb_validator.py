@@ -9,7 +9,9 @@ from berb.experiment.validator import (
     DANGEROUS_CALLS,
     CodeValidation,
     ValidationIssue,
+    auto_fix_unbound_locals,
     check_filename_collisions,
+    check_variable_scoping,
     extract_imports,
     format_issues_for_llm,
     validate_code,
@@ -531,3 +533,27 @@ def test_filename_collision_multiple_shadows():
     files = {"config.py": "", "logging.py": "", "main.py": ""}
     warnings = check_filename_collisions(files)
     assert len(warnings) == 2
+
+
+@pytest.mark.parametrize(
+    "body",
+    [
+        "if a:\n        x = 1\n        print(x)",  # used in the same branch
+        "if a:\n        x = 1\n    else:\n        x = 2\n    print(x)",
+        "if a:\n        x = 1\n    else:\n        raise ValueError\n    print(x)",
+        "if a:\n        x, y = a\n    else:\n        x = 2\n    print(x)",
+        "for x in a:\n        pass\n    if a:\n        x = 1\n    print(x)",
+    ],
+)
+def test_variable_scoping_ignores_safe_code(body: str):
+    code = f"def f(a):\n    {body}\n"
+    assert check_variable_scoping(code) == []
+    assert auto_fix_unbound_locals(code) == (code, 0)
+
+
+def test_variable_scoping_flags_use_after_the_branch():
+    code = "def f(a):\n    if a:\n        x = 1\n    print(x)\n"
+    (warning,) = check_variable_scoping(code, "m.py")
+    assert warning.startswith("[m.py:3] Variable 'x'") and "line 4" in warning
+    fixed, count = auto_fix_unbound_locals(code)
+    assert count == 1 and "    x = None\n    if a:\n" in fixed

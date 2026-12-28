@@ -214,6 +214,16 @@ def compile_latex(
     return result
 
 
+# Places where a bare underscore is correct: math, and names LaTeX reads literally.
+_UNDERSCORE_OK = (
+    r"(\\begin\{(?P<env>(?:equation|align|gather|multline|eqnarray|displaymath|math|verbatim)\*?)\}"
+    r".*?\\end\{(?P=env)\}"
+    r"|\\\[.*?\\\]|\\\(.*?\\\)|(?<!\\)\$\$.*?\$\$|(?<!\\)\$[^$]+?(?<!\\)\$"
+    r"|\\(?:label|ref|eqref|autoref|cite[a-z]*|includegraphics|input|bibliography|url|href)\*?"
+    r"(?:\[[^\]]*\])*\{[^}]*\})"
+)
+
+
 def fix_common_latex_errors(tex_text: str, errors: list[str]) -> tuple[str, list[str]]:
     """Apply automated fixes for common LaTeX errors.
 
@@ -332,7 +342,12 @@ def fix_common_latex_errors(tex_text: str, errors: list[str]) -> tuple[str, list
                 fixes.append("Collapsed double-escaped underscores")
             # Also fix bare underscores outside math mode
             # (conservative — only in obvious identifier patterns)
-            fixed = re.sub(r"(?<!\\)(?<!\$)_(?=[A-Za-z])", r"\\_", fixed)
+            fixed = re.sub(
+                _UNDERSCORE_OK + r"|(?<!\\)_(?=[A-Za-z])",
+                lambda m: "\\_" if m[0] == "_" else m[0],
+                fixed,
+                flags=re.DOTALL,
+            )
             if fixed != tex_text:
                 fixes.append("Escaped bare underscores outside math")
 
@@ -772,7 +787,8 @@ def _fix_escaped_ampersand_in_tabular(tex: str) -> tuple[str, int]:
         # Only un-escape \& on lines that look like data rows (contain \\)
         lines = block.split("\n")
         for i, line in enumerate(lines):
-            if "\\&" in line and "\\\\" in line:
+            # A bare & means the separators are fine and \& is cell text.
+            if "\\&" in line and "\\\\" in line and not re.search(r"(?<!\\)&", line):
                 lines[i] = line.replace("\\&", "&")
                 count += 1
         return "\n".join(lines)

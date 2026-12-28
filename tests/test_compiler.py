@@ -314,3 +314,12 @@ class TestRunBibtex:
         # Should not raise
         result = _run_bibtex(tmp_path, "paper", timeout=60)
         assert result is True
+
+
+def test_missing_dollar_fix_leaves_math_and_labels_alone():
+    keep = (
+        r"\label{sec:a_b} \ref{fig:a_b} \includegraphics[width=1]{charts/a_b.png} "
+        r"$\eta_k$ \(p_i\) \begin{equation}x_k\end{equation} costs \$5 "
+    )
+    fixed, _ = fix_common_latex_errors(keep + "raw_name", ["! Missing $ inserted."])
+    assert fixed == keep + r"raw\_name"

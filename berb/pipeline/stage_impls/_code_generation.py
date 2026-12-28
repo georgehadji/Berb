@@ -154,8 +154,8 @@ def _build_repair_context(
     Includes only `fname`'s direct local imports (not every generated file),
     ordered stable-siblings-first and the volatile target file last, so the
     prefix stays identical across repair attempts and is cache-friendly once
-    prompt caching is wired (tasks/todo.md #2). Enforces `char_limit` with
-    explicit truncation logging rather than growing unbounded.
+    prompt caching is wired (tasks/todo.md #2). `char_limit` drops siblings,
+    never part of `fname`: the reply replaces that whole file.
     """
     known_modules = {f[:-3] for f in files if f.endswith(".py")}
     target_code = files[fname]
@@ -164,8 +164,9 @@ def _build_repair_context(
     )
     sibling_names = sorted(m for m in imported if m in known_modules and m + ".py" != fname)
 
+    target_block = f"```filename:{fname}\n{target_code}\n```"
     blocks: list[str] = []
-    used = 0
+    used = len(target_block)
     for name in sibling_names:
         sib_fname = f"{name}.py"
         sib_code = files.get(sib_fname)
@@ -183,18 +184,6 @@ def _build_repair_context(
         blocks.append(block)
         used += len(block)
 
-    target_block = f"```filename:{fname}\n{target_code}\n```"
-    if used + len(target_block) > char_limit:
-        allowed = max(char_limit - used, 0)
-        logger.warning(
-            "Repair context for %s: truncating target file from %d to %d chars — "
-            "char limit %d reached",
-            fname,
-            len(target_block),
-            allowed,
-            char_limit,
-        )
-        target_block = target_block[:allowed]
     blocks.append(target_block)
 
     return "\n\n".join(blocks)

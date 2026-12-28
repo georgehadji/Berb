@@ -50,3 +50,26 @@ def test_char_limit_drops_siblings_not_targets() -> None:
 
     assert "filename:big.py" not in ctx
     assert "filename:main.py" in ctx
+
+
+def test_target_file_is_never_cut() -> None:
+    files = {"main.py": "import small\n" + "x = 1\n" * 10000, "small.py": "y = 1\n"}
+
+    ctx = CodeAgent._format_files_scoped(files, {"main.py"}, char_limit=50)
+
+    assert files["main.py"] in ctx
+    assert "filename:small.py" not in ctx
+
+
+def test_repair_that_does_not_parse_is_rejected() -> None:
+    agent = CodeAgent.__new__(CodeAgent)
+    agent._log = []
+    files = {"main.py": "x = 1\n", "broken.py": "def (\n"}
+
+    merged = agent._merge_repair(
+        files, {"main.py": "The file is cut off, so I can’t fix it.", "broken.py": "y = (\n"}
+    )
+
+    assert merged["main.py"] == "x = 1\n"
+    assert merged["broken.py"] == "y = (\n"  # no worse than before
+    assert any("rejected repair of main.py" in line for line in agent._log)
