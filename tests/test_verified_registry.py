@@ -495,3 +495,15 @@ class TestFromRunDir:
         # Both should be present in non-best_only mode
         assert reg.is_verified(0.7452)
         assert reg.is_verified(0.6930)
+
+
+def test_stage_14_statistics_and_both_relative_changes_are_registered() -> None:
+    reg = VerifiedRegistry.from_experiment(
+        {
+            "best_run": {"metrics": {"A/0/m": 0.4, "B/0/m": 0.1}},
+            "condition_summaries": {"A": {"metrics": {}, "ci95_low": 0.3712}},
+            "paired_comparisons": [{"method": "B", "t_stat": -4.321, "p_value": 0.0234}],
+        }
+    )
+    for value in (0.3712, 4.321, 0.0234, 75.0, 300.0):  # B is 75% below A, A 300% above B
+        assert reg.is_verified(value, tolerance=1e-6)

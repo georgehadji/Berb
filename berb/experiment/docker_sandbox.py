@@ -191,8 +191,15 @@ class DockerSandbox:
       - ``"full"``:       Network available throughout all phases
     """
 
-    def __init__(self, config: DockerSandboxConfig, workdir: Path) -> None:
+    def __init__(
+        self,
+        config: DockerSandboxConfig,
+        workdir: Path,
+        *,
+        allowed_imports: frozenset[str] = frozenset(),
+    ) -> None:
         self.config = config
+        self._allowed_imports = allowed_imports
         self.workdir = workdir.resolve()
         self.workdir.mkdir(parents=True, exist_ok=True)
         self._run_counter = 0
@@ -203,7 +210,9 @@ class DockerSandbox:
 
     def run(self, code: str, *, timeout_sec: int = 300) -> SandboxResult:
         """Run a single Python code string inside a container."""
-        security_err = check_code_security(code, label="experiment code")
+        security_err = check_code_security(
+            code, label="experiment code", extra_allowed_imports=self._allowed_imports
+        )
         if security_err:
             logger.error("Sandbox rejected code: %s", security_err)
             return SandboxResult(
@@ -257,7 +266,9 @@ class DockerSandbox:
                     metrics={},
                 )
 
-            rejection = _scan_project_inputs(project_dir)
+            rejection = _scan_project_inputs(
+                project_dir, extra_allowed_imports=self._allowed_imports
+            )
             if rejection:
                 logger.error("Sandbox rejected project: %s", rejection)
                 return SandboxResult(

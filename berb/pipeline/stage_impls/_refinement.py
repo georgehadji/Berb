@@ -18,7 +18,7 @@ from typing import Any
 
 from berb.config import RCConfig, RefinementConfig
 from berb.integrity.findings import Finding, Severity
-from berb.integrity.revision_guard import conserved_tokens
+from berb.integrity.revision_guard import bracket_cite_keys, conserved_tokens
 from berb.pipeline._io_helpers import _find_prior_file, _read_prior_artifact
 from berb.review.ensemble import (
     AutomatedReviewerEnsemble,
@@ -160,8 +160,30 @@ def run_refinement_loop(
             logger.info("Stage 19: refinement baseline has no real review; single pass")
             return None
 
+        known_keys = bib_keys(run_dir)
+        inner_guard = make_guard(known_keys, rcfg)
+        dropped: list[str] = []
+
+        def guard(before: str, after: str) -> Sequence[Finding]:
+            findings = inner_guard(before, after)
+            dropped[:] = [f.locator for f in findings if f.severity is Severity.BLOCK]
+            return findings
+
         def revise(text: str, reviews: Sequence[Review]) -> str:
-            return postprocess(revise_once(text, reviews_to_directives(reviews), strict=True))
+            directives = reviews_to_directives(reviews)
+            if keep := sorted(bracket_cite_keys(text) & known_keys):
+                directives += (
+                    "Every one of these citations must still appear in the revised paper: "
+                    + ", ".join(f"[{k}]" for k in keep)
+                    + "\n"
+                )
+            if dropped:
+                directives += (
+                    "The previous revision was REJECTED because it dropped: "
+                    + ", ".join(f"[{k}]" for k in dropped)
+                    + "\n"
+                )
+            return postprocess(revise_once(text, directives, strict=True))
 
         def review(text: str) -> tuple[ScoreCard, list[Review]]:
             card, reviews, _ = review_text(ensemble, text + review_context, source)
@@ -172,7 +194,7 @@ def run_refinement_loop(
             baseline,
             revise=revise,
             review=review,
-            guard=make_guard(bib_keys(run_dir), rcfg),
+            guard=guard,
             max_rounds=rcfg.max_rounds,
             epsilon=rcfg.epsilon,
         )

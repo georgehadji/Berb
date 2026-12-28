@@ -21,6 +21,7 @@ from berb.literature.retraction import (
     screen_bibliography,
 )
 from berb.llm.client import LLMClient
+from berb.llm.registry import TASK_PROFILES, resolve_chain
 from berb.pipeline._helpers import (
     StageResult,
     _build_fallback_queries,
@@ -760,6 +761,74 @@ def _execute_literature_collect(
     )
 
 
+# About 100k tokens of JSON: fits a 128k-token context together with the answer.
+_SCREEN_PROMPT_CHARS = 320_000
+# Reranked candidates the screening model sees.
+_SCREEN_RERANK_TOP = 100
+
+
+def _screening_candidates(rows: list[dict[str, Any]]) -> str:
+    """JSONL of *rows* for the screening prompt, cut to ``_SCREEN_PROMPT_CHARS``.
+
+    Author lists are shortened: one physics collaboration can list thousands of
+    names, which overflowed every model's context.
+    """
+    lines: list[str] = []
+    size = 0
+    for row in rows:
+        authors = row.get("authors")
+        if isinstance(authors, list):
+            row = {**row, "authors": authors[:3]}
+        line = json.dumps(row, ensure_ascii=False)
+        size += len(line) + 1
+        if lines and size > _SCREEN_PROMPT_CHARS:
+            logger.info("Stage 5: screening the best %d of %d candidates", len(lines), len(rows))
+            break
+        lines.append(line)
+    return "\n".join(lines)
+
+
+def _rerank_candidates(
+    llm: LLMClient | None, topic: str, rows: list[dict[str, Any]]
+) -> list[dict[str, Any]]:
+    """The *rows* most relevant to *topic*, best first.
+
+    Keyword overlap ranks papers that merely share common words with the topic.
+    Unchanged off OpenRouter, or when the call fails.
+    """
+    llm_config = getattr(llm, "config", None)
+    if not rows or "openrouter.ai" not in str(getattr(llm_config, "base_url", "")):
+        return rows
+    from berb.llm.rerank import rerank
+
+    try:
+        order = rerank(
+            llm_config,
+            topic,
+            [f"{r.get('title', '')}. {r.get('abstract', '')}"[:2000] for r in rows],
+        )
+    except Exception as exc:  # noqa: BLE001
+        logger.warning("Stage 5: rerank failed, keeping keyword order: %s", exc)
+        return rows
+    return [rows[i] for i in order[:_SCREEN_RERANK_TOP]]
+
+
+def _join_candidates(screened: list[Any], rows: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """Add each screened paper's original record to the scores the model gave it."""
+    by_id: dict[str, dict[str, Any]] = {}
+    for row in rows:
+        for key in ("cite_key", "title"):
+            if row.get(key):
+                by_id.setdefault(str(row[key]).lower().strip(), row)
+    joined = []
+    for item in screened:
+        if not isinstance(item, dict):
+            continue
+        ids = (str(item.get(key, "")).lower().strip() for key in ("title", "cite_key"))
+        joined.append({**item, **next((by_id[i] for i in ids if i in by_id), {})})
+    return joined
+
+
 @register_stage(
     stage=Stage.LITERATURE_SCREEN,
     depends_on=frozenset({Stage.LITERATURE_COLLECT}),
@@ -831,8 +900,10 @@ def _execute_literature_screen(
     # If pre-filter dropped everything, fall back to original (safety valve)
     if not filtered_rows:
         filtered_rows = _parse_jsonl_rows(candidates_text)
-    # Rebuild candidates_text from filtered rows
-    candidates_text = "\n".join(json.dumps(r, ensure_ascii=False) for r in filtered_rows)
+    # Best matches first, so the prompt limit drops the weakest candidates.
+    filtered_rows.sort(key=lambda r: r.get("keyword_overlap", 0), reverse=True)
+    filtered_rows = _rerank_candidates(llm, config.research.topic, filtered_rows)
+    candidates_text = _screening_candidates(filtered_rows)
     logger.info(
         "Domain pre-filter: kept %d, dropped %d (keywords: %s)",
         len(filtered_rows),
@@ -861,7 +932,13 @@ def _execute_literature_screen(
         )
         payload = _safe_json_loads(resp.content, {})
         if isinstance(payload, dict) and isinstance(payload.get("shortlist"), list):
-            shortlist = [row for row in payload["shortlist"] if isinstance(row, dict)]
+            shortlist = _join_candidates(payload["shortlist"], filtered_rows)
+        if not shortlist:
+            logger.warning(
+                "Stage 5: no usable shortlist in the model's answer (finish_reason=%s); "
+                "falling back to keyword order",
+                resp.finish_reason,
+            )
     # T2.2: Ensure minimum shortlist size of 15 for adequate related work
     _MIN_SHORTLIST = 15
     if not shortlist:
@@ -1009,15 +1086,14 @@ def _execute_knowledge_extract(
 
     # P0 2026-04-06: Process in batches of 5 with fast model
     BATCH_SIZE = 5
-    FAST_MODEL = "qwen/qwen3.5-flash"  # 5x faster than DeepSeek V3.2
 
     if llm is not None:
         _pm = prompts or PromptManager()
         _overlay = _get_evolution_overlay(run_dir, "knowledge_extract")
 
         # Try to use fast model by creating a temporary config.
-        # FAST_MODEL is an OpenRouter-catalog model ID ("qwen/..."); it only
-        # resolves against OpenRouter's own routing. Sending it to a direct
+        # The registry's ids are OpenRouter slugs ("deepseek/..."); they only
+        # resolve against OpenRouter's own routing. Sending it to a direct
         # OpenAI/DeepSeek/etc. endpoint 404s, so only switch when the
         # configured endpoint actually is OpenRouter — otherwise keep using
         # the original llm client/model unchanged.
@@ -1026,15 +1102,18 @@ def _execute_knowledge_extract(
             try:
                 from berb.llm.client import LLMClient, LLMConfig
 
+                fast_model, *fast_fallbacks = resolve_chain("fast", config)
                 fast_config = LLMConfig(
                     provider_name="openrouter",
                     base_url=llm.config.base_url,
                     api_key=llm.config.api_key,
-                    primary_model=FAST_MODEL,
+                    primary_model=fast_model,
+                    fallback_models=fast_fallbacks,
+                    reasoning_effort=TASK_PROFILES["fast"].effort,
                     fallback_providers=llm.config.fallback_providers or [],
                 )
                 fast_llm = LLMClient(fast_config)
-                logger.info("Stage 6: Using fast model %s for batch processing", FAST_MODEL)
+                logger.info("Stage 6: Using fast model %s for batch processing", fast_model)
             except Exception as e:
                 logger.warning("Stage 6: Could not switch to fast model, using default: %s", e)
                 fast_llm = llm

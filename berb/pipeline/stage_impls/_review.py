@@ -5,6 +5,7 @@ from __future__ import annotations
 import hashlib
 import json
 import logging
+import re
 from pathlib import Path
 from typing import Any
 
@@ -12,6 +13,7 @@ import yaml  # noqa: F401 — available for downstream use
 
 from berb.adapters import AdapterBundle
 from berb.config import RCConfig
+from berb.integrity.headline import unsupported_headline_changes
 from berb.integrity.revision_guard import (
     conserved_tokens,
     find_claim_drift_candidates,
@@ -33,6 +35,7 @@ from berb.pipeline._helpers import (
 )
 from berb.pipeline._io_helpers import _is_archived_stage_path, _stage_rank
 from berb.pipeline.contracts import StageContract
+from berb.pipeline.paper_verifier import unsupported_in_markdown
 from berb.pipeline.registry import register_stage
 from berb.pipeline.stage_impls import _refinement as _ref
 from berb.pipeline.stages import Stage, StageStatus
@@ -259,6 +262,81 @@ def _execute_peer_review(
 # ---------------------------------------------------------------------------
 
 
+_CITE_RE = re.compile(r"\\cite\w*\{[^}]*\}|\[@?[a-zA-Z]+\d{4}[^\]\n]*\]")
+
+
+def _correct_unsupported_numbers(
+    paper: str, run_dir: Path, config: RCConfig, llm: LLMClient, results: str
+) -> str:
+    """Have the model fix the lines whose numbers no experiment supports.
+
+    Stage 22 refuses to export such a paper. Only those lines are sent and
+    replaced, so the rest of the paper cannot change. Runs after the refinement
+    loop, which may have rejected the revisions that dropped these numbers.
+    """
+    best = _safe_json_loads(_read_prior_artifact(run_dir, "experiment_summary_best.json") or "", {})
+    if isinstance(best, dict) and best.get("condition_summaries"):
+        # The bare data: *results* also tells the writer how often the code ran,
+        # which made a model rewrite "three seeds" as "one run".
+        run = best.get("best_run")
+        results = "Measured results:\n" + json.dumps(
+            {
+                "condition_summaries": best["condition_summaries"],
+                "paired_comparisons": best.get("paired_comparisons"),
+                "metrics": run.get("metrics") if isinstance(run, dict) else None,
+            }
+        )
+    for _ in range(2):
+        found = unsupported_in_markdown(
+            paper, run_dir, metric_direction=config.experiment.metric_direction
+        )
+        if not found:
+            break
+        lines = paper.split("\n")
+        todo: dict[str, dict[str, Any]] = {}
+        for u in found:
+            entry = todo.setdefault(
+                str(u.line_number), {"text": lines[u.line_number - 1], "unsupported": []}
+            )
+            entry["unsupported"].append(u.value)
+        resp = _chat_with_prompt(
+            llm,
+            "You correct numbers in a research paper so that it states only measured results.",
+            f"{results[:40000]}\n\nEach passage below states numbers that match no measured result. "
+            "Replace each unsupported number with the measured value for the same quantity. "
+            "If that quantity was not measured, remove the claim, and any conclusion that "
+            "rests on it. Never invent a number. Every comparison left in the passage must "
+            "agree with its numbers. Change nothing else: other numbers, the number of seeds, "
+            "the remaining wording and every citation stay as they are. "
+            "Return a JSON object that maps each passage id to its corrected text.\n\n"
+            + json.dumps(todo, ensure_ascii=False, indent=1),
+            json_mode=True,
+            max_tokens=8192,
+        )
+        body = resp.content
+        fixed = _safe_json_loads(body[body.find("{") : body.rfind("}") + 1], {})
+        for number, entry in todo.items():
+            new = fixed.get(number) if isinstance(fixed, dict) else None
+            if isinstance(new, dict):  # some models echo the input shape
+                new = new.get("text")
+            old = entry["text"]
+            if (
+                isinstance(new, str)
+                # A short line may go entirely; a paragraph must leave something.
+                and (new.strip() or len(old) < 200)
+                and set(_CITE_RE.findall(old)) <= set(_CITE_RE.findall(new))
+            ):
+                lines[int(number) - 1] = " ".join(new.split("\n"))
+        candidate = "\n".join(lines)
+        left = unsupported_in_markdown(
+            candidate, run_dir, metric_direction=config.experiment.metric_direction
+        )
+        logger.info("Stage 19: unsupported numbers in the text: %d -> %d", len(found), len(left))
+        if len(left) < len(found):
+            paper = candidate
+    return paper
+
+
 @register_stage(
     stage=Stage.PAPER_REVISION,
     depends_on=frozenset({Stage.PAPER_DRAFT, Stage.PEER_REVIEW}),
@@ -341,13 +419,18 @@ def _execute_paper_revision(
         def _revise_once(draft: str, reviews: str, *, strict: bool = False) -> str:
             draft_word_count = len(draft.split())
             _overlay = _get_evolution_overlay(run_dir, "paper_revision")
+            _headline = "".join(
+                f'- The abstract claims "{c}", but no table supports it. Recompute it from '
+                "the table wherever the paper states it, or remove it.\n"
+                for c in unsupported_headline_changes(draft)
+            )
             sp = _pm.for_stage(
                 "paper_revision",
                 evolution_overlay=_overlay,
                 topic_constraint=_pm.block("topic_constraint", topic=config.research.topic),
                 writing_structure=_ws_revision,
                 draft=draft,
-                reviews=_quality_prefix + reviews + data_integrity_revision,
+                reviews=_quality_prefix + _headline + reviews + data_integrity_revision,
                 **_rev_blocks,
             )
             # R10-Fix2: Ensure max_tokens is sufficient for full paper revision
@@ -446,6 +529,12 @@ def _execute_paper_revision(
                 review_context=_collect_experiment_evidence(run_dir),
             )
         revised = _revise_once(draft, reviews) if _loop is None else _loop.best_text
+        try:
+            revised = _correct_unsupported_numbers(
+                revised, run_dir, config, llm, raw_metrics_revision
+            )
+        except Exception:  # noqa: BLE001 - stage 22 still refuses what is left
+            logger.warning("Stage 19: could not correct unsupported numbers", exc_info=True)
     else:
         revised = draft
     if revised:
@@ -698,6 +787,10 @@ def _execute_quality_gate(
     if report is None:
         report = _default_quality_report(config.research.quality_threshold)
     report.setdefault("generated", _utcnow_iso())
+    # The LLM score can pass a paper while noting that its headline is wrong.
+    _bad_headline = unsupported_headline_changes(revised)
+    if _bad_headline:
+        report["unsupported_headline_claims"] = _bad_headline
     (stage_dir / "quality_report.json").write_text(json.dumps(report, indent=2), encoding="utf-8")
 
     # T2.1: Enforce quality gate — fail if score below threshold
@@ -975,10 +1068,13 @@ def _execute_quality_gate(
             )
 
     _score_failed = isinstance(score, (int, float)) and score < threshold
-    if _score_failed or _ens_veto:
-        _fail_reason = (
-            f"score {score:.1f} < threshold {threshold:.1f}" if _score_failed else _ens_veto_reason
-        )
+    if _score_failed or _ens_veto or _bad_headline:
+        if _score_failed:
+            _fail_reason = f"score {score:.1f} < threshold {threshold:.1f}"
+        elif _ens_veto:
+            _fail_reason = _ens_veto_reason
+        else:
+            _fail_reason = f"abstract contradicts the paper's tables: {'; '.join(_bad_headline)}"
         _gate_artifacts = ("quality_report.json", "fabrication_flags.json")
         if (stage_dir / "ensemble_review.md").is_file():
             _gate_artifacts = (*_gate_artifacts, "ensemble_review.md")
@@ -998,6 +1094,7 @@ def _execute_quality_gate(
                 "weaknesses": report.get("weaknesses", []),
                 "ensemble_veto": _ens_veto,
                 "ensemble_veto_reason": _ens_veto_reason,
+                "unsupported_headline_claims": _bad_headline,
                 "generated": _utcnow_iso(),
             }
             (run_dir / "degradation_signal.json").write_text(

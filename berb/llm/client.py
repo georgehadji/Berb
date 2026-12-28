@@ -26,9 +26,13 @@ from enum import StrEnum
 from typing import TYPE_CHECKING, Any
 
 from berb.llm.registry import (
+    STAGE_TASKS,
+    TASK_PROFILES,
     model_pins_temperature,
     model_uses_max_completion_tokens,
     resolve_chain,
+    routes_by_stage,
+    temperature_for,
 )
 from berb.llm.vision import (
     content_to_text,
@@ -140,6 +144,9 @@ def validate_model_for_provider(model: str, provider: LLMProvider) -> bool:
 # neither the config file nor the caller names a model.
 _DEFAULT_TASK = "writing"
 
+# Tokens added to max_tokens for reasoning, by effort.
+_REASONING_HEADROOM = {"none": 0, "low": 8_000, "medium": 16_000, "high": 32_000}
+
 
 def _usage_cost(usage: dict[str, Any]) -> float:
     """Provider-reported cost in USD (OpenRouter's ``usage.cost``); 0.0 when absent or invalid."""
@@ -214,6 +221,8 @@ class LLMConfig:
     # `provider` request field: {"order": [...], "allow_fallbacks": bool}.
     # None (default) omits the field entirely — unchanged behavior.
     provider_routing: dict[str, Any] | None = None
+    # OpenRouter reasoning effort for calls that are not routed by task.
+    reasoning_effort: str = ""
 
 
 class TokenBucketRateLimiter:
@@ -451,6 +460,8 @@ class LLMClient:
     ) -> None:
         self.config = config
         self._model_chain = [config.primary_model] + list(config.fallback_models)
+        # Set by from_rc_config() when models.by_stage is on (OpenRouter only).
+        self._route_config: Any = None
         # Set by from_rc_config() for anthropic/kimi-anthropic providers.
         self._anthropic: AnthropicAdapter | None = None
 
@@ -571,6 +582,9 @@ class LLMClient:
             provider_routing=provider_routing,
         )
         client = cls(config, circuit_breaker_enabled=circuit_breaker_enabled)
+        # A MetaClaw proxy has replaced base_url by now and serves its own models.
+        if routes_by_stage(rc_config) and "openrouter.ai" in base_url:
+            client._route_config = rc_config
 
         # Detect Anthropic or Kimi-Anthropic provider — use original URL/key (not the
         # MetaClaw proxy URL which is OpenAI-compatible only).
@@ -679,6 +693,18 @@ class LLMClient:
         temp = temperature if temperature is not None else self.config.temperature
 
         has_images = messages_have_images(messages)
+        effort = self.config.reasoning_effort
+        task = self._routed_task(has_images)
+        if task:
+            chain = resolve_chain(task, self._route_config)
+            if model is None:
+                models = list(chain)
+                if temperature is None:
+                    # None = the model takes no temperature; the body omits it.
+                    temp = temperature_for(task, models[0], self._route_config) or 0.0
+            if models[0] in chain:
+                effort = TASK_PROFILES[task].effort
+        extra = {"effort": effort} if effort else {}
 
         last_error: Exception | None = None
 
@@ -690,7 +716,7 @@ class LLMClient:
                 if has_images:
                     ensure_vision_capable(m)
                 resp = self._call_with_retry(
-                    m, messages, max_tok, temp, json_mode, cached_prefix, cache_ttl
+                    m, messages, max_tok, temp, json_mode, cached_prefix, cache_ttl, **extra
                 )
                 if strip_thinking:
                     from berb.utils.thinking_tags import strip_thinking_tags
@@ -711,6 +737,17 @@ class LLMClient:
                 last_error = exc
 
         raise RuntimeError(f"All models failed. Last error: {last_error}") from last_error
+
+    def _routed_task(self, has_images: bool) -> str | None:
+        """Task profile for this call, or None when routing by stage is off."""
+        if self._route_config is None:
+            return None
+        if has_images:
+            return "vision"
+        from .cost_tracker import current_attribution
+
+        stage, _ = current_attribution()
+        return STAGE_TASKS.get(stage) if stage is not None else None
 
     def preflight(self) -> tuple[bool, str]:
         """Quick connectivity check - one minimal chat call.
@@ -762,6 +799,7 @@ class LLMClient:
         json_mode: bool,
         cached_prefix: str | None = None,
         cache_ttl: str = "5m",
+        effort: str = "",
     ) -> LLMResponse:
         """Call with exponential backoff retry and circuit breaker.
 
@@ -770,6 +808,7 @@ class LLMClient:
         """
         import http.client
 
+        extra = {"effort": effort} if effort else {}
         for attempt in range(self.config.max_retries):
             try:
                 # P0 2026-04-02: Wrap call with circuit breaker
@@ -783,6 +822,7 @@ class LLMClient:
                             json_mode,
                             cached_prefix,
                             cache_ttl,
+                            **extra,
                         )
                 else:
                     return self._raw_call(
@@ -793,6 +833,7 @@ class LLMClient:
                         json_mode,
                         cached_prefix,
                         cache_ttl,
+                        **extra,
                     )
             except http.client.IncompleteRead as e:
                 # P0 2026-04-06: Retry on IncompleteRead (streaming truncation)
@@ -861,7 +902,8 @@ class LLMClient:
                     continue
 
                 raise  # Other HTTP errors
-            except urllib.error.URLError:
+            except (urllib.error.URLError, ConnectionError):
+                # A connection dropped mid-response is not wrapped in URLError.
                 if attempt < self.config.max_retries - 1:
                     delay = self.config.retry_base_delay * (2**attempt)
                     time.sleep(delay)
@@ -882,6 +924,7 @@ class LLMClient:
         json_mode: bool,
         cached_prefix: str | None = None,
         cache_ttl: str = "5m",
+        effort: str = "",
     ) -> LLMResponse:
         """Make a single API call."""
 
@@ -935,7 +978,12 @@ class LLMClient:
                     body["temperature"] = _temp
 
                 # Use correct token parameter based on model
-                if model_uses_max_completion_tokens(model):
+                if effort:
+                    # Reasoning tokens count against max_tokens, so callers'
+                    # limits (sized for the answer) need room added on top.
+                    body["reasoning"] = {"effort": effort}
+                    body["max_tokens"] = max_tokens + _REASONING_HEADROOM.get(effort, 32_000)
+                elif model_uses_max_completion_tokens(model):
                     reasoning_min = 32768
                     body["max_completion_tokens"] = max(max_tokens, reasoning_min)
                 else:

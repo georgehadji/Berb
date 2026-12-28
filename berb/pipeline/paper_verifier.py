@@ -105,7 +105,7 @@ _SKIP_PATTERNS = [
     re.compile(r"\\bibliography\{[^}]*\}"),
     re.compile(r"\\usepackage(?:\[[^\]]*\])?\{[^}]*\}"),
     re.compile(r"\\documentclass(?:\[[^\]]*\])?\{[^}]*\}"),
-    re.compile(r"% .*$", re.MULTILINE),  # Comments
+    re.compile(r"(?<!\\)% .*$", re.MULTILINE),  # Comments, not \%
     re.compile(r"\\begin\{verbatim\}.*?\\end\{verbatim\}", re.DOTALL),
     re.compile(r"\\begin\{lstlisting\}.*?\\end\{lstlisting\}", re.DOTALL),
     re.compile(r"\\begin\{equation\*?\}.*?\\end\{equation\*?\}", re.DOTALL),
@@ -142,6 +142,13 @@ _LENIENT_SECTIONS: set[str] = {
 }
 
 
+# "Table 3.2", "PyTorch 2.1": a label or a version, not a measurement.
+_LABEL_BEFORE_RE = re.compile(
+    r"(?:section|sec\.|table|figure|fig\.|equation|eq\.|appendix|python|pytorch|cuda|version)[\s~]*$",
+    re.IGNORECASE,
+)
+
+
 @dataclass
 class UnverifiedNumber:
     """A number in the paper that doesn't match any verified value."""
@@ -175,6 +182,10 @@ class VerificationResult:
     total_numbers_checked: int = 0
     total_numbers_verified: int = 0
     config_warnings: list[str] = field(default_factory=list)
+    # Numbers the running text states as this paper's results but that match no
+    # measured value at the precision they are written with. Does not change
+    # `severity`; stage 22 refuses the export when any are left.
+    unsupported_measurements: list[UnverifiedNumber] = field(default_factory=list)
     summary: str = ""
 
     @property
@@ -271,6 +282,28 @@ def verify_paper(
             if value == int(value) and abs(value) <= _int_limit:
                 result.total_numbers_verified += 1
                 continue
+
+            measurement = (
+                "e" not in num_str.lower()
+                and not any(start <= line_idx <= end for start, end, _ in table_ranges)
+                and not any(kw in section_lower for kw in _STRICT_EXEMPT_KEYWORDS)
+                and _reads_as_measurement(line, m)
+            )
+            # "68%" for a measured 68.7 is loose rounding, so whole numbers
+            # skip the relative check.
+            if measurement and not (
+                registry.matches_as_written(num_str)
+                and ("." not in num_str or registry.is_verified(value, tolerance))
+            ):
+                result.unsupported_measurements.append(
+                    UnverifiedNumber(
+                        value=value,
+                        line_number=line_num,
+                        context=line.strip()[:120],
+                        section=section or "(preamble)",
+                        in_table=False,
+                    )
+                )
 
             # Check against registry
             if registry.is_verified(value, tolerance=tolerance):
@@ -388,6 +421,54 @@ def _is_strict_section(section_lower: str, strict_set: set[str]) -> bool:
                 return False
             return True
     return False
+
+
+def _reads_as_measurement(line: str, m: re.Match[str]) -> bool:
+    """True when the number at *m* is stated as a result of this paper.
+
+    shortcut: whole numbers without a percent sign never count (they are mostly
+    counts and sizes), upgrade if papers start inventing whole-number scores.
+    """
+    after = line[m.end() :]
+    percent = re.match(r"\s*\\?%", after)
+    if "." not in m.group(1) and not percent:
+        return False
+    if percent and re.match(r"[\s-]*(?:confidence|CI\b|bootstrap)", after[percent.end() :]):
+        return False
+    if _SECTION_RE.search(line) or _LABEL_BEFORE_RE.search(line[: m.start()]):
+        return False
+    # A number in a sentence with a citation is quoted from that work.
+    sentence = line[: m.start()].rsplit(". ", 1)[-1] + after.split(". ", 1)[0]
+    return "\\cite" not in sentence
+
+
+def experiment_code_numbers(code: dict[str, str]) -> set[float]:
+    """Numbers written in the experiment's own code, such as hyperparameters."""
+    return {float(n) for text in code.values() for n in _NUMBER_RE.findall(text)}
+
+
+def unsupported_in_markdown(
+    paper: str, run_dir: Path, *, metric_direction: str = "maximize"
+) -> list[UnverifiedNumber]:
+    """The numbers stage 22 would refuse *paper* for, with their markdown lines.
+
+    Empty when the run has no experiment results to compare with.
+    """
+    from berb.pipeline.experiment_repair import _load_experiment_code
+
+    registry = VerifiedRegistry.from_run_dir(
+        run_dir, metric_direction=metric_direction, best_only=True
+    )
+    if not registry.values:
+        return []
+    # Just enough LaTeX for verify_paper, line for line.
+    tex = re.sub(r"(?<!\\)%", r"\\%", paper)
+    tex = re.sub(r"^#+[ \t]*(.+)$", r"\\section{\1}", tex, flags=re.MULTILINE)
+    tex = re.sub(r"^[ \t]*\|.*$", "", tex, flags=re.MULTILINE)
+    tex = re.sub(r"\[(@?[a-zA-Z]+\d{4}[^\]\n]*)\]", r"\\cite{\1}", tex)
+    known = experiment_code_numbers(_load_experiment_code(run_dir))
+    found = verify_paper(tex, registry).unsupported_measurements
+    return [u for u in found if u.value not in known]
 
 
 def _find_table_ranges(tex_text: str) -> list[tuple[int, int, bool]]:

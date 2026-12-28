@@ -908,6 +908,91 @@ class TestIterativeRefine:
         assert isinstance(payload.get("iterations"), list)
         assert payload["iterations"]
 
+    def test_refine_repairs_a_helper_module_the_gate_rejects(
+        self,
+        run_dir: Path,
+        rc_config: RCConfig,
+        adapters: AdapterBundle,
+    ) -> None:
+        """Only main.py was validated, so a bad helper reached the sandbox unrepaired."""
+        self._prepare_refine_inputs(run_dir)
+        stage_dir = run_dir / "stage-13"
+        stage_dir.mkdir(parents=True, exist_ok=True)
+
+        class _BadHelperLLM(FakeLLMClient):
+            def chat(self, messages: list[dict[str, str]], **kwargs: object):
+                self.response_text = (
+                    "```python\nLR = 0.1\n```"
+                    if "Import not in allowlist: pickle" in messages[-1]["content"]
+                    else "```filename:main.py\nfrom helper import LR\nprint(f'val_loss: {LR}')\n```\n"
+                    "```filename:helper.py\nimport pickle\nLR = 0.1\n```"
+                )
+                return super().chat(messages, **kwargs)
+
+        # A backend stage 13 does not run on, so only validation touches the files.
+        config = replace(rc_config, experiment=replace(rc_config.experiment, mode="ssh_remote"))
+        rc_executor._execute_iterative_refine(
+            stage_dir, run_dir, config, adapters, llm=_BadHelperLLM()
+        )
+
+        first = json.loads((stage_dir / "refinement_log.json").read_text(encoding="utf-8"))[
+            "iterations"
+        ][0]
+        assert "helper.py" in first["validation_issues"]
+        assert first["repaired"] is True and first["validation_ok"] is True
+        v1 = stage_dir / "experiment_v1"
+        assert "pickle" not in (v1 / "helper.py").read_text(encoding="utf-8")
+        assert "from helper import LR" in (v1 / "main.py").read_text(encoding="utf-8")
+
+    @pytest.mark.parametrize("second_fix_valid", [True, False])
+    def test_post_crash_fix_is_validated_before_the_rerun(
+        self,
+        run_dir: Path,
+        rc_config: RCConfig,
+        adapters: AdapterBundle,
+        second_fix_valid: bool,
+    ) -> None:
+        """A crash fix the gate rejects was run anyway, wasting the iteration."""
+        self._prepare_refine_inputs(run_dir)
+        stage_dir = run_dir / "stage-13"
+        stage_dir.mkdir(parents=True, exist_ok=True)
+        crash = "```filename:main.py\nraise ValueError('boom')\n```"
+        banned = "```filename:main.py\nsetattr(object(), 'a', 1)\nprint('val_loss: 0.1')\n```"
+        good = "```filename:main.py\nprint('val_loss: 0.1')\n```"
+
+        class _CrashFixLLM(FakeLLMClient):
+            def chat(self, messages: list[dict[str, str]], **kwargs: object):
+                prompt = messages[-1]["content"]
+                if "Dangerous built-in call: setattr()" in prompt:
+                    self.response_text = good if second_fix_valid else banned
+                elif "Non-zero exit code" in prompt:
+                    self.response_text = banned
+                else:
+                    self.response_text = crash
+                return super().chat(messages, **kwargs)
+
+        experiment = replace(
+            rc_config.experiment,
+            mode="sandbox",
+            max_iterations=1,
+            metric_key="val_loss",
+            sandbox=replace(rc_config.experiment.sandbox, python_path=sys.executable),
+        )
+        llm = _CrashFixLLM()
+        rc_executor._execute_iterative_refine(
+            stage_dir, run_dir, replace(rc_config, experiment=experiment), adapters, llm=llm
+        )
+
+        log = json.loads((stage_dir / "refinement_log.json").read_text(encoding="utf-8"))
+        first = log["iterations"][0]
+        assert first["metric"] == (0.1 if second_fix_valid else None)
+        assert ("sandbox_after_fix" in first) is second_fix_valid
+        assert ("runtime_repair_rejected" in first) is not second_fix_valid
+        # Container paths do not exist in sandbox mode.
+        prompts = " ".join(m["content"] for call in llm.calls for m in call)
+        assert "/workspace/" not in prompts
+        assert "relative paths only" in prompts
+
     def test_refine_converges_after_no_improvement(
         self,
         tmp_path: Path,
@@ -1768,6 +1853,74 @@ class TestExperimentDesignFalsificationGate:
         )
 
         assert result.status is not StageStatus.FAILED
+
+
+def test_partial_rewrite_of_a_helper_is_not_taken_for_main() -> None:
+    from berb.pipeline._io_helpers import _extract_multi_file_blocks
+    from berb.pipeline.stage_impls._code_generation import _extract_rewrite
+
+    helper_only = "```filename:helper.py\nLR = 0.1\n```"
+    assert _extract_multi_file_blocks(helper_only) == {"main.py": "LR = 0.1"}  # whole project
+    assert _extract_rewrite(helper_only) == {"helper.py": "LR = 0.1"}
+    assert _extract_rewrite("```python\nLR = 0.1\n```") == {"main.py": "LR = 0.1"}
+
+
+class TestBenchmarkAgentKeepsGeneratedData:
+    """The agent replaced a synthetic-data plan's datasets with CIFAR-10/100."""
+
+    @pytest.mark.parametrize(
+        ("datasets", "agent_runs", "expected"),
+        [
+            ("  - Synthetic Classification Shift\n", False, ["Synthetic Classification Shift"]),
+            (
+                "  - {name: SCS, source: sklearn make_classification}\n",
+                False,
+                [{"name": "SCS", "source": "sklearn make_classification"}],
+            ),
+            ("  - Synthetic blobs\n  - ImageNet\n", True, ["Synthetic blobs", "CIFAR-10"]),
+            ("  - ImageNet\n", True, ["CIFAR-10"]),
+        ],
+    )
+    def test_datasets(
+        self,
+        run_dir: Path,
+        rc_config: RCConfig,
+        adapters: AdapterBundle,
+        monkeypatch: pytest.MonkeyPatch,
+        datasets: str,
+        agent_runs: bool,
+        expected: list[object],
+    ) -> None:
+        import yaml
+
+        from berb.agents import benchmark_agent
+        from berb.agents.benchmark_agent.orchestrator import BenchmarkPlan
+
+        calls: list[object] = []
+
+        class _Agent:
+            def __init__(self, *_a: object, **_k: object) -> None: ...
+
+            def orchestrate(self, context: object) -> BenchmarkPlan:
+                calls.append(context)
+                return BenchmarkPlan(selected_benchmarks=[{"name": "CIFAR-10"}])
+
+        monkeypatch.setattr(benchmark_agent, "BenchmarkOrchestrator", _Agent)
+        _write_prior_artifact(run_dir, 1, "goal.md", "# Goal\nTest goal.")
+        _write_prior_artifact(run_dir, 8, "hypotheses.md", "# H1\nTest hypothesis.")
+        stage_dir = run_dir / "stage-09"
+        stage_dir.mkdir(parents=True, exist_ok=True)
+        llm = FakeLLMClient(
+            f"```yaml\ndatasets:\n{datasets}baselines:\n  - b\nproposed_methods:\n"
+            "  - ours\nablations: []\n```"
+        )
+        config = replace(rc_config, experiment=replace(rc_config.experiment, mode="sandbox"))
+        rc_executor._execute_experiment_design(stage_dir, run_dir, config, adapters, llm=llm)
+
+        plan = yaml.safe_load((stage_dir / "exp_plan.yaml").read_text(encoding="utf-8"))
+        assert bool(calls) is agent_runs
+        assert plan["datasets"] == expected
+        assert (stage_dir / "benchmark_plan.json").exists() is agent_runs
 
 
 class TestExperimentDesignBaselineScout:
@@ -2674,6 +2827,43 @@ class TestQualityGateClaimAdjudication:
         assert not (stage_dir / "claim_adjudication.json").exists()
         assert result.status in (StageStatus.DONE, StageStatus.FAILED)
 
+    @pytest.mark.parametrize(("graceful", "claim"), [(True, 50), (False, 50), (False, 25)])
+    def test_headline_that_contradicts_the_tables_fails_the_gate(
+        self,
+        run_dir: Path,
+        rc_config: RCConfig,
+        adapters: AdapterBundle,
+        graceful: bool,
+        claim: int,
+    ) -> None:
+        self._setup(run_dir)
+        paper = (
+            f"# T\n\n## Abstract\nOurs reduced error by {claim}%.\n\n## Results\n"
+            "| Method | Error |\n|---|---|\n| Base | 0.200 |\n| Ours | 0.150 |\n"
+        )
+        _write_prior_artifact(run_dir, 19, "paper_revised.md", paper)
+        stage_dir = run_dir / "stage-20"
+        stage_dir.mkdir(parents=True, exist_ok=True)
+        cfg = replace(
+            rc_config,
+            research=replace(rc_config.research, graceful_degradation=graceful),
+        )
+        llm = FakeLLMClient(json.dumps({"score_1_to_10": 9, "verdict": "accept"}))
+
+        result = rc_executor._execute_quality_gate(stage_dir, run_dir, cfg, adapters, llm=llm)
+
+        report = json.loads((stage_dir / "quality_report.json").read_text(encoding="utf-8"))
+        if claim == 25:  # what the table says
+            assert result.status is StageStatus.DONE and result.decision != "degraded"
+            assert "unsupported_headline_claims" not in report
+        else:
+            assert report["unsupported_headline_claims"] == ["reduced error by 50%"]
+            if graceful:
+                assert result.decision == "degraded"
+            else:
+                assert result.status is StageStatus.FAILED
+                assert "abstract contradicts" in (result.error or "")
+
 
 def test_contracts_stage13_includes_experiment_final() -> None:
     assert "experiment_final/" in CONTRACTS[Stage.ITERATIVE_REFINE].output_files
@@ -3412,6 +3602,22 @@ class TestCollectRawExperimentMetrics:
         # "loss: 0.5" should appear only once (deduplicated)
         assert result.count("loss: 0.5") == 1
 
+    def test_promoted_best_run_is_the_only_source(self, tmp_path: Path) -> None:
+        """An error metric's worst version used to win: the scan prefers higher."""
+        run_dir = tmp_path / "run"
+        (run_dir / "stage-13").mkdir(parents=True)
+        worst = {"sandbox": {"metrics": {"primary_metric": 0.2756, "A/primary_metric": 0.2756}}}
+        (run_dir / "stage-13" / "refinement_log.json").write_text(
+            json.dumps({"iterations": [worst]})
+        )
+        assert "0.2756" in rc_executor._collect_raw_experiment_metrics(run_dir)[0]
+        (run_dir / "experiment_summary_best.json").write_text(
+            json.dumps({"best_run": {"metrics": {"primary_metric": 0.1313}}})
+        )
+        result, has_parsed = rc_executor._collect_raw_experiment_metrics(run_dir)
+        assert "0.1313" in result and "0.2756" not in result
+        assert has_parsed
+
 
 class TestCollectExperimentEvidence:
     """Tests for _collect_experiment_evidence() helper."""
@@ -3709,6 +3915,63 @@ class TestComputeBudgetBlock:
         assert len(llm.calls) >= 1
         all_user_msgs = " ".join(call[-1]["content"] for call in llm.calls if call)
         assert "60" in all_user_msgs or "Compute Budget" in all_user_msgs
+        # ...and the import allowlist the sandbox gate enforces.
+        assert "IMPORT ALLOWLIST" in all_user_msgs
+        # ...and the output lines the metric parser reads, with the key filled in.
+        assert "condition=<name> seed=<s> best_loss: <value>" in all_user_msgs
+        assert "{metric_key}" not in all_user_msgs
+
+        # An import the gate rejects is sent back for repair in stage 10.
+        llm = FakeLLMClient("```filename:main.py\nimport pickle\nprint('best_loss: 0.1')\n```")
+        rc_executor._execute_code_generation(stage_dir, run_dir, cfg, adapters, llm=llm)
+        all_user_msgs = " ".join(call[-1]["content"] for call in llm.calls if call)
+        assert "Import not in allowlist: pickle" in all_user_msgs
+
+        # A late rewrite that renames config.py in its importers but never
+        # returns the renamed file is discarded, not shipped to stage 12.
+        from berb.llm.client import LLMResponse
+
+        initial = (
+            "```filename:main.py\nfrom config import LR\nprint('best_loss:', LR)\n```\n"
+            "```filename:config.py\nLR = 0.1\n```"
+        )
+        half_renamed = (
+            "```filename:main.py\nfrom experiment_config import LR\nprint('best_loss:', LR)\n```"
+        )
+
+        class _RenamingLLM(FakeLLMClient):
+            def chat(self, messages, **kwargs):  # noqa: ANN001, ANN003
+                self.calls.append(messages)
+                critical = "CRITICAL CODE QUALITY ISSUES" in messages[-1]["content"]
+                return LLMResponse(content=half_renamed if critical else initial, model="fake")
+
+        llm = _RenamingLLM()
+        rc_executor._execute_code_generation(stage_dir, run_dir, cfg, adapters, llm=llm)
+        assert any("CRITICAL CODE QUALITY ISSUES" in c[-1]["content"] for c in llm.calls)
+        main_py = (stage_dir / "experiment" / "main.py").read_text(encoding="utf-8")
+        assert "from config import LR" in main_py
+
+        # A main.py that prints no metric line per run is sent back until it does.
+        printing = (
+            "```python\nfor s in range(3):\n"
+            '    print(f"condition=a seed={s} best_loss: {0.1 * s:.3f}", flush=True)\n```'
+        )
+
+        class _SilentLLM(FakeLLMClient):
+            def chat(self, messages, **kwargs):  # noqa: ANN001, ANN003
+                self.calls.append(messages)
+                asked = "main.py never prints its results" in messages[-1]["content"]
+                return LLMResponse(
+                    content=printing if asked else "```filename:main.py\nprint('done')\n```",
+                    model="fake",
+                )
+
+        llm = _SilentLLM()
+        rc_executor._execute_code_generation(stage_dir, run_dir, cfg, adapters, llm=llm)
+        main_py = (stage_dir / "experiment" / "main.py").read_text(encoding="utf-8")
+        assert "condition=a seed={s} best_loss:" in main_py
+        asks = [c for c in llm.calls if "main.py never prints its results" in c[-1]["content"]]
+        assert len(asks) == 1
 
 
 class TestPartialTimeoutStatus:
@@ -4941,7 +5204,7 @@ class TestMetricValUndefined:
         source = inspect.getsource(rc_executor._execute_iterative_refine)
         # Find that metric_val = None appears before the sandbox block
         init_pos = source.find("metric_val = None")
-        sandbox_pos = source.find("if validation.ok and config.experiment.mode")
+        sandbox_pos = source.find("if validation_ok and config.experiment.mode")
         assert init_pos != -1, "metric_val = None not found"
         assert sandbox_pos != -1, "sandbox block not found"
         assert init_pos < sandbox_pos, "metric_val = None should come before sandbox block"
@@ -5548,18 +5811,15 @@ def test_on_stage_fail_notifies(
     rc_config: RCConfig,
     adapters: AdapterBundle,
 ) -> None:
-    import dataclasses
 
     def broken(*_a: object, **_k: object):
         raise RuntimeError("boom")
 
     _write_prior_artifact(run_dir, 1, "goal.md", "goal")
     _patch_stage_executor(monkeypatch, Stage.PROBLEM_DECOMPOSE, broken)
-    config = dataclasses.replace(
+    config = replace(
         rc_config,
-        notifications=dataclasses.replace(
-            rc_config.notifications, on_stage_start=False, on_stage_fail=True
-        ),
+        notifications=replace(rc_config.notifications, on_stage_start=False, on_stage_fail=True),
     )
     result = rc_executor.execute_stage(
         Stage.PROBLEM_DECOMPOSE,
@@ -5582,15 +5842,14 @@ def test_on_stage_fail_off_sends_nothing(
     rc_config: RCConfig,
     adapters: AdapterBundle,
 ) -> None:
-    import dataclasses
 
     def broken(*_a: object, **_k: object):
         raise RuntimeError("boom")
 
     _patch_stage_executor(monkeypatch, Stage.PROBLEM_DECOMPOSE, broken)
-    config = dataclasses.replace(
+    config = replace(
         rc_config,
-        notifications=dataclasses.replace(rc_config.notifications, on_stage_start=False),
+        notifications=replace(rc_config.notifications, on_stage_start=False),
     )
     rc_executor.execute_stage(
         Stage.PROBLEM_DECOMPOSE,

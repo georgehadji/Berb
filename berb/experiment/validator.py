@@ -182,6 +182,7 @@ BANNED_MODULES: frozenset[str] = frozenset(
 SAFE_STDLIB: frozenset[str] = frozenset(
     {
         "abc",
+        "argparse",
         "ast",
         "bisect",
         "builtins",
@@ -448,7 +449,7 @@ class _SecurityVisitor(ast.NodeVisitor):
                         line=node.lineno,
                     )
                 )
-            else:
+            elif node.level == 0:  # a relative import can only name the project's own code
                 self._check_import_policy(top, node.lineno, from_stmt=True)
             for alias in node.names:
                 local = alias.asname or alias.name

@@ -22,6 +22,7 @@ Everything above it (smart client, cascade) is a wrapper exposing the same `chat
 - `cached_prefix` folds into the system message, with provider cache control only for models that need it (`_apply_cached_prefix`).
 - `strip_thinking=True` strips `<think>` tags from the result.
 - `from_rc_config` builds the `LLMConfig`: base URL from config or `PROVIDER_PRESETS`, retries from config, and the MetaClaw bridge may swap in a proxy URL. `rate_limit_enabled=False` is hardcoded there, so the rate limiter is off in a pipeline run. Anthropic and kimi-anthropic get an `AnthropicAdapter` on the ORIGINAL URL, not the proxy.
+- With `models.by_stage` on (OpenRouter only), `chat` without `model=` picks the model and reasoning effort for the current stage (`_routed_task`, `berb/llm/registry.py`, `STAGE_TASKS`); a call with an image goes to the vision model.
 - Wire format is `chat_completions` or `responses`, chosen by `wire_api`.
 - `LLMResponse` carries the provider-reported `cost` and `cached_tokens`.
 - Across providers: a fallback provider reads its key from the environment variable named after it with `_API_KEY`, must have a preset base URL, and gets its models from `fallback_provider_models`. An explicit `model=` is sent to every provider in turn.
