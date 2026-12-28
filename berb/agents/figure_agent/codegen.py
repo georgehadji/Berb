@@ -515,7 +515,8 @@ class CodeGenAgent(BaseAgent):
         if self._use_docker:
             output_path = f"/workspace/output/{figure_id}.png"
         else:
-            output_path = str((Path(output_dir) / f"{figure_id}.png").resolve())
+            # Forward slashes: "\U" in a Windows path is a syntax error in the script.
+            output_path = (Path(output_dir) / f"{figure_id}.png").resolve().as_posix()
         title = fig_spec.get("title", "")
         x_label = fig_spec.get("x_label", "")
         y_label = fig_spec.get("y_label", "")

@@ -500,12 +500,15 @@ def _execute_export_publish(
             "result": [],  # experiment, comparison, ablation charts
             "intro": [],  # concept, overview, illustration
         }
-        _fig_counter = len(_already_referenced)  # start numbering after existing figs
+        _own_figs = list(_re_fig.finditer(r"^!\[.*$", final_paper, _re_fig.M))
+        _fig_counter = len(_own_figs)  # start numbering after existing figs
+        _new_figs: list[str] = []
         for cf in chart_files[:6]:
             _fig_counter += 1
             stem_lower = cf.stem.lower()
             label = cf.stem.replace("_", " ").title()
             fig_md = f"![Figure {_fig_counter}: {label}](charts/{cf.name})"
+            _new_figs.append(fig_md)
             if any(
                 k in stem_lower
                 for k in ("architecture", "model", "pipeline", "method", "flowchart")
@@ -560,15 +563,28 @@ def _execute_export_publish(
             ],
         }
         _total_inserted = 0
+        if _own_figs:
+            # The text refers to its own figures by number, so more can only follow them.
+            _last = _own_figs[-1].end()
+            _next = _re_fig.search(r"^#{1,6} ", final_paper[_last:], _re_fig.M)
+            at = _last + _next.start() if _next else len(final_paper)
+            final_paper = (
+                final_paper[:at] + "\n\n" + "\n\n".join(_new_figs) + "\n\n" + final_paper[at:]
+            )
+            _total_inserted = len(_new_figs)
+            _fig_placement = {}
         for category, figs in _fig_placement.items():
             if not figs:
                 continue
             fig_block = "\n\n" + "\n\n".join(figs) + "\n\n"
             inserted = False
             for marker in _section_markers.get(category, []):
-                if marker in final_paper:
+                # Line start only: "# Results" is also inside "## Results"
+                heading = _re_fig.search(rf"^{_re_fig.escape(marker)}", final_paper, _re_fig.M)
+                if heading:
                     # Insert BEFORE the marker section (so figure appears at end of previous section)
-                    final_paper = final_paper.replace(marker, fig_block + marker, 1)
+                    at = heading.start()
+                    final_paper = final_paper[:at] + fig_block + final_paper[at:]
                     inserted = True
                     _total_inserted += len(figs)
                     break
@@ -582,8 +598,12 @@ def _execute_export_publish(
                     "# Discussion",
                     "## Discussion",
                 ]:
-                    if fallback in final_paper:
-                        final_paper = final_paper.replace(fallback, fig_block + fallback, 1)
+                    heading = _re_fig.search(
+                        rf"^{_re_fig.escape(fallback)}", final_paper, _re_fig.M
+                    )
+                    if heading:
+                        at = heading.start()
+                        final_paper = final_paper[:at] + fig_block + final_paper[at:]
                         inserted = True
                         _total_inserted += len(figs)
                         break

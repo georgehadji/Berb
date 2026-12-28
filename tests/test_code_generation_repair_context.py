@@ -53,7 +53,7 @@ def test_no_local_imports_sends_only_target_file() -> None:
     assert "filename:sibling.py" not in ctx
 
 
-def test_char_limit_drops_siblings_before_truncating_target() -> None:
+def test_char_limit_drops_siblings_not_target() -> None:
     big_sibling = "x = 1\n" * 5000
     files = {
         "main.py": "import big\n\nbig.x\n",
@@ -66,15 +66,14 @@ def test_char_limit_drops_siblings_before_truncating_target() -> None:
     assert "filename:main.py" in ctx
 
 
-def test_output_never_exceeds_char_limit_plus_one_block_overhead() -> None:
-    files = {"main.py": "x = 1\n" * 10000}
+def test_target_file_is_never_cut() -> None:
+    # The reply replaces the whole file, so the model must see all of it.
+    files = {"main.py": "import small\n" + "x = 1\n" * 10000, "small.py": "y = 1\n"}
 
     ctx = _build_repair_context("main.py", files, char_limit=50)
 
-    # The fenced-block wrapper (```filename:...\n ... \n```) adds fixed
-    # overhead on top of the truncated code — assert it stays in that
-    # ballpark rather than growing with file size.
-    assert len(ctx) < 50 + 100
+    assert files["main.py"] in ctx
+    assert "filename:small.py" not in ctx
 
 
 def test_default_char_limit_is_positive() -> None:

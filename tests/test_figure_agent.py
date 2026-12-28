@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import ast
 import json
 import textwrap
 from dataclasses import dataclass
@@ -334,6 +335,7 @@ class TestCodeGenAgent:
         assert "0.85" in script  # proposed_method value
         assert "0.78" in script  # baseline value
         assert "savefig" in script
+        ast.parse(script)  # a Windows path with backslashes ("C:\\Users") would not parse
 
     def test_template_grouped_bar(self):
         from berb.agents.figure_agent.codegen import CodeGenAgent

@@ -132,6 +132,16 @@ def markdown_to_latex(
 # ---------------------------------------------------------------------------
 
 
+_ALGPSEUDOCODE_RE = re.compile(
+    r"\\(State|Require|Ensure|For|ForAll|EndFor|While|EndWhile|If|ElsIf|Else|EndIf"
+    r"|Repeat|Until|Loop|EndLoop|Return|Print|Comment)(?![A-Za-z])"
+)
+
+
+def _upper(m: re.Match[str]) -> str:
+    return m[0].upper()
+
+
 def _sanitize_latex_output(
     tex: str,
     *,
@@ -203,7 +213,8 @@ def _sanitize_latex_output(
                 return block
             lines = block.split("\n")
             for i, line in enumerate(lines):
-                if "\\&" in line and "\\\\" in line:
+                # A bare & means the separators are fine and \& is cell text.
+                if "\\&" in line and "\\\\" in line and not re.search(r"(?<!\\)&", line):
                     lines[i] = line.replace("\\&", "&")
             return "\n".join(lines)
 
@@ -242,6 +253,15 @@ def _sanitize_latex_output(
             if len(candidates) == 1:
                 tex = tex.replace(f"\\ref{{{oref}}}", f"\\ref{{{candidates[0]}}}")
                 orphan_labels.discard(candidates[0])
+
+    # 4c. The templates load the algorithmic package, which only knows \STATE, \FOR, ...;
+    #     models often write the algpseudocode spelling (\State, \For).
+    tex = re.sub(
+        r"\\begin\{algorithmic\}.*?\\end\{algorithmic\}",
+        lambda m: re.sub(r"\\STATE\s*\\RETURN", r"\\RETURN", _ALGPSEUDOCODE_RE.sub(_upper, m[0])),
+        tex,
+        flags=re.DOTALL,
+    )
 
     # 5. Fix "Untitled Paper" / "Running Title" fallback titles
     tex = re.sub(
@@ -984,8 +1004,8 @@ _DISPLAY_MATH_DOLLAR_RE = re.compile(r"^\$\$\s*\n?(.*?)\n?\s*\$\$$", re.MULTILIN
 _FENCED_CODE_RE = re.compile(r"^```(\w*)\n(.*?)^```", re.MULTILINE | re.DOTALL)
 _TABLE_SEP_RE = re.compile(r"^\|[-:| ]+\|$")
 
-# Markdown image pattern: ![caption](path)
-_IMAGE_RE = re.compile(r"^!\[([^\]]*)\]\(([^)]+)\)\s*$")
+# Markdown image pattern: ![caption](path), optionally with a {#fig:label}
+_IMAGE_RE = re.compile(r"^!\[([^\]]*)\]\(([^)]+)\)\s*(?:\{#fig:([\w:-]+)[^}]*\})?\s*$")
 
 # Bullet / numbered list patterns
 _BULLET_RE = re.compile(r"^(\s*)-\s+(.+)")
@@ -1093,19 +1113,21 @@ def _convert_block(text: str) -> str:
         ):
             # Check if previous line is a table caption (e.g. **Table 1: ...**)
             table_caption = ""
-            if output:
-                prev = output[-1].strip()
+            cap_idx = next((k for k in range(len(output) - 1, -1, -1) if output[k].strip()), None)
+            if cap_idx is not None:
+                prev = output[cap_idx].strip()
                 # Match bold caption: \textbf{Table N...} (already converted)
                 # or raw markdown: **Table N: ...**
                 cap_m = re.match(
                     r"(?:\\textbf\{|[*]{2})\s*Table\s+\d+[.:]?\s*(.*?)(?:\}|[*]{2})$",
                     prev,
+                ) or re.match(  # only the number is bold: **Table 1.** Caption
+                    r"(?:\\textbf\{|[*]{2})\s*Table\s+\d+(?:[.:](?:\}|[*]{2})|(?:\}|[*]{2})[.:])\s*(.+)$",
+                    prev,
                 )
                 if cap_m:
-                    table_caption = f"Table {cap_m.group(1)}" if cap_m.group(1) else ""
-                    if not table_caption:
-                        table_caption = prev
-                    output.pop()  # Remove caption line from output (now inside table)
+                    table_caption = cap_m.group(1)
+                    del output[cap_idx:]  # the caption now sits inside the table
             table_lines, i = _collect_table(lines, i)
             output.append(_render_table(table_lines, caption=table_caption))
             continue
@@ -1113,7 +1135,7 @@ def _convert_block(text: str) -> str:
         # Markdown image: ![caption](path)
         img_match = _IMAGE_RE.match(line.strip())
         if img_match:
-            output.append(_render_figure(img_match.group(1), img_match.group(2)))
+            output.append(_render_figure(*img_match.groups()))
             i += 1
             continue
 
@@ -1564,13 +1586,14 @@ def _render_code_block(lang: str, code: str) -> str:
 # ---------------------------------------------------------------------------
 
 
-def _render_figure(caption: str, path: str) -> str:
+def _render_figure(caption: str, path: str, label: str | None = None) -> str:
     """Render a markdown image as a LaTeX figure environment."""
     fig_num = _next_figure_num()
     # Sanitize path for LaTeX: replace spaces, keep underscores
     path = path.replace(" ", "_")
+    caption = re.sub(r"^Figure\s+\d+[.:]\s*", "", caption)  # LaTeX adds its own number
     cap_tex = _convert_inline(caption) if caption else f"Figure {fig_num}"
-    label_key = re.sub(r"[^a-z0-9]+", "_", caption.lower()).strip("_")[:30]
+    label_key = label or re.sub(r"[^a-z0-9]+", "_", caption.lower()).strip("_")[:30]
     if not label_key:
         label_key = str(fig_num)
     return (
