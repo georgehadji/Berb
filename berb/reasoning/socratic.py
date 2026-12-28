@@ -471,7 +471,10 @@ Respond with a JSON list of issues (empty list if none found):
   ...
 ]
 
-Severity: "hard" = blocks the hypothesis, "soft" = needs clarification.
+Severity: "hard" = the hypothesis cannot be tested as stated: it contradicts itself
+or established facts, or no result could refute it. "soft" = everything else,
+including experimental details (training setup, seeds, sample sizes, statistics),
+which the next stage decides.
 """
 
         try:

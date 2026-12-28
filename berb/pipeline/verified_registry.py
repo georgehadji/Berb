@@ -8,9 +8,11 @@ generated papers contain ONLY numbers grounded in real experiment data.
 
 from __future__ import annotations
 
+import itertools
 import logging
 import math
 import re
+import statistics
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
@@ -73,6 +75,41 @@ class VerifiedRegistry:
     primary_metric_std: float | None = None
     metric_direction: str = "maximize"  # "maximize" or "minimize"
     training_config: dict[str, Any] = field(default_factory=dict)
+    paired_tests: list[tuple[float, float]] = field(default_factory=list)  # (difference, p)
+    # Intervals, differences and p-values. Kept apart from ``values`` because there are many:
+    # they count only when printed exactly, not within the relative tolerance.
+    seed_statistics: list[float] = field(default_factory=list)
+
+    def _add_seed_statistics(self) -> None:
+        """Register the intervals and paired t-tests that follow from the per-seed values."""
+        try:
+            from scipy.stats import t as t_dist
+        except ImportError:
+            return
+
+        def add_interval(vals: list[float]) -> tuple[float, float]:
+            mean = statistics.fmean(vals)
+            se = statistics.stdev(vals) / math.sqrt(len(vals))
+            half = float(t_dist.ppf(0.975, len(vals) - 1)) * se
+            self.seed_statistics += [mean, mean - half, mean + half]
+            return mean, se
+
+        conds = [
+            {s: v for s, v in c.per_seed_values.items() if _is_finite(v)}
+            for c in self.conditions.values()
+        ]
+        for seeds in conds:
+            if len(seeds) >= 2:
+                add_interval(list(seeds.values()))
+        for s1, s2 in itertools.permutations(conds, 2):
+            shared = sorted(s1.keys() & s2.keys())
+            if len(shared) < 2:
+                continue
+            mean, se = add_interval([s1[s] - s2[s] for s in shared])
+            if se > 0:
+                p = 2 * float(t_dist.sf(abs(mean) / se, len(shared) - 1))
+                self.paired_tests.append((mean, p))
+                self.seed_statistics.append(p)
 
     def add_value(self, value: float, source: str) -> None:
         """Register a verified numeric value with its provenance."""
@@ -253,6 +290,8 @@ class VerifiedRegistry:
                             reg.add_value(rel, f"rel_improve({a.name} vs {b.name})")
                             reg.add_value(abs(rel), f"|rel_improve({a.name},{b.name})|")
 
+        reg._add_seed_statistics()
+
         # --- 7. Enrich from refinement_log (best iteration only) ---
         if refinement_log:
             _enrich_from_refinement_log(reg, refinement_log)
@@ -409,6 +448,8 @@ class VerifiedRegistry:
 
 def _merge_into(target: VerifiedRegistry, source: VerifiedRegistry) -> None:
     """Merge *source* values, conditions, and condition_names into *target*."""
+    target.paired_tests += source.paired_tests
+    target.seed_statistics += source.seed_statistics
     for v, desc in source.values.items():
         if v not in target.values:
             target.values[v] = desc

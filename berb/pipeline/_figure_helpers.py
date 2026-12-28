@@ -113,12 +113,12 @@ def _generate_neurips_checklist(has_experiments: bool = True, has_code: bool = T
     import textwrap
 
     reproducibility_answer = (
-        "Yes — see the Experiments section and released code for full detail."
+        "[To be completed by the authors]"
         if has_experiments
         else "N/A — this paper presents theoretical/mathematical results with no empirical experiments."
     )
     code_answer = (
-        "Yes — code is released alongside the paper."
+        "[To be completed by the authors]"
         if has_code
         else "N/A — no code artifacts accompany this paper."
     )
@@ -126,11 +126,11 @@ def _generate_neurips_checklist(has_experiments: bool = True, has_code: bool = T
     return textwrap.dedent(f"""\
         # NeurIPS Paper Checklist
 
-        1. **Claims**: Question: Do the main claims made in the abstract and introduction accurately reflect the paper's contributions and scope?
+        1. **Claims**: Question: Do the main claims made in the abstract and introduction accurately reflect the paper's contributions and scope? Answer: [To be completed by the authors]
 
-        2. **Limitations**: Question: Does the paper discuss the limitations of the work performed by the authors?
+        2. **Limitations**: Question: Does the paper discuss the limitations of the work performed by the authors? Answer: [To be completed by the authors]
 
-        3. **Theory Assumptions and Proofs**: Question: For each theoretical result, does the paper provide the full set of assumptions and a complete explanation of the theory?
+        3. **Theory Assumptions and Proofs**: Question: For each theoretical result, does the paper provide the full set of assumptions and a complete explanation of the theory? Answer: [To be completed by the authors]
 
         4. **Experimental Result Reproducibility**: Question: Does the paper provide sufficient detail to reproduce the experimental results? Answer: {reproducibility_answer}
 

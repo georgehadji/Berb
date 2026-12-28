@@ -431,6 +431,55 @@ def _structured_outline(
     return None
 
 
+_SETUP_CODE_CHARS = 48_000
+
+
+def _collect_experiment_setup(run_dir: Path) -> str:
+    """The code and output of the run the paper reports, so it can state the settings used."""
+    from berb.pipeline.experiment_repair import _load_experiment_code
+
+    best_path = run_dir / "experiment_summary_best.json"
+    best = _safe_json_loads(best_path.read_text(encoding="utf-8"), {}) if best_path.exists() else {}
+    best_run = best.get("best_run") if isinstance(best, dict) else None
+    metrics = best_run.get("metrics") if isinstance(best_run, dict) else None
+
+    # The promoted result is not always experiment_final's: find the version that printed it.
+    code: dict[str, str] = {}
+    output = ""
+    for log_path in run_dir.glob("stage-13*/refinement_log.json"):
+        log = _safe_json_loads(log_path.read_text(encoding="utf-8"), {})
+        for step in log.get("iterations", []) if isinstance(log, dict) else []:
+            for box in (step.get("sandbox"), step.get("sandbox_after_fix")):
+                if metrics and isinstance(box, dict) and box.get("metrics") == metrics:
+                    output = str(box.get("stdout") or "")
+                    version = log_path.parent / str(step.get("version_dir", ""))
+                    code = {p.name: p.read_text(encoding="utf-8") for p in version.glob("*.py")}
+    code = code or _load_experiment_code(run_dir)
+    if not code:
+        return ""
+
+    # Smallest files first: settings live in config and data files, not in the largest ones.
+    blocks: list[str] = []
+    room = _SETUP_CODE_CHARS
+    for name, text in sorted(code.items(), key=lambda item: len(item[1])):
+        if room <= 0:
+            break
+        blocks.append(f"### {name}\n```python\n{text[:room]}\n```")
+        room -= len(text)
+    if len(output) > 3000:
+        output = output[:2000] + "\n[...]\n" + output[-1000:]
+    return (
+        "\n\n## EXPERIMENT SETUP (the code that produced the results, and what it printed)\n"
+        "Take the data generator, sizes, model, optimiser, seeds and every other setting from "
+        "here and state them in the paper. Report what was executed: where the output differs "
+        "from the code (for example fewer training steps), the output is right. Call a setting "
+        "undocumented only if neither shows it, and never guess one.\n\n"
+        + (f"### Output\n```\n{output}\n```\n\n" if output else "")
+        + "\n\n".join(blocks)
+        + "\n"
+    )
+
+
 def _collect_raw_experiment_metrics(run_dir: Path) -> tuple[str, bool]:
     """Collect raw experiment metric lines from stdout for paper writing.
 
@@ -2010,6 +2059,7 @@ def _execute_paper_draft(
         if has_real_metrics or _has_parsed_metrics or _has_condition_pattern:
             has_real_metrics = True
         exp_metrics_instruction += raw_metrics_block
+        exp_metrics_instruction += _collect_experiment_setup(run_dir)
 
     # R18-1 + R19-6: Inject paired statistical comparisons AND condition summaries
     if exp_summary_text:
@@ -2537,21 +2587,6 @@ def _execute_paper_draft(
                 "Stage 17: Injected %d chart references into paper draft prompt",
                 len(_chart_files),
             )
-
-    # WS-5.5: Framework diagram placeholder instruction
-    exp_metrics_instruction += (
-        "\n\n## FRAMEWORK DIAGRAM PLACEHOLDER\n"
-        "In the Method/Approach section, include a placeholder for the methodology "
-        "framework overview figure. Insert this exactly:\n\n"
-        "```\n"
-        "![Framework Overview](charts/framework_diagram.png)\n"
-        "**Figure N.** Overview of the proposed methodology. "
-        "[A detailed framework diagram will be generated separately and inserted here.]\n"
-        "```\n\n"
-        "This figure should be referenced in the text as 'Figure N' and discussed briefly "
-        "(1-2 sentences describing the overall pipeline/architecture flow). "
-        "The actual image will be generated post-hoc using a text-to-image model.\n"
-    )
 
     # P5: Extract hyperparameters from results.json for paper Method section
     _hp_table = ""

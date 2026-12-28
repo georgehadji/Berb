@@ -9,6 +9,7 @@ import pytest
 
 from berb.adapters import AdapterBundle
 from berb.config import RCConfig
+from berb.pipeline._figure_helpers import _generate_neurips_checklist
 from berb.pipeline.stage_impls._export import _execute_export_publish, _strip_outer_fence
 from berb.pipeline.stages import StageStatus
 
@@ -62,3 +63,45 @@ def test_export_is_refused_for_a_number_no_experiment_produced(
         assert "0.936" in result.error and "0.283" not in result.error
         report = json.loads((stage_dir / "paper_verification.json").read_text(encoding="utf-8"))
         assert [n["value"] for n in report["blocking_numbers"]] == [0.936]
+
+
+def test_checklist_makes_no_claim_for_the_authors() -> None:
+    checklist = _generate_neurips_checklist()
+    assert "Yes" not in checklist
+    assert checklist.count("[To be completed by the authors]") == 5
+
+
+def _export_with_ablation_chart(tmp_path: Path, paper: str) -> list[str]:
+    run_dir = tmp_path / "run"
+    (run_dir / "stage-14/charts").mkdir(parents=True)
+    (run_dir / "stage-14/charts/ablation_analysis.png").write_bytes(b"png")
+    (run_dir / "stage-19").mkdir()
+    (run_dir / "stage-19/paper_revised.md").write_text(paper, encoding="utf-8")
+    stage_dir = run_dir / "stage-22"
+    stage_dir.mkdir()
+    config = RCConfig.load(
+        Path(__file__).parent.parent / "configs/config.arc.example.yaml", check_paths=False
+    )
+
+    _execute_export_publish(stage_dir, run_dir, config, AdapterBundle(), llm=None)
+
+    return (stage_dir / "paper_final.md").read_text(encoding="utf-8").splitlines()
+
+
+def test_added_chart_does_not_renumber_the_papers_own_figures(tmp_path: Path) -> None:
+    lines = _export_with_ablation_chart(
+        tmp_path,
+        "# T\n\n## Method\n\nText.\n\n## Results\n\nSee Figure 1.\n\n"
+        "![Scores](charts/scores.png)\n\nText.\n\n## Conclusion\n\nText.\n",
+    )
+    own = lines.index("![Scores](charts/scores.png)")
+    added = lines.index("![Figure 2: Ablation Analysis](charts/ablation_analysis.png)")
+    assert own < added < lines.index("## Conclusion")
+
+
+def test_chart_is_inserted_before_the_heading_not_inside_it(tmp_path: Path) -> None:
+    lines = _export_with_ablation_chart(
+        tmp_path, "# T\n\n## Method\n\nText.\n\n## Results\n\nText.\n"
+    )
+    chart = next(i for i, line in enumerate(lines) if "ablation_analysis.png" in line)
+    assert lines.index("## Method") < chart < lines.index("## Results")

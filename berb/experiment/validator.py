@@ -1076,37 +1076,65 @@ def check_variable_scoping(code: str, fname: str = "main.py") -> list[str]:
         if not isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
             continue
 
-        # Collect variables assigned only inside if/elif/else branches
-        if_only_vars: dict[str, int] = {}
-        top_level_vars: set[str] = set()
-
-        for child in ast.iter_child_nodes(node):
-            if isinstance(child, ast.If):
-                _collect_if_only_assignments(child, if_only_vars)
-            elif isinstance(child, (ast.Assign, ast.AugAssign, ast.AnnAssign)):
-                for target in _extract_assign_targets(child):
-                    top_level_vars.add(target)
-
-        # Check for variables used after the if block but only defined inside it
-        for var_name, var_line in if_only_vars.items():
-            if var_name not in top_level_vars:
-                # Check if this variable is used later in the function
-                for later_node in ast.walk(node):
-                    if (
-                        isinstance(later_node, ast.Name)
-                        and later_node.id == var_name
-                        and isinstance(later_node.ctx, ast.Load)
-                        and later_node.lineno > var_line
-                    ):
-                        warnings.append(
-                            f"[{fname}:{var_line}] Variable '{var_name}' is assigned "
-                            f"only inside an if-branch but used at line "
-                            f"{later_node.lineno} — will cause UnboundLocalError "
-                            f"if the branch is not taken"
-                        )
-                        break
+        for var_name, var_line, _if_line, use_line in _unbound_after_if(node):
+            warnings.append(
+                f"[{fname}:{var_line}] Variable '{var_name}' is assigned "
+                f"only inside an if-branch but used at line "
+                f"{use_line} — will cause UnboundLocalError "
+                f"if the branch is not taken"
+            )
 
     return warnings
+
+
+def _unbound_after_if(
+    func: ast.FunctionDef | ast.AsyncFunctionDef,
+) -> list[tuple[str, int, int, int]]:
+    """Find names that only an if-statement binds, on some paths, and that are read after it.
+
+    Returns (name, assignment line, if-statement line, first use line).
+    """
+    names = [n for n in ast.walk(func) if isinstance(n, ast.Name)]
+    params = {a.arg for a in ast.walk(func) if isinstance(a, ast.arg)}
+    found: list[tuple[str, int, int, int]] = []
+    for stmt in func.body:
+        if not isinstance(stmt, ast.If):
+            continue
+        end = stmt.end_lineno or stmt.lineno
+        assigned: dict[str, int] = {}
+        _collect_if_only_assignments(stmt, assigned)
+        for name, line in assigned.items():
+            if name in params or _always_binds([stmt], name):
+                continue
+            outside = [n for n in names if n.id == name and not stmt.lineno <= n.lineno <= end]
+            if any(isinstance(n.ctx, ast.Store) for n in outside):
+                continue
+            uses = [n.lineno for n in outside if n.lineno > end]
+            if uses:
+                found.append((name, line, stmt.lineno, min(uses)))
+    return found
+
+
+def _always_binds(body: list[ast.stmt], name: str) -> bool:
+    """True if every path through *body* assigns *name* or leaves the block."""
+    for stmt in body:
+        if isinstance(stmt, (ast.Return, ast.Raise, ast.Continue, ast.Break)):
+            return True
+        targets = stmt.targets if isinstance(stmt, ast.Assign) else []
+        if name in _extract_assign_targets(stmt) or any(
+            isinstance(n, ast.Name) and n.id == name
+            for t in targets
+            for n in ast.walk(t)
+            if isinstance(getattr(n, "ctx", None), ast.Store)
+        ):
+            return True
+        if (
+            isinstance(stmt, ast.If)
+            and _always_binds(stmt.body, name)
+            and _always_binds(stmt.orelse, name)
+        ):
+            return True
+    return False
 
 
 def _collect_if_only_assignments(if_node: ast.If, result: dict[str, int]) -> None:
@@ -1155,41 +1183,7 @@ def auto_fix_unbound_locals(code: str) -> tuple[str, int]:
         if not isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
             continue
 
-        if_only_vars: dict[str, int] = {}
-        top_level_vars: set[str] = set()
-        if_line_map: dict[str, int] = {}  # var -> if-statement lineno
-
-        for child in ast.iter_child_nodes(node):
-            if isinstance(child, ast.If):
-                before: dict[str, int] = {}
-                _collect_if_only_assignments(child, before)
-                for var_name, var_line in before.items():
-                    if_only_vars[var_name] = var_line
-                    if_line_map[var_name] = child.lineno
-            elif isinstance(child, (ast.Assign, ast.AugAssign, ast.AnnAssign)):
-                for target in _extract_assign_targets(child):
-                    top_level_vars.add(target)
-
-        for var_name, var_line in if_only_vars.items():
-            if var_name in top_level_vars:
-                continue
-            # Confirm it's actually used later
-            used_later = False
-            for later_node in ast.walk(node):
-                if (
-                    isinstance(later_node, ast.Name)
-                    and later_node.id == var_name
-                    and isinstance(later_node.ctx, ast.Load)
-                    and later_node.lineno > var_line
-                ):
-                    used_later = True
-                    break
-            if not used_later:
-                continue
-
-            if_lineno = if_line_map.get(var_name)
-            if if_lineno is None:
-                continue
+        for var_name, _var_line, if_lineno, _use_line in _unbound_after_if(node):
             # Determine indentation of the if-statement
             if if_lineno <= len(lines):
                 if_line = lines[if_lineno - 1]

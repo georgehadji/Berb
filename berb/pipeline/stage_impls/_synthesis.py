@@ -10,6 +10,7 @@ import asyncio
 import json
 import logging
 import os
+import re
 from pathlib import Path
 from typing import Any
 
@@ -65,7 +66,7 @@ def _repair_hypothesis(
         f"Critic issues:\n{issue_lines}"
     )
     try:
-        resp = llm.chat([{"role": "user", "content": prompt}], max_tokens=1024)
+        resp = llm.chat([{"role": "user", "content": prompt}], max_tokens=8192)
         revised = resp.content.strip()
         return revised if revised else hypothesis_text
     except Exception:  # noqa: BLE001
@@ -380,9 +381,11 @@ def _execute_hypothesis_gen(
             _h_raw = hypotheses_md.split("## Hypothesis")
             _h_texts = []
             for _h in _h_raw:
-                _h = _h.strip()
+                # The whole hypothesis: a cut one looks underspecified to the
+                # critic, and its repair would be glued onto the uncut rest.
+                _h = _h.split("\n\n---\n\n## Perspective Scores")[0].strip()
                 if _h and len(_h) > 20:
-                    _h_texts.append(_h[:1000])
+                    _h_texts.append(_h)
 
             if _h_texts:
                 from berb.reasoning.socratic import CriticUnavailableError
@@ -446,7 +449,10 @@ def _execute_hypothesis_gen(
                         # came from splitting it), so a targeted replace is
                         # safe; count=1 avoids touching a second occurrence
                         # if the same truncated text recurs elsewhere.
-                        hypotheses_md = hypotheses_md.replace(_ht, _current_text, 1)
+                        _number = re.match(r"\d+\s*\n+", _ht)
+                        hypotheses_md = hypotheses_md.replace(
+                            _ht, (_number[0] if _number else "") + _current_text, 1
+                        )
                         _record["repaired"] = True
                         _record["repaired_text"] = _current_text[:200]
 
