@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import ast
 import json
 import logging
 import re
@@ -10,7 +11,11 @@ from typing import Any
 
 from berb.adapters import AdapterBundle
 from berb.config import RCConfig
+from berb.experiment.sandbox import import_allowlist_hint, import_gate, project_module_names
 from berb.experiment.validator import (
+    COMMON_SCIENCE,
+    SAFE_STDLIB,
+    CodeValidation,
     format_issues_for_llm,
     validate_code,
 )
@@ -34,6 +39,32 @@ from berb.prompts import PromptManager
 
 logger = logging.getLogger(__name__)
 
+# Packages pre-installed in the experiment image, with the module each provides.
+_DOCKER_IMAGE_PACKAGES = {
+    "torchvision": "torchvision",
+    "torchaudio": "torchaudio",
+    "matplotlib": "matplotlib",
+    "seaborn": "seaborn",
+    "scipy": "scipy",
+    "tqdm": "tqdm",
+    "torchdiffeq": "torchdiffeq",
+    "gymnasium": "gymnasium",
+    "networkx": "networkx",
+    "PyYAML": "yaml",
+    "Pillow": "PIL",
+    "transformers": "transformers",
+    "datasets": "datasets",
+    "accelerate": "accelerate",
+    "peft": "peft",
+    "bitsandbytes": "bitsandbytes",
+    "timm": "timm",
+    "einops": "einops",
+    "torchmetrics": "torchmetrics",
+    "h5py": "h5py",
+}
+
+_METRIC_PRINT_REPAIRS = 2
+
 # Improvement G: Continuous-action environments that are incompatible with DQN
 _CONTINUOUS_ENVS = {
     "pendulum",
@@ -49,6 +80,42 @@ _CONTINUOUS_ENVS = {
     "mountaincarcontinuous",
     "lunarlander-continuous",
 }
+
+
+def _extract_rewrite(content: str) -> dict[str, str]:
+    """Files of a partial LLM rewrite; an unnamed block is ``main.py``.
+
+    A rewrite that names only a helper must not be taken for ``main.py``.
+    """
+    return _extract_multi_file_blocks(content, named_only=True) or _extract_multi_file_blocks(
+        content
+    )
+
+
+def _prints_metric_lines(files: dict[str, str], metric: str) -> bool:
+    """True if some ``print`` call emits a ``condition=... <metric>: ...`` line."""
+    for name, code in files.items():
+        if not name.endswith(".py"):
+            continue
+        try:
+            tree = ast.parse(code)
+        except SyntaxError:
+            continue
+        for node in ast.walk(tree):
+            if not (
+                isinstance(node, ast.Call)
+                and isinstance(node.func, ast.Name)
+                and node.func.id == "print"
+            ):
+                continue
+            texts = [
+                n.value
+                for n in ast.walk(node)
+                if isinstance(n, ast.Constant) and isinstance(n.value, str)
+            ]
+            if any("condition=" in t for t in texts) and any(f"{metric}:" in t for t in texts):
+                return True
+    return False
 
 
 def _check_rl_compatibility(code: str) -> list[str]:
@@ -169,11 +236,13 @@ def _execute_code_generation(
         if config.experiment.mode == "docker":
             pkg_prefix = "docker mode"
             _net_policy = config.experiment.docker.network_policy
-            _base_pkgs = (
-                ", torchvision, torchaudio, matplotlib, seaborn, scipy, "
-                "tqdm, torchdiffeq, gymnasium, networkx, PyYAML, Pillow, "
-                "transformers, datasets, accelerate, peft, bitsandbytes, "
-                "timm, einops, torchmetrics, h5py"
+            # Name only packages the import gate accepts, or code that uses one
+            # is rejected unrun.
+            _importable = SAFE_STDLIB | COMMON_SCIENCE | import_gate(config.experiment)[1]
+            _base_pkgs = "".join(
+                f", {pkg}"
+                for pkg, module in _DOCKER_IMAGE_PACKAGES.items()
+                if module in _importable
             )
             if _net_policy == "none":
                 pkg_extras = (
@@ -217,6 +286,7 @@ def _execute_code_generation(
             pkg_hint = _pm.block("pkg_hint_sandbox")
     else:
         pkg_hint = ""
+    pkg_hint += import_allowlist_hint(config.experiment)
 
     # --- Compute budget hint ---
     time_budget_sec = config.experiment.time_budget_sec
@@ -273,6 +343,9 @@ def _execute_code_generation(
             extra_guidance += _pm.block("multi_seed_enforcement")
         except Exception:  # noqa: BLE001
             pass
+    extra_guidance += _pm.block("metric_output_contract")
+    # Blocks are inserted as text, so their placeholders are filled in here.
+    extra_guidance = extra_guidance.replace("{metric_key}", metric)
 
     # --- BA: Inject BenchmarkAgent plan from Stage 9 ---
     _bp_path = None
@@ -768,13 +841,20 @@ def _execute_code_generation(
         }
 
     # --- Validate each file + auto-repair loop ---
+    # Same import policy as the sandbox gate, so a rejected import is repaired here.
+    _policy, _extra = import_gate(config.experiment)
+    _extra |= project_module_names(Path(f) for f in files)
+
+    def _gate_validate(code: str) -> CodeValidation:
+        return validate_code(code, import_policy=_policy, extra_allowed_imports=_extra)
+
     all_valid = True
     attempt = 0
     for fname, code in list(files.items()):
         # Skip non-Python files (requirements.txt, setup.py, etc.)
         if not fname.endswith(".py"):
             continue
-        validation = validate_code(code)
+        validation = _gate_validate(code)
         repair_attempt = 0
         while not validation.ok and llm is not None and repair_attempt < max_repair:
             repair_attempt += 1
@@ -806,7 +886,7 @@ def _execute_code_generation(
                 files[fname] = _repaired
             else:
                 logger.warning("Repair attempt returned empty code, keeping original")
-            validation = validate_code(files[fname])
+            validation = _gate_validate(files[fname])
         if not validation.ok:
             all_valid = False
             # BUG-14: Log remaining issues prominently
@@ -832,7 +912,7 @@ def _execute_code_generation(
     if not all_valid:
         _has_critical = False
         for _fname, code in files.items():
-            _v = validate_code(code)
+            _v = _gate_validate(code)
             if not _v.ok:
                 for issue in _v.issues:
                     if issue.severity == "error" and issue.category in (
@@ -931,6 +1011,39 @@ def _execute_code_generation(
     exp_dir.mkdir(parents=True, exist_ok=True)
     for fname, code in files.items():
         (exp_dir / fname).write_text(code, encoding="utf-8")
+
+    def _gated_rewrite(new_files: dict[str, str]) -> dict[str, str] | None:
+        """Merge a late LLM rewrite into the project, or None if it breaks validation.
+
+        These rewrites run after the validation loop. They often return only
+        some files, or rename a module and update its importers without
+        returning it (config.py -> experiment_config.py); accepted unchecked,
+        that shipped code the sandbox rejects at stage 12. A rewrite is refused
+        if it makes any file fail the gate that passed before.
+        """
+        merged = {**files, **new_files}
+        old_extra = _extra | project_module_names(Path(f) for f in files)
+        new_extra = _extra | project_module_names(Path(f) for f in merged)
+
+        def _fails(code: str, extra: frozenset[str]) -> bool:
+            return not validate_code(code, import_policy=_policy, extra_allowed_imports=extra).ok
+
+        broken = [
+            f
+            for f, code in merged.items()
+            if f.endswith(".py")
+            and _fails(code, new_extra)
+            and not (f in files and _fails(files[f], old_extra))
+        ]
+        if broken:
+            logger.warning(
+                "Stage 10: discarded an LLM rewrite that fails validation in %s",
+                ", ".join(sorted(broken)),
+            )
+            return None
+        for fname, code in new_files.items():
+            (exp_dir / fname).write_text(code, encoding="utf-8")
+        return merged
 
     # --- Write validation report ---
     if validation_log or not all_valid:
@@ -1048,11 +1161,10 @@ def _execute_code_generation(
                 repair_prompt,
                 max_tokens=_code_max_tokens,
             )
-            repaired = _extract_multi_file_blocks(repair_resp.content)
-            if repaired and "main.py" in repaired:
-                files = repaired
-                for fname, code in files.items():
-                    (exp_dir / fname).write_text(code, encoding="utf-8")
+            repaired = _extract_rewrite(repair_resp.content)
+            merged = _gated_rewrite(repaired) if repaired else None
+            if merged is not None:
+                files = merged
                 # Re-check after repair
                 deep_warnings_after = deep_validate_files(files)
                 fixed = len(critical_deep) - len(
@@ -1195,11 +1307,10 @@ def _execute_code_generation(
                             fix_prompt,
                             max_tokens=_code_max_tokens,
                         )
-                        fixed_files = _extract_multi_file_blocks(fix_resp.content)
-                        if fixed_files and "main.py" in fixed_files:
-                            files = fixed_files
-                            for fname, code in files.items():
-                                (exp_dir / fname).write_text(code, encoding="utf-8")
+                        fixed_files = _extract_rewrite(fix_resp.content)
+                        merged = _gated_rewrite(fixed_files) if fixed_files else None
+                        if merged is not None:
+                            files = merged
                             logger.info(
                                 "Stage 10: Code fixed after review (was %d/10, %d critical issues)",
                                 review_score,
@@ -1363,9 +1474,10 @@ def _execute_code_generation(
                             _regen_attempt,
                         )
                         continue
-                    files = regen_files
-                    for fname, code in files.items():
-                        (exp_dir / fname).write_text(code, encoding="utf-8")
+                    merged = _gated_rewrite(regen_files)
+                    if merged is None:
+                        continue
+                    files = merged
                     # Re-check alignment on regenerated code (BUG-171 fix)
                     _rc_inv = []
                     for _fn, _cd in files.items():
@@ -1486,11 +1598,10 @@ def _execute_code_generation(
                         abl_repair_prompt,
                         max_tokens=_code_max_tokens,
                     )
-                    repaired_files = _extract_multi_file_blocks(abl_repair_resp.content)
-                    if repaired_files and "main.py" in repaired_files:
-                        files = repaired_files
-                        for fname, code in files.items():
-                            (exp_dir / fname).write_text(code, encoding="utf-8")
+                    repaired_files = _extract_rewrite(abl_repair_resp.content)
+                    merged = _gated_rewrite(repaired_files) if repaired_files else None
+                    if merged is not None:
+                        files = merged
                         logger.info(
                             "Stage 10: Ablation repair applied — rewrote duplicate conditions"
                         )
@@ -1499,9 +1610,37 @@ def _execute_code_generation(
         except Exception as exc:
             logger.debug("Ablation validation skipped: %s", exc)
 
+    # --- The run's results are read only from printed metric lines ---
+    for _metric_attempt in range(1, _METRIC_PRINT_REPAIRS + 1):
+        if llm is None or _prints_metric_lines(files, metric):
+            break
+        logger.warning(
+            "Stage 10: no file prints 'condition=... %s:' lines; repair %d/%d",
+            metric,
+            _metric_attempt,
+            _METRIC_PRINT_REPAIRS,
+        )
+        _metric_rp = _pm.sub_prompt(
+            "code_repair",
+            fname="main.py",
+            issues_text=(
+                "main.py never prints its results, so they would be lost. In the loop over "
+                "seeds, right after each run, add exactly this kind of call:\n"
+                f'print(f"condition={{name}} seed={{seed}} {metric}: {{value:.6f}}", flush=True)\n'
+                "Keep everything else unchanged."
+            ),
+            all_files_ctx=_build_repair_context("main.py", files),
+        )
+        _metric_resp = _chat_with_prompt(
+            llm, _metric_rp.system, _metric_rp.user, max_tokens=_code_max_tokens
+        )
+        _metric_main = _extract_code_block(_metric_resp.content)
+        if _prints_metric_lines({"main.py": _metric_main}, metric):
+            files = _gated_rewrite({"main.py": _metric_main}) or files
+
     # --- Write spec ---
     file_list = ", ".join(f"`{f}`" for f in sorted(files.keys()))
-    main_validation = validate_code(files.get("main.py", ""))
+    main_validation = _gate_validate(files.get("main.py", ""))
     _align_status = "ALIGNED" if alignment_ok else f"MISALIGNED: {alignment_note}"
     spec = f"""# Experiment Specification
 

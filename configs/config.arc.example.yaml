@@ -125,7 +125,7 @@ llm:
   primary_model: "openai/gpt-4o"
   fallback_models:
     - "openai/gpt-4.1"
-    - "anthropic/claude-sonnet-4-5-20250929"
+    - "anthropic/claude-sonnet-5.6"
     - "openai/gpt-4o-mini"
 
 # =============================================================================
@@ -133,22 +133,26 @@ llm:
 # =============================================================================
 # Override default VFM models per task. Leave empty to use pipeline defaults.
 # All models must exist in berb/llm/openrouter_models_data.py.
-# See tasks/vfm_model_research.md for cost/capability analysis.
+# See tasks/model_selection_2026-12.md for cost/capability analysis.
 
 # Overriding a task replaces its primary model but KEEPS the curated
 # fallback chain behind it, so a task is never left without a safety net.
 # Defaults and fallback chains live in berb/llm/registry.py (TASK_PROFILES).
 
 models:
-  fast: ""            # default qwen/qwen3.7-flash        -> gemini-2.5-flash-lite, mistral-nemo
-  literature: ""      # default google/gemini-2.5-flash   -> qwen3.7-flash, gpt-4o-mini
-  reasoning: ""       # default anthropic/claude-opus-5   -> gpt-5.4, gemini-2.5-pro
-  code: ""            # default anthropic/claude-sonnet-5 -> gpt-4.1, qwen3.7-flash
-  writing: ""         # default anthropic/claude-sonnet-5 -> gpt-4.1, gemini-2.5-pro
-  review: ""          # default anthropic/claude-opus-5   -> gpt-5.4, claude-sonnet-5
-  vision: ""          # default google/gemini-2.5-flash   -> qwen3.7-flash, gemini-2.5-pro
-  image_gen: ""       # default google/gemini-2.5-flash-image -> gemini-3.1-flash-image-preview,
-                      #                                          gemini-3-pro-image-preview
+  # true = run each stage on the model picked for its job (STAGE_TASKS in the
+  # registry) instead of llm.primary_model. OpenRouter only; ignored for other
+  # providers. Costs roughly $4-5 per paper instead of under $1.
+  by_stage: true
+
+  fast: ""            # default deepseek/deepseek-v4.1-flash-1214 -> gpt-6.1-terra, gemini-2.5-flash-lite
+  literature: ""      # default deepseek/deepseek-v4.1-flash-1214 -> kimi-k3.2-flash, gpt-6.1-terra
+  reasoning: ""       # default anthropic/claude-opus-5.6   -> gpt-6.2-sol, gemini-4-neon
+  code: ""            # default openai/gpt-6.2-sol          -> claude-sonnet-5.6, deepseek-v4.1-flash-1214
+  writing: ""         # default anthropic/claude-sonnet-5.6 -> gemini-4-neon, gpt-6.2-sol
+  review: ""          # default google/gemini-4-neon        -> gpt-6.2-sol, claude-opus-5.6
+  vision: ""          # default moonshotai/kimi-k3.2-flash  -> deepseek-v4.1-flash-1214, gpt-6.1-terra
+  image_gen: ""       # default google/gemini-nano-banana-3 -> gemini-nano-banana-2.1, gemini-3.1-flash-image
                       # Nano Banana calls Google's API directly and strips the
                       # "google/" prefix; write the OpenRouter slug here anyway.
 

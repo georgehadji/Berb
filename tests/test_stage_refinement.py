@@ -190,6 +190,24 @@ def test_dropped_citation_is_vetoed_even_if_score_rises(run_dir, tmp_path, monke
     assert {r["outcome"] for r in log["rounds"]} == {"rejected_integrity"}
 
 
+def test_dropped_citation_is_named_in_the_next_round(run_dir, tmp_path, monkeypatch) -> None:
+    class Recorder(_LLM):
+        prompts: list[str] = []
+
+        def chat(self, messages, **kwargs):
+            self.prompts.append(messages[-1]["content"])
+            return super().chat(messages, **kwargs)
+
+    llm = Recorder(DROPS_CITE, GOOD)
+    _, sd = _stage19(run_dir, tmp_path, llm, [6.5], monkeypatch)
+    log = json.loads((sd / "revision_log.json").read_text(encoding="utf-8"))
+    outcomes = [r["outcome"] for r in log["rounds"]]
+    assert outcomes == ["rejected_integrity", "accepted_improved"]
+    assert "must still appear in the revised paper: [he2016deep]" in llm.prompts[0]
+    assert "REJECTED because it dropped" not in llm.prompts[0]
+    assert "REJECTED because it dropped: [he2016deep]" in llm.prompts[1]
+
+
 def test_rereviews_see_the_same_evidence_as_the_baseline(run_dir, tmp_path, monkeypatch) -> None:
     from berb.pipeline.stage_impls import _review
 

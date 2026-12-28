@@ -21,6 +21,7 @@ from berb.config import RCConfig
 from berb.evolution import EvolutionStore, extract_lessons
 from berb.knowledge.base import write_stage_to_kb
 from berb.llm.cost_tracker import get_cost_tracker, stage_attribution
+from berb.llm.registry import stage_model
 from berb.logging_setup import configure_run_logging, set_run_id
 from berb.pipeline.checkpoint import CheckpointManager, write_heartbeat
 from berb.pipeline.executor import StageResult, execute_stage
@@ -174,7 +175,7 @@ async def _execute_single_stage(
 
     stage_num = int(stage)
     prefix = f"[{run_id}] Stage {stage_num:02d}/{total_stages}"
-    model_info = config.llm.primary_model.split("/")[-1] if config.llm.primary_model else "unknown"
+    model_info = (stage_model(int(stage), config) or "unknown").split("/")[-1]
     print(f"{prefix} {stage.name} — running... [model: {model_info}]")
 
     start_event = StageTransitionEvent(

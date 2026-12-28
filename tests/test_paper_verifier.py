@@ -8,6 +8,7 @@ from pathlib import Path
 import pytest
 
 from berb.pipeline.paper_verifier import (
+    experiment_code_numbers,
     verify_paper,
 )
 from berb.pipeline.verified_registry import VerifiedRegistry
@@ -154,6 +155,43 @@ Our method achieves 80.0.
 # ---------------------------------------------------------------------------
 # Unit tests — fabricated conditions
 # ---------------------------------------------------------------------------
+
+
+class TestUnsupportedMeasurements:
+    """What stage 22 refuses to export: invented results in running text."""
+
+    REG = _make_registry(conditions={"Smooth": {0: 0.2828}, "Adaptive": {0: 0.0884}})
+
+    def _flagged(self, text: str, section: str = "Findings") -> list[float]:
+        tex = f"\\section{{{section}}}\n{text}\n"
+        return [u.value for u in verify_paper(tex, self.REG).unsupported_measurements]
+
+    @pytest.mark.parametrize(
+        "text",
+        [
+            "The error is 0.283 and falls to 0.088.",
+            "The error is 0.282.",  # truncated, not rounded
+            r"This is a 68.7\% reduction, or about 68\%.",  # derived from the two
+            r"We report 95\% confidence intervals over 1000 samples.",
+            r"Guo reports 0.417 on this task \cite{guo2017}.",
+            "See Section 4.17 and PyTorch 2.17.",
+        ],
+    )
+    def test_supported_or_not_a_result(self, text: str) -> None:
+        assert self._flagged(text) == []
+
+    def test_invented_results_are_flagged_in_any_section(self) -> None:
+        text = r"Accuracy is 0.936, up 41\% \cite{x}. Then 0.417 and 41\%."
+        assert self._flagged(text) == [0.417, 41.0]
+        assert self._flagged("Accuracy is 0.936.", "Discussion") == [0.936]
+        assert self._flagged("We hold out 0.936 of it.", "Experimental Setup") == []
+
+    def test_close_is_not_a_match(self) -> None:
+        # Within 1% of a measured 0.2828, but not that number.
+        assert self._flagged("The error is 0.2851.") == [0.2851]
+
+    def test_numbers_in_the_experiment_code_are_known(self) -> None:
+        assert experiment_code_numbers({"main.py": "eps = 0.15\nlr=3e-4"}) == {0.15, 3e-4}
 
 
 class TestFabricatedConditions:

@@ -577,6 +577,18 @@ def _collect_raw_experiment_metrics(run_dir: Path) -> tuple[str, bool]:
                 if _line.startswith("PAIRED:"):
                     metric_lines.append(f"  {_line}")
 
+    # The promoted best iteration is what the paper is checked against, so when
+    # there is one it is the only source: the scan above always prefers a higher
+    # score, which picks the worst version of an error metric.
+    best_path = run_dir / "experiment_summary_best.json"
+    best = _safe_json_loads(best_path.read_text(encoding="utf-8"), {}) if best_path.exists() else {}
+    best_run = best.get("best_run") if isinstance(best, dict) else None
+    best_metrics = best_run.get("metrics") if isinstance(best_run, dict) else None
+    if isinstance(best_metrics, dict) and best_metrics:
+        metric_lines = [f"  {k}: {v}" for k, v in best_metrics.items()]
+        run_count = 1
+        has_parsed_metrics = True
+
     if not metric_lines:
         return "", has_parsed_metrics
 

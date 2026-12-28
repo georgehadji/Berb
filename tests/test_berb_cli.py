@@ -220,7 +220,7 @@ llm:
   primary_model: "openai/gpt-4o"
   fallback_models:
     - "openai/gpt-4.1"
-    - "anthropic/claude-sonnet-4-5-20250929"
+    - "anthropic/claude-sonnet-5.6"
     - "openai/gpt-4o-mini"
 """,
         encoding="utf-8",

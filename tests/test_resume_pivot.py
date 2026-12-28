@@ -74,6 +74,32 @@ def test_rollback_also_archives_stale_repair_attempts(tmp_path: Path):
     assert (tmp_path / "stage-14_v1").is_dir()
 
 
+def test_from_stage_hides_a_previous_attempts_later_outputs(tmp_path: Path):
+    """--from-stage 12 must run the stage-10 code, not a stale stage-14 repair copy."""
+    from berb.pipeline.iterative import supersede_from_stage
+
+    for name in ("stage-10", "stage-12", "stage-14_v1", "stage-14_repair_v3"):
+        (tmp_path / name / "experiment").mkdir(parents=True)
+    _write_all(tmp_path, resolve_stage_order()[:16])
+
+    moved_to = supersede_from_stage(tmp_path, Stage.EXPERIMENT_RUN)
+
+    assert _read_prior_artifact(tmp_path, "experiment/") == str(
+        tmp_path / "stage-10" / "experiment"
+    )
+    assert moved_to is not None
+    assert sorted(p.name for p in moved_to.iterdir()) == [
+        "stage-12",
+        "stage-14_repair_v3",
+        "stage-14_v1",
+    ]
+    assert cp.read_checkpoint(tmp_path) == Stage.EXPERIMENT_RUN
+    # A second re-run gets its own directory rather than colliding with the first.
+    (tmp_path / "stage-12").mkdir()
+    assert supersede_from_stage(tmp_path, Stage.EXPERIMENT_RUN) != moved_to
+    assert supersede_from_stage(tmp_path, Stage.EXPERIMENT_RUN) is None
+
+
 # --- PC-6 ---------------------------------------------------------------
 
 
@@ -183,3 +209,40 @@ def test_later_clause_decision_is_found():
 
     text = "## Decision\nWe should not PROCEED; PIVOT to a new hypothesis."
     assert _parse_decision(text) == "pivot"
+
+
+def test_from_stage_restarts_the_pivot_budget(tmp_path: Path):
+    from berb.pipeline.iterative import (
+        read_pivot_count,
+        record_decision_history,
+        supersede_from_stage,
+    )
+
+    record_decision_history(tmp_path, "pivot", Stage.HYPOTHESIS_GEN, 1)
+    (tmp_path / "experiment_summary_best.json").write_text("{}", encoding="utf-8")
+    (tmp_path / "stage-17").mkdir()
+    # Past the decision stage the recorded decisions still describe this run.
+    supersede_from_stage(tmp_path, Stage.PAPER_DRAFT)
+    assert read_pivot_count(tmp_path) == 1
+    assert (tmp_path / "experiment_summary_best.json").is_file()
+
+    (tmp_path / "stage-12").mkdir()
+    moved_to = supersede_from_stage(tmp_path, Stage.EXPERIMENT_RUN)
+    assert read_pivot_count(tmp_path) == 0
+    assert moved_to is not None and (moved_to / "decision_history.json").is_file()
+    # Readers prefer the promoted best results over the re-run's own.
+    assert (moved_to / "experiment_summary_best.json").is_file()
+    assert not (tmp_path / "experiment_summary_best.json").exists()
+
+
+def test_rollback_keeps_an_archive_with_the_same_attempt_number(tmp_path: Path):
+    """After the count restarts, attempt 1 recurs; the first archive must survive."""
+    from berb.pipeline.iterative import _version_rollback_stages
+
+    for name, text in (("stage-08_v1", "old"), ("stage-08", "new")):
+        (tmp_path / name).mkdir()
+        (tmp_path / name / "x.md").write_text(text, encoding="utf-8")
+    _version_rollback_stages(tmp_path, Stage.HYPOTHESIS_GEN, attempt=1)
+
+    assert (tmp_path / "stage-08_v1" / "x.md").read_text(encoding="utf-8") == "new"
+    assert (tmp_path / "superseded" / "stage-08_v1-1" / "x.md").read_text(encoding="utf-8") == "old"

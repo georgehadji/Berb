@@ -52,7 +52,7 @@ class OmittedBaselines:
 
 
 def find_omitted_baselines(
-    planned: Sequence[str], corpus_methods: Sequence[str]
+    planned: Sequence[object], corpus_methods: Sequence[str]
 ) -> OmittedBaselines:
     """Diff *planned* experiment baselines against *corpus_methods* — method
     names extracted from the paper's own retrieved literature corpus via
@@ -60,8 +60,11 @@ def find_omitted_baselines(
 
     A method counts as covered if its name appears as a substring (case
     insensitive) of any planned baseline string — "resnet50" in the plan
-    matches a corpus method named "ResNet".
+    matches a corpus method named "ResNet". A baseline the LLM emitted as a
+    ``{"name": ...}`` dict is matched on its name (BUG-35 shapes).
     """
-    planned_blob = " ".join(planned).lower()
+    planned_blob = " ".join(
+        str(b.get("name", b)) if isinstance(b, dict) else str(b) for b in planned
+    ).lower()
     missing = tuple(m for m in corpus_methods if m.lower() not in planned_blob)
     return OmittedBaselines(missing=missing, corpus_size=len(corpus_methods))

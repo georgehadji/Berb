@@ -26,6 +26,7 @@ from berb.llm.cross_model import (
     parse_cross_model_verdict,
     resolve_adversarial_llm_config,
 )
+from berb.llm.registry import stage_model
 from berb.pipeline._domain import _detect_domain  # noqa: F401
 from berb.pipeline._helpers import (
     StageResult,
@@ -59,6 +60,13 @@ logger = logging.getLogger(__name__)
 # ---------------------------------------------------------------------------
 # Stage 22 helpers
 # ---------------------------------------------------------------------------
+
+
+def _strip_outer_fence(text: str) -> str:
+    """Unwrap a paper the model returned inside one ```markdown fence."""
+    m = re.fullmatch(r"\s*```(?:markdown|md)?[ \t]*\n(.*)\n```\s*", text, re.DOTALL)
+    return m.group(1) if m else text
+
 
 _KNOWN_PACKAGES: dict[str, str] = {
     "numpy": "numpy",
@@ -352,7 +360,7 @@ def _execute_export_publish(
             json_mode=sp.json_mode,
             max_tokens=sp.max_tokens,
         )
-        final_paper = resp.content
+        final_paper = _strip_outer_fence(resp.content)
         # Content guard: reject LLM output that truncates the paper
         if revised and len(final_paper) < 0.6 * len(revised):
             logger.warning(
@@ -1072,7 +1080,10 @@ def _execute_export_publish(
         )
         # --- Phase 1 anti-fabrication: verify paper against VerifiedRegistry ---
         _vresult = None  # BUG-DA8-04: Initialize before try to avoid fragile dir() check
+        _unsupported: list[Any] = []
         try:
+            from berb.pipeline.experiment_repair import _load_experiment_code
+            from berb.pipeline.paper_verifier import experiment_code_numbers
             from berb.pipeline.paper_verifier import verify_paper as _verify_paper
 
             # BUG-222: Use best_only=True to validate against promoted best data only
@@ -1087,6 +1098,10 @@ def _execute_export_publish(
             )
             if _vr22.values:
                 _vresult = _verify_paper(tex_content, _vr22)
+                _code_numbers = experiment_code_numbers(_load_experiment_code(run_dir))
+                _unsupported = [
+                    u for u in _vresult.unsupported_measurements if u.value not in _code_numbers
+                ]
                 (stage_dir / "paper_verification.json").write_text(
                     json.dumps(
                         {
@@ -1105,6 +1120,10 @@ def _execute_export_publish(
                                     "in_table": u.in_table,
                                 }
                                 for u in _vresult.unverified_numbers[:20]
+                            ],
+                            "blocking_numbers": [
+                                {"value": u.value, "line": u.line_number, "section": u.section}
+                                for u in _unsupported
                             ],
                             "fabricated_conditions": [
                                 {"name": fc.name, "line": fc.line_number}
@@ -1127,7 +1146,29 @@ def _execute_export_publish(
                     _vresult.fabrication_rate * 100,
                 )
         except Exception as _pv_exc:
-            logger.debug("Stage 22: Paper verification skipped: %s", _pv_exc)
+            logger.warning("Stage 22: number check failed, proceeding without gate: %s", _pv_exc)
+
+        # The cleanup below only reaches tables and results sections, so a
+        # number invented in running text would otherwise be exported.
+        if _unsupported:
+            _bad = ", ".join(dict.fromkeys(f"{u.value:g}" for u in _unsupported))
+            logger.error(
+                "Stage 22: %d number(s) in the text match no experiment result — "
+                "blocking export: %s",
+                len(_unsupported),
+                _bad,
+            )
+            artifacts.append("paper_verification.json")
+            return StageResult(
+                stage=Stage.EXPORT_PUBLISH,
+                status=StageStatus.FAILED,
+                artifacts=tuple(artifacts),
+                evidence_refs=tuple(f"stage-22/{a}" for a in artifacts),
+                error=(
+                    f"E22_EXPORT_FAIL: {len(_unsupported)} number(s) in the text match no "
+                    f"experiment result: {_bad} (see paper_verification.json)"
+                ),
+            )
 
         # BUG-23 P1: Enforce REJECT verdict — sanitize unverified numbers
         if _vresult is not None and getattr(_vresult, "severity", None) == "REJECT":
@@ -1635,7 +1676,7 @@ def _execute_export_publish(
     try:
         disclosure_facts = DisclosureFacts(
             provider=config.llm.provider,
-            model=config.llm.primary_model,
+            model=", ".join(sorted({stage_model(int(s), config) for s in Stage})),
             cross_model_verification_used=cross_model_enabled(config.security),
         )
         (stage_dir / "ai_disclosure.md").write_text(

@@ -67,10 +67,11 @@ def test_an_explicit_model_is_honoured() -> None:
     assert base.calls[0]["model"] == "pinned-model"
 
 
-def test_without_a_model_the_configured_primary_is_used() -> None:
+def test_without_a_model_the_base_client_chooses() -> None:
+    """Naming the primary here would skip its fallbacks and its stage routing."""
     base = _FakeBase()
     _client(base).chat([{"role": "user", "content": "hi"}])
-    assert base.calls[0]["model"] == base.config.primary_model
+    assert base.calls[0]["model"] is None
 
 
 def test_config_reaches_the_object_that_makes_the_request() -> None:
@@ -102,7 +103,7 @@ async def test_complete_still_returns_routing_metadata() -> None:
     result = await _client(base).complete([{"role": "user", "content": "hi"}])
 
     assert result.response.content == "ok"
-    assert result.selected_model == base.config.primary_model
+    assert result.selected_model == result.response.model
     assert result.selected_tier == "default"
 
 

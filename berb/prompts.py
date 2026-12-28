@@ -293,6 +293,36 @@ _DEFAULT_BLOCKS: dict[str, str] = {
         "- The abstract must be readable by a researcher who skimmed only the title\n"
         "- First sentence must NOT start with 'We' or 'This paper'\n"
     ),
+    # Stage 13 path guidance; the container paths exist only in docker mode.
+    "docker_mount_topology": (
+        "DOCKER MOUNT TOPOLOGY (for fixing PermissionError/path issues):\n"
+        "- WRITABLE: /workspace/ (project files), /tmp/, /workspace/data/\n"
+        "- READ-ONLY: /opt/datasets/ (pre-cached CIFAR-10/100, MNIST, etc)\n"
+        "- If you see PermissionError on /opt/datasets, do NOT call "
+        "os.makedirs() there. Use root='/opt/datasets' with download=False.\n"
+        "- For new data downloads, use /workspace/data/ as root.\n\n"
+    ),
+    "relative_paths_only": (
+        "FILE PATHS: the experiment runs with the project directory as its working "
+        "directory. Write output files with relative paths only.\n\n"
+    ),
+    "metric_output_contract": (
+        "\n## Metric Output Contract (REQUIRED)\n"
+        "Results are read ONLY from lines main.py prints to stdout. A run that prints "
+        "none, or uses another key, counts as failed.\n"
+        "- Report the plan's main metric under exactly the key `{metric_key}`.\n"
+        "- As soon as each run ends, before starting the next, print with flush=True:\n"
+        "  `condition=<name> seed=<s> {metric_key}: <value>`\n"
+        "- For classification, print accuracy on the same line: "
+        "`... {metric_key}: <value> accuracy: <value>`\n"
+        "- After a condition's last seed, print:\n"
+        "  `condition=<name> {metric_key}_mean: <value> {metric_key}_std: <value>`\n"
+        "- Compare all main conditions first; run sweeps only if time is left. The run "
+        "is killed at the time limit and only printed lines survive.\n"
+        "- Synthetic data: for each seed, generate the data once and split it into train and "
+        "test. Never generate the test set with another random_state: make_blobs and "
+        "make_classification would move the classes.\n"
+    ),
     "compute_budget": (
         "\n## Compute Budget Constraint\n"
         "- Total execution time limit: {time_budget_sec} seconds\n"
@@ -1157,12 +1187,7 @@ _DEFAULT_SUB_PROMPTS: dict[str, dict[str, Any]] = {
             "CONDITION COUNT LIMIT (HARD RULE):\n"
             "- MAXIMUM 8 total conditions (baselines + methods + ablations).\n"
             "- If the previous code had >8 conditions, consolidate ablations to 2-3 values.\n\n"
-            "DOCKER MOUNT TOPOLOGY (for fixing PermissionError/path issues):\n"
-            "- WRITABLE: /workspace/ (project files), /tmp/, /workspace/data/\n"
-            "- READ-ONLY: /opt/datasets/ (pre-cached CIFAR-10/100, MNIST, etc)\n"
-            "- If you see PermissionError on /opt/datasets, do NOT call "
-            "os.makedirs() there. Use root='/opt/datasets' with download=False.\n"
-            "- For new data downloads, use /workspace/data/ as root.\n\n"
+            "{path_guidance}"
             "Current project files:\n{files_context}\n"
             "Run summaries (JSON):\n{run_summaries}"
         ),
@@ -1171,7 +1196,8 @@ _DEFAULT_SUB_PROMPTS: dict[str, dict[str, Any]] = {
     "iterative_repair": {
         "system": "You fix Python validation issues without adding unsafe behavior.",
         "user": (
-            "Fix all validation issues in main.py and return corrected Python code only.\n\n"
+            "Fix all validation issues. Return only the corrected files, each in "
+            "```filename:xxx.py format.\n\n"
             "## Validation Issues\n{issue_text}\n\n"
             "## Common RL Stability Fixes (apply if NaN/divergence detected):\n"
             "- Add gradient clipping: `torch.nn.utils.clip_grad_norm_(params, 1.0)`\n"
@@ -1567,8 +1593,8 @@ _DEFAULT_STAGES: dict[str, dict[str, Any]] = {
             "Return JSON: {shortlist:[...]} each with title, cite_key "
             "(if present), relevance_score (0-1), quality_score (0-1), "
             "keep_reason.\n"
-            "Preserve all original fields (paper_id, doi, arxiv_id, cite_key, "
-            "etc.) from the input.\n"
+            "Copy cite_key and title exactly. Return no other fields: the rest of each "
+            "record is joined back by cite_key. Keep each keep_reason under 20 words.\n"
             "Topic: {topic}\n"
             "Domains: {domains}\n"
             "Threshold: {quality_threshold}\n\n"
@@ -1591,6 +1617,7 @@ _DEFAULT_STAGES: dict[str, dict[str, Any]] = {
             "Candidates JSONL:\n{candidates_text}"
         ),
         "json_mode": True,
+        "max_tokens": 8192,
     },
     "knowledge_extract": {
         "system": "You extract high-signal evidence cards from papers.",

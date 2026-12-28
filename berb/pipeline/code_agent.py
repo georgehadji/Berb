@@ -287,12 +287,16 @@ class CodeAgent:
         # Phase 5: Review dialog
         review_rounds = 0
         if self._cfg.review_max_rounds > 0:
-            best.files, review_rounds = self._phase4_review(
-                best.files,
-                topic,
-                exp_plan,
-                metric,
-            )
+            try:
+                best.files, review_rounds = self._phase4_review(
+                    best.files,
+                    topic,
+                    exp_plan,
+                    metric,
+                )
+            except RuntimeError as exc:  # every model failed: the review is optional
+                logger.warning("Code review skipped: %s", exc)
+                self._log_event(f"  Review call failed: {exc}")
 
         elapsed = time.time() - t0
         self._log_event(
@@ -726,14 +730,19 @@ class CodeAgent:
                 return files
 
             # Targeted repair: ask LLM to fix specific critical issues
-            files = self._repair_critical_issues(
-                files,
-                critical,
-                topic,
-                exp_plan,
-                metric,
-                arch_spec,
-            )
+            try:
+                files = self._repair_critical_issues(
+                    files,
+                    critical,
+                    topic,
+                    exp_plan,
+                    metric,
+                    arch_spec,
+                )
+            except RuntimeError as exc:  # every model failed: as at the repair limit
+                logger.warning("Hard-validation repair stopped: %s", exc)
+                self._log_event(f"  Repair call failed, proceeding with warnings: {exc}")
+                return files
 
         return files
 
@@ -999,12 +1008,22 @@ class CodeAgent:
             if result.returncode == 0:
                 self._log_event(f"  Exec-fix iter {i}: code runs OK")
                 break
+            if result.timed_out and "Traceback" not in (result.stderr or ""):
+                # shortcut: a hang looks the same as a long run here; stages 12-13,
+                # which have the full time budget, handle real timeouts.
+                self._log_event(f"  Exec-fix iter {i}: still running at the limit, no error")
+                break
 
             self._log_event(
                 f"  Exec-fix iter {i}: crashed (rc={result.returncode}), "
                 f"stderr={len(result.stderr or '')} chars"
             )
-            files = self._fix_runtime_error(files, result)
+            try:
+                files = self._fix_runtime_error(files, result)
+            except RuntimeError as exc:  # every model failed: keep the code we have
+                logger.warning("Exec-fix stopped, keeping the current code: %s", exc)
+                self._log_event(f"  Exec-fix iter {i}: repair call failed: {exc}")
+                break
 
         return files
 
