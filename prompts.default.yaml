@@ -170,12 +170,14 @@ stages:
       {plan_text}'
   literature_screen:
     json_mode: true
+    max_tokens: 8192
     system: You are a strict domain-aware reviewer. Reject off-topic papers aggressively.
     user: 'Perform merged relevance+quality screening and return shortlist.
 
       Return JSON: {shortlist:[...]} each with title, cite_key (if present), relevance_score (0-1), quality_score (0-1), keep_reason.
 
-      Preserve all original fields (paper_id, doi, arxiv_id, cite_key, etc.) from the input.
+      Copy cite_key and title exactly. Return no other fields: the rest of each record is joined back by cite_key. Keep each
+      keep_reason under 20 words.
 
       Topic: {topic}
 

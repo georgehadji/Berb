@@ -8,15 +8,22 @@ import os
 import re
 import shutil
 import subprocess
+import sys
 import threading
 import time
+from collections.abc import Iterable
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Protocol
 
-from berb.config import SandboxConfig
+from berb.config import ExperimentConfig, SandboxConfig
 from berb.experiment.metrics import is_metric_name
-from berb.experiment.validator import validate_code, validate_requirements
+from berb.experiment.validator import (
+    COMMON_SCIENCE,
+    SAFE_STDLIB,
+    validate_code,
+    validate_requirements,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -56,6 +63,52 @@ def check_code_security(
     return f"Security validation rejected {label}: {details}"
 
 
+def project_module_names(paths: Iterable[Path]) -> frozenset[str]:
+    """Top-level names a project's files may import from the project itself.
+
+    *paths* are the project's files relative to its root. The entry point
+    runs with the project root first on ``sys.path``, so its root ``*.py``
+    files and its sub-directories that hold ``.py`` files are importable
+    (``from data import load`` in ``main.py``). Allowing them does not widen
+    the gate: every one of those files is scanned in the same pass, and a
+    banned module name stays banned because that check runs before the
+    allowlist. Standard-library names are left out, because a builtin or
+    frozen module resolves before ``sys.path``, so a local ``marshal.py``
+    would not stop ``import marshal`` reaching the real module.
+    """
+    names = {p.parts[0] if len(p.parts) > 1 else p.stem for p in paths if p.suffix == ".py"}
+    return frozenset(n for n in names if n.isidentifier()) - sys.stdlib_module_names
+
+
+def import_gate(experiment: ExperimentConfig) -> tuple[str, frozenset[str]]:
+    """The ``(import_policy, extra_allowed_imports)`` the run backend enforces.
+
+    The docker backend honours ``experiment.sandbox.allowed_imports`` but always
+    keeps the allowlist; ssh_remote and colab_drive scan with the allowlist
+    default and no extras. Code generation validates against this, so an import the gate
+    would reject is repaired in stage 10 instead of failing unrun in stage 12.
+    """
+    if experiment.mode == "sandbox":
+        return experiment.sandbox.import_policy, frozenset(experiment.sandbox.allowed_imports)
+    if experiment.mode == "docker":
+        return "allowlist", frozenset(experiment.sandbox.allowed_imports)
+    return "allowlist", frozenset()
+
+
+def import_allowlist_hint(experiment: ExperimentConfig) -> str:
+    """Prompt line naming every module the gate accepts; empty under denylist."""
+    policy, extra = import_gate(experiment)
+    if policy != "allowlist":
+        return ""
+    modules = ", ".join(sorted(SAFE_STDLIB | COMMON_SCIENCE | extra))
+    return (
+        "\nIMPORT ALLOWLIST (enforced before the experiment runs): the project may "
+        f"import ONLY these modules, plus its own files: {modules}.\n"
+        "Any other import, including a standard-library module not listed here, "
+        "rejects the whole project before it runs.\n"
+    )
+
+
 def _scan_project_inputs(
     project_dir: Path,
     *,
@@ -74,6 +127,9 @@ def _scan_project_inputs(
     choke point, so a future third input type has one obvious home instead
     of two copies to keep in sync between ExperimentSandbox and DockerSandbox.
     """
+    extra_allowed_imports = extra_allowed_imports | project_module_names(
+        p.relative_to(project_dir) for p in project_dir.rglob("*.py")
+    )
     for py_file in project_dir.rglob("*.py"):
         try:
             file_code = py_file.read_text(encoding="utf-8")
@@ -130,6 +186,9 @@ _SAFE_ENV_KEYS: frozenset[str] = frozenset(
         "HF_HOME",
         "TRANSFORMERS_CACHE",
         "TORCH_HOME",
+        # Windows: without it Winsock fails to initialise (WinError 10106), so
+        # `import asyncio` (and with it `import torch`) dies in the child.
+        "SYSTEMROOT",
     }
 )
 

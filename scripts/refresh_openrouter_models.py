@@ -75,9 +75,13 @@ def committed_ids() -> tuple[set[str], set[str]]:
 
 
 def main() -> int:
-    ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    ap = argparse.ArgumentParser(
+        description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter
+    )
     ap.add_argument("--diff", action="store_true", help="report the difference, change nothing")
-    ap.add_argument("--write", action="store_true", help="apply additions and vision-flag corrections")
+    ap.add_argument(
+        "--write", action="store_true", help="apply additions and vision-flag corrections"
+    )
     ap.add_argument("--vision", action="store_true", help="restrict to vision-capable models")
     ap.add_argument("--from-file", help="a saved /api/v1/models response instead of fetching")
     args = ap.parse_args()
@@ -117,6 +121,13 @@ def main() -> int:
         for r in rows:
             print(f"    {r}")
         print()
+
+    # A retired id in the registry fails on every call that uses it.
+    sys.path.insert(0, str(ROOT))
+    from berb.llm.registry import TASK_PROFILES
+
+    used = {m for p in TASK_PROFILES.values() for m in p.chain}
+    print(f"--- REGISTRY MODELS GONE FROM OPENROUTER: {sorted(used - live_ids) or 'none'}")
 
     if args.write:
         print("--write is not implemented yet: generating 3.5k lines of rows needs a")

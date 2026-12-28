@@ -98,8 +98,6 @@ def record_decision_history(
 
 def _version_rollback_stages(run_dir: Path, rollback_target: Stage, attempt: int) -> None:
     """Rename stage directories that will be overwritten by a PIVOT/REFINE."""
-    import shutil as _shutil
-
     from berb.pipeline.stages import Stage as _Stage
 
     rollback_num = int(rollback_target)
@@ -110,7 +108,8 @@ def _version_rollback_stages(run_dir: Path, rollback_target: Stage, attempt: int
         version_dir = run_dir / f"stage-{stage_num:02d}_v{attempt}"
         if stage_dir.exists():
             if version_dir.exists():
-                _shutil.rmtree(version_dir)
+                # From before a --from-stage re-run restarted the attempt count.
+                version_dir.rename(_superseded_path(run_dir, version_dir.name))
             stage_dir.rename(version_dir)
         # Repair attempts belong to the attempt being archived; left in place,
         # stage-14_repair_vK outranks the re-run stage-14 for every reader.
@@ -124,6 +123,52 @@ def _version_rollback_stages(run_dir: Path, rollback_target: Stage, attempt: int
     from berb.pipeline.checkpoint import forget_completed
 
     forget_completed(run_dir, range(rollback_num, decision_num + 1))
+
+
+def _superseded_path(run_dir: Path, name: str) -> Path:
+    """A free ``superseded/<name>-K`` path; no reader globs that directory."""
+    k = 1
+    while (dest := run_dir / "superseded" / f"{name}-{k}").exists():
+        k += 1
+    dest.parent.mkdir(exist_ok=True)
+    return dest
+
+
+def supersede_from_stage(run_dir: Path, from_stage: Stage) -> Path | None:
+    """Move the outputs of *from_stage* and every later stage out of readers' reach.
+
+    ``berb run --from-stage N`` re-runs stage N onward in an existing run
+    directory. Left in place, the previous attempt's ``stage-NN*`` dirs stay
+    visible to ``_find_prior_file``, which ranks a higher stage first, so a
+    re-run stage 12 read the old ``stage-14_repair_vK/experiment/`` instead of
+    the stage-10 code it was meant to run. Renaming them ``stage-NN_vK`` the way
+    a rollback does is not enough, because the stage number dominates that
+    rank; they go under ``superseded/`` instead, which no reader globs.
+    ``decision_history.json`` goes with them when stage 15 is re-run, so the
+    new attempt gets its full PIVOT/REFINE budget, and so do the promoted best
+    results when stage 14 is, since readers prefer them over the new ones.
+    Returns the directory they were moved to, or None if there were none.
+    """
+    from berb.pipeline._io_helpers import _stage_rank
+    from berb.pipeline.checkpoint import forget_completed
+
+    stale = [
+        d for d in run_dir.glob("stage-*") if d.is_dir() and _stage_rank(d)[0] >= int(from_stage)
+    ]
+    if not stale:
+        return None
+    dest = _superseded_path(run_dir, f"from-stage-{int(from_stage):02d}")
+    dest.mkdir()
+    for d in stale:
+        d.rename(dest / d.name)
+    root_files = ["decision_history.json"] if from_stage <= Stage.RESEARCH_DECISION else []
+    if from_stage <= Stage.RESULT_ANALYSIS:
+        root_files += ["experiment_summary_best.json", "analysis_best.md"]
+    for name in root_files:
+        if (run_dir / name).exists():
+            (run_dir / name).rename(dest / name)
+    forget_completed(run_dir, range(int(from_stage), max(int(s) for s in Stage) + 1))
+    return dest
 
 
 def _promote_best_stage14(run_dir: Path, config: RCConfig) -> None:

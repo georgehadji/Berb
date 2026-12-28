@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import logging
+import re
 from pathlib import Path
 from typing import Any
 
@@ -33,6 +34,19 @@ from berb.pipeline.stages import Stage, StageStatus
 from berb.prompts import PromptManager
 
 logger = logging.getLogger(__name__)
+
+# A dataset the experiment code generates, e.g. sklearn's make_classification.
+_GENERATED_DATA_RE = re.compile(r"\b(?:synthetic|simulated|make_\w+)", re.IGNORECASE)
+
+
+def _dataset_entries(plan: Any) -> list[Any]:
+    """The plan's datasets as a list; the LLM emits a list, a dict or one string."""
+    raw = plan.get("datasets") if isinstance(plan, dict) else None
+    if isinstance(raw, dict):
+        return [f"{name}: {spec}" for name, spec in raw.items()]
+    if isinstance(raw, list):
+        return raw
+    return [raw] if raw else []
 
 
 def _read_candidate_titles(run_dir: Path) -> tuple[str, ...]:
@@ -471,8 +485,16 @@ def _execute_experiment_design(
             _ba_domain_id,
             config.research.topic[:80],
         )
+    # Data the plan generates itself has no published benchmark to find; the
+    # agent used to swap it for CIFAR-10/100 on a synthetic-data topic.
+    _plan_datasets = _dataset_entries(plan)
+    _generated_datasets = [d for d in _plan_datasets if _GENERATED_DATA_RE.search(str(d))]
+    _ba_has_target = not _plan_datasets or len(_generated_datasets) < len(_plan_datasets)
+    if _ba_domain_ok and not _ba_has_target:
+        logger.info("BenchmarkAgent skipped: the plan generates all of its own data")
     if (
         _ba_domain_ok
+        and _ba_has_target
         and config.experiment.benchmark_agent.enabled
         and config.experiment.mode in ("sandbox", "docker")
         and llm is not None
@@ -523,7 +545,7 @@ def _execute_experiment_design(
 
             # Inject BenchmarkAgent selections into experiment plan
             if isinstance(plan, dict) and _benchmark_plan.selected_benchmarks:
-                plan["datasets"] = [
+                plan["datasets"] = _generated_datasets + [
                     b.get("name", "Unknown") for b in _benchmark_plan.selected_benchmarks
                 ]
                 # Normalize existing baselines to list of strings

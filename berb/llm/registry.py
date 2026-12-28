@@ -28,6 +28,8 @@ class TaskProfile:
     primary: str
     fallbacks: tuple[str, ...] = ()
     temperature: float = 0.7
+    # OpenRouter reasoning effort; "" leaves the model's own default.
+    effort: str = ""
 
     @property
     def chain(self) -> tuple[str, ...]:
@@ -40,50 +42,91 @@ class TaskProfile:
 #   generative prose -> 0.7, the usual quality/diversity knee.
 #   review -> 0.6: the ensemble wants *disagreeing* reviewers, so some
 #   spread is the point; lower would collapse the personas together.
+#
+# Model rationale (2026-12-28; scores, live tests and prices are in
+# tasks/model_selection_2026-12.md):
+#   review runs on a different vendor from writing, so no model grades its
+#   own prose, and on one that rarely invents facts.
+#   fast needs fallbacks that accept effort "none"; some models reject it.
 TASK_PROFILES: dict[str, TaskProfile] = {
     "fast": TaskProfile(
-        primary="qwen/qwen3.7-flash",
-        fallbacks=("google/gemini-2.5-flash-lite", "mistralai/mistral-nemo"),
+        primary="deepseek/deepseek-v4.1-flash-1214",
+        fallbacks=("openai/gpt-6.1-terra", "google/gemini-2.5-flash-lite"),
         temperature=0.0,
+        effort="none",
     ),
     "literature": TaskProfile(
-        primary="google/gemini-2.5-flash",
-        fallbacks=("qwen/qwen3.7-flash", "openai/gpt-4o-mini"),
+        primary="deepseek/deepseek-v4.1-flash-1214",
+        fallbacks=("moonshotai/kimi-k3.2-flash", "openai/gpt-6.1-terra"),
         temperature=0.2,
+        effort="low",
     ),
     "reasoning": TaskProfile(
-        primary="anthropic/claude-opus-5",
-        fallbacks=("openai/gpt-5.4", "google/gemini-2.5-pro"),
+        primary="anthropic/claude-opus-5.6",
+        fallbacks=("openai/gpt-6.2-sol", "google/gemini-4-neon"),
         temperature=0.3,
+        effort="high",
     ),
     "code": TaskProfile(
-        primary="anthropic/claude-sonnet-5",
-        fallbacks=("openai/gpt-4.1", "qwen/qwen3.7-flash"),
+        primary="openai/gpt-6.2-sol",
+        fallbacks=("anthropic/claude-sonnet-5.6", "deepseek/deepseek-v4.1-flash-1214"),
         temperature=0.1,
+        effort="high",
     ),
     "writing": TaskProfile(
-        primary="anthropic/claude-sonnet-5",
-        fallbacks=("openai/gpt-4.1", "google/gemini-2.5-pro"),
+        primary="anthropic/claude-sonnet-5.6",
+        fallbacks=("google/gemini-4-neon", "openai/gpt-6.2-sol"),
         temperature=0.7,
+        effort="medium",
     ),
     "review": TaskProfile(
-        primary="anthropic/claude-opus-5",
-        fallbacks=("openai/gpt-5.4", "anthropic/claude-sonnet-5"),
+        primary="google/gemini-4-neon",
+        fallbacks=("openai/gpt-6.2-sol", "anthropic/claude-opus-5.6"),
         temperature=0.6,
+        effort="medium",
     ),
     "vision": TaskProfile(
-        primary="google/gemini-2.5-flash",
-        fallbacks=("qwen/qwen3.7-flash", "google/gemini-2.5-pro"),
+        primary="moonshotai/kimi-k3.2-flash",
+        fallbacks=("deepseek/deepseek-v4.1-flash-1214", "openai/gpt-6.1-terra"),
         temperature=0.2,
+        effort="low",
     ),
     "image_gen": TaskProfile(
-        primary="google/gemini-2.5-flash-image",
-        fallbacks=(
-            "google/gemini-3.1-flash-image-preview",
-            "google/gemini-3-pro-image-preview",
-        ),
+        primary="google/gemini-nano-banana-3",
+        fallbacks=("google/gemini-nano-banana-2.1", "google/gemini-3.1-flash-image"),
         temperature=1.0,
     ),
+}
+
+# Cross-encoder that orders search results before screening (llm/rerank.py).
+RERANK_MODEL = "cohere/rerank-5-fast"
+
+# Which task each pipeline stage is. Keys are pipeline Stage values; importing
+# the enum here would be circular, so tests/test_model_registry.py checks them.
+STAGE_TASKS: dict[int, str] = {
+    1: "reasoning",  # TOPIC_INIT
+    2: "reasoning",  # PROBLEM_DECOMPOSE
+    3: "fast",  # SEARCH_STRATEGY
+    4: "fast",  # LITERATURE_COLLECT
+    5: "literature",  # LITERATURE_SCREEN
+    6: "fast",  # KNOWLEDGE_EXTRACT
+    7: "reasoning",  # SYNTHESIS
+    8: "reasoning",  # HYPOTHESIS_GEN
+    9: "reasoning",  # EXPERIMENT_DESIGN
+    10: "code",  # CODE_GENERATION
+    11: "fast",  # RESOURCE_PLANNING
+    12: "code",  # EXPERIMENT_RUN
+    13: "code",  # ITERATIVE_REFINE
+    14: "code",  # RESULT_ANALYSIS: mostly figure scripts and numbers
+    15: "reasoning",  # RESEARCH_DECISION
+    16: "writing",  # PAPER_OUTLINE
+    17: "writing",  # PAPER_DRAFT
+    18: "review",  # PEER_REVIEW
+    19: "writing",  # PAPER_REVISION
+    20: "review",  # QUALITY_GATE
+    21: "fast",  # KNOWLEDGE_ARCHIVE
+    22: "writing",  # EXPORT_PUBLISH
+    23: "literature",  # CITATION_VERIFY
 }
 
 # Reasoning-family models pin sampling internally and reject an explicit
@@ -152,6 +195,9 @@ class ModelsConfig:
     vision: str = ""
     image_gen: str = ""
     temperatures: tuple[tuple[str, float], ...] = field(default=())
+    # Pick the model per pipeline stage (STAGE_TASKS) instead of running every
+    # stage on llm.primary_model. OpenRouter only: the ids are its slugs.
+    by_stage: bool = False
 
     def override_for(self, task: str) -> str:
         return getattr(self, task, "") if task in TASK_PROFILES else ""
@@ -190,6 +236,22 @@ def resolve_chain(task: str, cfg: RCConfig | None = None) -> tuple[str, ...]:
     return profile.chain
 
 
+def routes_by_stage(cfg: RCConfig | None) -> bool:
+    """True when each pipeline stage should run on its own task's model."""
+    models_cfg = getattr(cfg, "models", None)
+    return bool(
+        getattr(models_cfg, "by_stage", False)
+        and getattr(getattr(cfg, "llm", None), "provider", "") == "openrouter"
+    )
+
+
+def stage_model(stage: int, cfg: RCConfig) -> str:
+    """Model that drives *stage* under *cfg*."""
+    if routes_by_stage(cfg) and stage in STAGE_TASKS:
+        return resolve(STAGE_TASKS[stage], cfg)
+    return cfg.llm.primary_model
+
+
 def price_sorted_chain(task: str, cfg: RCConfig | None = None) -> tuple[str, ...]:
     """*task*'s chain reordered cheapest-input-price first.
 
@@ -223,6 +285,8 @@ def temperature_for(task: str, model_id: str, cfg: RCConfig | None = None) -> fl
 
 
 __all__ = [
+    "RERANK_MODEL",
+    "STAGE_TASKS",
     "TASK_PROFILES",
     "ModelsConfig",
     "TaskProfile",
@@ -232,5 +296,7 @@ __all__ = [
     "price_sorted_chain",
     "resolve",
     "resolve_chain",
+    "routes_by_stage",
+    "stage_model",
     "temperature_for",
 ]

@@ -216,3 +216,49 @@ def test_claim_strength_drift_check_exception_does_not_crash_stage(
     )
     assert result.status is StageStatus.DONE
     assert (_stage_dir(run_dir) / "paper_revised.md").exists()
+
+
+def _add_results(run_dir: Path) -> None:
+    metrics = {"Base/0/ece": 0.024, "Smooth/0/ece": 0.2828}
+    (run_dir / "experiment_summary_best.json").write_text(
+        json.dumps({"best_run": {"metrics": metrics}, "metrics_summary": {}}), encoding="utf-8"
+    )
+
+
+_BAD = "Smoothing gives 0.417 error, against 0.024 without it. Others agree [guo2017calibration]."
+_GOOD = _BAD.replace("0.417", "0.283")
+_PAPER = (
+    f"# Paper\n\n## Results\n\n{_BAD}\n\n| Method | ECE |\n|---|---|\n| Smooth | 0.283 |\n\nEnd.\n"
+)
+
+
+@pytest.mark.parametrize(
+    ("answer", "kept"),
+    [
+        (_GOOD, _GOOD),
+        ({"text": _GOOD}, _GOOD),
+        ("Smoothing gives 0.283 error, against 0.024 without it.", _BAD),  # lost the citation
+        (_BAD.replace("0.417", "0.555"), _BAD),  # another invention
+    ],
+)
+def test_unsupported_number_is_corrected_in_place(tmp_path: Path, answer: Any, kept: str) -> None:
+    run_dir = _claim_drift_run_dir(tmp_path)
+    _add_results(run_dir)
+    llm = _SequencedFakeLLMClient(_PAPER, f"```json\n{json.dumps({'5': answer})}\n```")
+    rc_executor._execute_paper_revision(
+        _stage_dir(run_dir), run_dir, _rc_config(tmp_path), AdapterBundle(), llm=llm
+    )
+    revised = (_stage_dir(run_dir) / "paper_revised.md").read_text(encoding="utf-8")
+    assert revised.strip() == _PAPER.replace(_BAD, kept).strip()
+
+
+def test_supported_paper_costs_no_correction_call(tmp_path: Path) -> None:
+    from berb.pipeline.stage_impls._review import _correct_unsupported_numbers
+
+    run_dir = _claim_drift_run_dir(tmp_path)
+    _add_results(run_dir)
+    llm = _SequencedFakeLLMClient("{}", "{}")
+    paper = _PAPER.replace(_BAD, _GOOD)
+    config = _rc_config(tmp_path)
+    assert _correct_unsupported_numbers(paper, run_dir, config, llm, "") == paper  # type: ignore[arg-type]
+    assert llm.call_count == 0

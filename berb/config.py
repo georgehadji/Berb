@@ -1483,7 +1483,7 @@ def _parse_models_config(data: dict[str, Any]) -> ModelsConfig:
     """Parse the ``models:`` block into per-task model/temperature overrides."""
     from berb.llm.registry import TASK_PROFILES
 
-    unknown = set(data) - set(TASK_PROFILES) - {"temperatures"}
+    unknown = set(data) - set(TASK_PROFILES) - {"temperatures", "by_stage"}
     if unknown:
         import logging as _cfg_log
 
@@ -1502,6 +1502,7 @@ def _parse_models_config(data: dict[str, Any]) -> ModelsConfig:
     return ModelsConfig(
         **{task: str(data.get(task, "") or "") for task in TASK_PROFILES},
         temperatures=temps,
+        by_stage=bool(data.get("by_stage", False)),
     )
 
 

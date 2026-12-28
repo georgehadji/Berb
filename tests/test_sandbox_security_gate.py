@@ -7,6 +7,8 @@ from __future__ import annotations
 from pathlib import Path
 from unittest.mock import patch
 
+import pytest
+
 from berb.config import DockerSandboxConfig
 from berb.experiment.docker_sandbox import DockerSandbox
 from berb.experiment.sandbox import ExperimentSandbox, SandboxConfig
@@ -87,8 +89,10 @@ class TestSubprocessEnvStripping:
         from berb.experiment.sandbox import safe_subprocess_env
 
         monkeypatch.setenv("PATH", "/usr/bin")
+        monkeypatch.setenv("SYSTEMROOT", r"C:\Windows")
         env = safe_subprocess_env()
         assert env["PATH"] == "/usr/bin"
+        assert env["SYSTEMROOT"] == r"C:\Windows"  # Winsock needs it; else import torch fails
         assert env["PYTHONUNBUFFERED"] == "1"
 
     def test_spawn_sites_use_the_sanitised_env(self, tmp_path: Path, monkeypatch):
@@ -195,7 +199,135 @@ class TestRequirementsTxtGate:
         mock_run.assert_not_called()
 
 
+class TestProjectLocalImports:
+    """A multi-file project may import its own modules under the allowlist."""
+
+    def _project(self, tmp_path: Path, files: dict[str, str]) -> Path:
+        project_dir = tmp_path / "project"
+        for name, code in files.items():
+            (project_dir / name).parent.mkdir(parents=True, exist_ok=True)
+            (project_dir / name).write_text(code, encoding="utf-8")
+        return project_dir
+
+    def test_sibling_modules_and_packages_are_allowed(self, tmp_path: Path):
+        from berb.experiment.sandbox import _scan_project_inputs
+
+        project_dir = self._project(
+            tmp_path,
+            {
+                "main.py": "from data import load\nimport methods\nfrom utils.io import save\n",
+                "data.py": "import numpy as np\n",
+                "methods.py": "from config import Cfg\n",
+                "config.py": "class Cfg: ...\n",
+                "utils/io.py": "from .fmt import dumps\n",
+                "utils/fmt.py": "import json\n",
+            },
+        )
+        assert _scan_project_inputs(project_dir) is None
+
+    def test_module_missing_from_the_project_is_still_rejected(self, tmp_path: Path):
+        from berb.experiment.sandbox import _scan_project_inputs
+
+        project_dir = self._project(tmp_path, {"main.py": "from config import Cfg\n"})
+        rejection = _scan_project_inputs(project_dir)
+        assert rejection is not None and "from config" in rejection
+
+    def test_local_file_cannot_unban_a_banned_module(self, tmp_path: Path):
+        from berb.experiment.sandbox import _scan_project_inputs
+
+        project_dir = self._project(
+            tmp_path, {"main.py": "import subprocess\n", "subprocess.py": "x = 1\n"}
+        )
+        rejection = _scan_project_inputs(project_dir)
+        assert rejection is not None and "Banned module" in rejection
+
+    def test_stdlib_names_are_not_treated_as_project_modules(self):
+        from berb.experiment.sandbox import project_module_names
+
+        paths = ["marshal.py", "data.py", "my-notes.py", "utils/io.py", "requirements.txt"]
+        assert project_module_names(Path(p) for p in paths) == frozenset({"data", "utils"})
+
+
+class TestImportGate:
+    """Code generation must validate and prompt against the policy the run
+    backend enforces, or a project passes stage 10 and is rejected unrun."""
+
+    def test_sandbox_mode_uses_the_sandbox_config(self):
+        from berb.config import ExperimentConfig
+        from berb.experiment.sandbox import import_gate
+
+        exp = ExperimentConfig(
+            mode="sandbox", sandbox=SandboxConfig(allowed_imports=("torchvision",))
+        )
+        assert import_gate(exp) == ("allowlist", frozenset({"torchvision"}))
+
+    def test_docker_honours_allowed_imports_but_never_the_denylist(self):
+        from berb.config import ExperimentConfig
+        from berb.experiment.sandbox import import_gate
+
+        exp = ExperimentConfig(
+            mode="docker",
+            sandbox=SandboxConfig(import_policy="denylist", allowed_imports=("torchvision",)),
+        )
+        assert import_gate(exp) == ("allowlist", frozenset({"torchvision"}))
+
+    def test_other_backends_use_the_bare_allowlist(self):
+        from berb.config import ExperimentConfig
+        from berb.experiment.sandbox import import_gate
+
+        exp = ExperimentConfig(
+            mode="ssh_remote", sandbox=SandboxConfig(allowed_imports=("torchvision",))
+        )
+        assert import_gate(exp) == ("allowlist", frozenset())
+
+    def test_hint_lists_allowed_modules_and_omits_pickle(self):
+        from berb.config import ExperimentConfig
+        from berb.experiment.sandbox import import_allowlist_hint
+
+        exp = ExperimentConfig(
+            mode="sandbox", sandbox=SandboxConfig(allowed_imports=("torchvision",))
+        )
+        listed = import_allowlist_hint(exp).split("own files: ")[1].split(".\n")[0].split(", ")
+        assert {"argparse", "numpy", "torch", "torchvision"} <= set(listed)
+        assert "pickle" not in listed
+
+    def test_hint_is_empty_under_denylist(self):
+        from berb.config import ExperimentConfig
+        from berb.experiment.sandbox import import_allowlist_hint
+
+        exp = ExperimentConfig(mode="sandbox", sandbox=SandboxConfig(import_policy="denylist"))
+        assert import_allowlist_hint(exp) == ""
+
+
 class TestDockerSandboxGate:
+    @pytest.mark.parametrize(
+        ("allowed", "module", "rejected"),
+        [
+            ((), "torchvision", True),
+            (("torchvision",), "torchvision", False),
+            (("subprocess",), "subprocess", True),  # banned stays banned
+        ],
+    )
+    def test_factory_passes_allowed_imports_to_the_gate(
+        self, tmp_path: Path, allowed: tuple[str, ...], module: str, rejected: bool
+    ):
+        from berb.config import ExperimentConfig
+        from berb.experiment.factory import create_sandbox
+
+        project = tmp_path / "project"
+        project.mkdir()
+        (project / "main.py").write_text(f"import {module}\n", encoding="utf-8")
+        exp = ExperimentConfig(mode="docker", sandbox=SandboxConfig(allowed_imports=allowed))
+        with (
+            patch.object(DockerSandbox, "check_docker_available", return_value=True),
+            patch.object(DockerSandbox, "ensure_image", return_value=True),
+            patch.object(DockerSandbox, "_execute") as execute,
+        ):
+            sandbox = create_sandbox(exp, tmp_path / "work")
+            sandbox.run_project(project)
+            sandbox.run(f"import {module}\n")
+        assert execute.call_count == (0 if rejected else 2)
+
     @patch("berb.experiment.docker_sandbox.subprocess.run")
     def test_run_rejects_malicious_code_without_spawning(self, mock_run, tmp_path: Path):
         sandbox = DockerSandbox(DockerSandboxConfig(), tmp_path / "work")

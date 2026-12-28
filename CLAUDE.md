@@ -158,7 +158,9 @@ LLM prompts are centralized in `prompts.default.yaml` (~150 KB).
 
 ### LLM Routing
 
-`berb/llm/nadirclaw_router.py` (used by `berb/llm/smart_client.py` when `config.nadirclaw.enabled`) optimizes model selection and context by cost — it is the only live router. `berb/llm/extended_router.py` was deleted on 2026-09-02 (W4): its `_create_provider` returned a `_MockProvider` ("In production, this would create the actual provider instance"), nothing under `berb/pipeline/` imported it, and its only real consumer was a test mocking against it. Supported providers, via `berb.llm.create_llm_client()`: OpenAI, Anthropic, DeepSeek, Perplexity, xAI, OpenRouter, MiniMax.
+**Model per stage:** with `models.by_stage: true` (OpenRouter only; on in the shipped configs, off by default) each stage runs on the model chosen for its job in `berb/llm/registry.py` (`TASK_PROFILES`, `STAGE_TASKS`). Off, every stage uses `llm.primary_model`. Rationale and test results: `tasks/model_selection_2026-12.md`. Stage 5 reranks candidates (`berb/llm/rerank.py`) on OpenRouter either way.
+
+`berb/llm/nadirclaw_router.py` (used by `berb/llm/smart_client.py` when `config.nadirclaw.enabled`) optimizes model selection and context by cost when enabled, and then overrides the per-stage choice. `berb/llm/extended_router.py` was deleted on 2026-09-02 (W4): its `_create_provider` returned a `_MockProvider` ("In production, this would create the actual provider instance"), nothing under `berb/pipeline/` imported it, and its only real consumer was a test mocking against it. Supported providers, via `berb.llm.create_llm_client()`: OpenAI, Anthropic, DeepSeek, Perplexity, xAI, OpenRouter, MiniMax.
 
 ### Testing Conventions
 

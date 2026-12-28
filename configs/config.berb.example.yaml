@@ -50,12 +50,11 @@ llm:
   wire_api: "chat_completions"  # Set to "responses" for Responses-only gateways
   api_key: ""
   
-  # Optimized defaults (97% cost savings vs premium)
-  primary_model: "qwen/qwen3.5-flash-02-23"
+  # Used when models.by_stage (below) is off, and for calls outside a stage.
+  primary_model: "deepseek/deepseek-v4.1-flash-1214"
   fallback_models:
-    - "minimax/minimax-m2.5:free"
-    - "z-ai/glm-4.7-flash"
-    - "qwen/qwen3.5-9b"
+    - "moonshotai/kimi-k3.2-flash"
+    - "openai/gpt-6.1-terra"
 
   # Pin OpenRouter's upstream provider instead of its default cross-provider
   # load balancing. Only takes effect when provider: "openrouter" above.
@@ -72,6 +71,12 @@ llm:
   # fallback to normal synchronous calls, so leaving this off just means
   # missing the discount, never a stalled run.
   # batch_review_enabled: true
+
+# Run each stage on the model picked for its job (berb/llm/registry.py) instead
+# of running everything on llm.primary_model. OpenRouter only. Costs roughly
+# $4-5 per paper instead of under $1; set to false to go back.
+models:
+  by_stage: true
 
   # --- Provider-specific examples ---
   # MiniMax (best budget):

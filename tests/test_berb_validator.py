@@ -491,6 +491,12 @@ def test_validate_security_allowlist_mode_extra_allowed_imports():
     assert result.ok is True
 
 
+def test_validate_security_allowlist_mode_allows_relative_imports():
+    """A relative import can only name the project's own code."""
+    result = validate_security("from .helpers import f\n", import_policy="allowlist")
+    assert result.ok is True
+
+
 def test_validate_security_allowlist_does_not_double_report_banned_module():
     """A banned module under allowlist mode gets ONE issue, not two —
     BANNED_MODULES and the allowlist check must not both fire."""
