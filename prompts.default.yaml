@@ -108,7 +108,9 @@ stages:
     system: You are a publication formatting editor.
     user: 'Format revised paper into clean final markdown for publication export.
 
-      Preserve content quality and readability.
+      Preserve content quality and readability. Keep LaTeX commands, math and environments exactly as they are.
+
+      Output only the paper: no notes to the editor, comments or change list.
 
       Input paper:
 

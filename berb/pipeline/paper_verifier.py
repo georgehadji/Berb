@@ -13,6 +13,7 @@ import logging
 import math
 import re
 from dataclasses import dataclass, field
+from decimal import Decimal
 from pathlib import Path
 
 from berb.pipeline.verified_registry import VerifiedRegistry
@@ -242,6 +243,9 @@ def verify_paper(
 
     # 4. Extract and verify numbers
     lines = tex_text.split("\n")
+    holm = {
+        start: _holm_p_values(lines[start : end + 1], registry) for start, end, _ in table_ranges
+    }
     for line_idx, line in enumerate(lines):
         line_num = line_idx + 1
         section = _section_at_line(sections, line_idx)
@@ -270,7 +274,7 @@ def verify_paper(
             result.total_numbers_checked += 1
 
             # Always-allowed numbers
-            if value in _ALWAYS_ALLOWED:
+            if value in _ALWAYS_ALLOWED or _CONFIDENCE_LEVEL_RE.match(line, m.end()):
                 result.total_numbers_verified += 1
                 continue
 
@@ -280,6 +284,11 @@ def verify_paper(
             is_strict_ctx = _is_strict_section(section_lower, strict_sections) or in_table
             _int_limit = 5 if is_strict_ctx else 20
             if value == int(value) and abs(value) <= _int_limit:
+                result.total_numbers_verified += 1
+                continue
+
+            table_holm = next((holm[s] for s, e, _ in table_ranges if s <= line_idx <= e), [])
+            if any(_prints_as(v, num_str) for v in (*registry.seed_statistics, *table_holm)):
                 result.total_numbers_verified += 1
                 continue
 
@@ -423,6 +432,35 @@ def _is_strict_section(section_lower: str, strict_set: set[str]) -> bool:
     return False
 
 
+_CONFIDENCE_LEVEL_RE = re.compile(r"\s*\\?%[\s-]*(?:confidence|CI\b|bootstrap)")
+
+
+def _prints_as(value: float, text: str) -> bool:
+    """True when *text* is *value* rounded to the decimals it is written with."""
+    return abs(float(text) - value) <= 0.5 * 10.0 ** int(Decimal(text).as_tuple().exponent) + 1e-12
+
+
+def _holm_p_values(rows: list[str], registry: VerifiedRegistry) -> list[float]:
+    """Holm-adjusted p-values for the paired tests a table lists.
+
+    The correction depends on which comparisons were made together, so the family is
+    read from the table: rows that show both the difference and the p-value of a test.
+    """
+    family: list[float] = []
+    for row in rows:
+        texts = [t for t in _NUMBER_RE.findall(row) if "." in t]
+        tests = [
+            p
+            for diff, p in registry.paired_tests
+            if any(_prints_as(diff, t) for t in texts) and any(_prints_as(p, t) for t in texts)
+        ]
+        family += tests[:1]
+    adjusted: list[float] = []
+    for i, p in enumerate(sorted(family)):
+        adjusted.append(max([min(1.0, (len(family) - i) * p), *adjusted[-1:]]))
+    return adjusted
+
+
 def _reads_as_measurement(line: str, m: re.Match[str]) -> bool:
     """True when the number at *m* is stated as a result of this paper.
 
@@ -433,7 +471,7 @@ def _reads_as_measurement(line: str, m: re.Match[str]) -> bool:
     percent = re.match(r"\s*\\?%", after)
     if "." not in m.group(1) and not percent:
         return False
-    if percent and re.match(r"[\s-]*(?:confidence|CI\b|bootstrap)", after[percent.end() :]):
+    if _CONFIDENCE_LEVEL_RE.match(after):
         return False
     if _SECTION_RE.search(line) or _LABEL_BEFORE_RE.search(line[: m.start()]):
         return False

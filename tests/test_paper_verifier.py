@@ -8,6 +8,7 @@ from pathlib import Path
 import pytest
 
 from berb.pipeline.paper_verifier import (
+    _prints_as,
     experiment_code_numbers,
     verify_paper,
 )
@@ -192,6 +193,41 @@ class TestUnsupportedMeasurements:
 
     def test_numbers_in_the_experiment_code_are_known(self) -> None:
         assert experiment_code_numbers({"main.py": "eps = 0.15\nlr=3e-4"}) == {0.15, 3e-4}
+
+
+class TestSeedStatistics:
+    """Statistics that follow from the per-seed values are not fabricated."""
+
+    CONDITIONS = {
+        "a": {0: 0.3419, 1: 0.3613, 2: 0.3225},
+        "b": {0: 0.2481, 1: 0.2864, 2: 0.2375},
+        "c": {0: 0.3242, 1: 0.3537, 2: 0.3190},
+    }
+
+    def _bad(self, *rows: str) -> list[float]:
+        pytest.importorskip("scipy")
+        tex = (
+            "\\section{Results}\n\\begin{table}\n\\caption{Scores}\n\\begin{tabular}{lllll}\n"
+            "Pair & Diff & 95\\% CI & $p$ & Holm \\\\\n"
+            + "\n".join(rows)
+            + "\n\\end{tabular}\n\\end{table}\n"
+        )
+        registry = _make_registry(conditions=self.CONDITIONS)
+        return [u.value for u in verify_paper(tex, registry).unverified_numbers]
+
+    def test_paired_statistics_in_either_direction(self) -> None:
+        assert not self._bad(
+            r"b vs a & $-0.0846$ & [$-0.1081$, $-0.0611$] & 0.004 & 0.008 \\",
+            r"a vs c & 0.0096 & [$-0.009$, 0.028] & 0.151 & 0.151 \\",
+        )
+
+    def test_scientific_notation_is_matched_at_its_own_precision(self) -> None:
+        assert _prints_as(0.00031, "3e-4")
+        assert not _prints_as(0.0042, "3e-4")
+
+    def test_wrong_statistics_are_still_caught(self) -> None:
+        bad = self._bad(r"b vs a & $-0.0846$ & [$-0.1382$, $-0.0409$] & 0.004 & 0.033 \\")
+        assert bad == [-0.1382, -0.0409, 0.033]
 
 
 class TestFabricatedConditions:

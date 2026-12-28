@@ -2599,7 +2599,9 @@ _DEFAULT_STAGES: dict[str, dict[str, Any]] = {
         "user": (
             "Format revised paper into clean final markdown for publication "
             "export.\n"
-            "Preserve content quality and readability.\n"
+            "Preserve content quality and readability. Keep LaTeX commands, math and "
+            "environments exactly as they are.\n"
+            "Output only the paper: no notes to the editor, comments or change list.\n"
             "CITATION FORMAT (CRITICAL): All citations MUST remain in [cite_key] bracket "
             "format, e.g. [smith2024transformer]. Do NOT convert to author-year "
             "format like [Smith et al., 2024]. The [cite_key] format is required "
