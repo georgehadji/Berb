@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import logging
+import re
 from pathlib import Path
 from typing import Any
 
@@ -29,6 +30,38 @@ from berb.pipeline.stages import Stage, StageStatus
 from berb.prompts import PromptManager
 
 logger = logging.getLogger(__name__)
+
+# A parameter set to zero inside a condition name: "smoothing0.0", "dropout=0".
+_RE_ZERO_PARAM = re.compile(r"([A-Za-z]+)=?0(?:\.0+)?(?![\d.])")
+
+
+def _identical_by_design(cond1: str, cond2: str, metrics: dict[str, Any]) -> bool:
+    """True if two methods match only because a shared parameter switches both off.
+
+    At smoothing 0.0 every smoothing method is plain cross-entropy. The proof
+    that the code is wired is that results differ once the parameter is not zero.
+    """
+
+    def nonzero(cond: str, m: re.Match[str]) -> dict[str, Any]:
+        """Results of *cond* at each non-zero value of the parameter."""
+        sibling = re.compile(
+            re.escape(cond[: m.end(1)]) + r"=?(\d+(?:\.\d+)?)" + re.escape(cond[m.end() :])
+        )
+        found = ((sibling.fullmatch(c), v) for c, v in metrics.items())
+        return {s.group(1): v for s, v in found if s and float(s.group(1)) != 0}
+
+    zeros2 = {m.group(0): m for m in _RE_ZERO_PARAM.finditer(cond2)}
+    for m1 in _RE_ZERO_PARAM.finditer(cond1):
+        if (m2 := zeros2.get(m1.group(0))) is None:
+            continue
+        on1, on2 = nonzero(cond1, m1), nonzero(cond2, m2)
+        if on1 and on2:
+            if any(on1[v] != on2[v] for v in on1.keys() & on2.keys()):
+                return True
+        # A baseline exists only at zero: the other method must react to the parameter.
+        elif any(v != metrics[cond1] for v in (on1 or on2).values()):
+            return True
+    return False
 
 
 @register_stage(
@@ -440,6 +473,10 @@ def _execute_result_analysis(
     _ablation_warnings: list[str] = []
     if _condition_summaries and len(_condition_summaries) >= 2:
         _cond_names = sorted(_condition_summaries.keys())
+        _cond_metrics = {
+            _c: _s.get("metrics") if isinstance(_s, dict) else None
+            for _c, _s in _condition_summaries.items()
+        }
         for _i in range(len(_cond_names)):
             for _j in range(_i + 1, len(_cond_names)):
                 _c1, _c2 = _cond_names[_i], _cond_names[_j]
@@ -462,6 +499,8 @@ def _execute_result_analysis(
                     if _v1 != _v2:
                         _all_equal = False
                         break
+                if _all_equal and _identical_by_design(_c1, _c2, _cond_metrics):
+                    continue
                 if _all_equal and _shared_keys:
                     _warn = (
                         f"ABLATION FAILURE: Conditions '{_c1}' and '{_c2}' produce "

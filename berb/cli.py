@@ -376,6 +376,11 @@ def cmd_run(args: argparse.Namespace) -> int:
                 file=sys.stderr,
             )
             return 1
+        from berb.pipeline.iterative import supersede_from_stage
+
+        moved_to = supersede_from_stage(run_dir, from_stage)
+        if moved_to is not None:
+            print(f"Moved earlier outputs of stage {int(from_stage)} onward to {moved_to}")
     elif resume:
         state = load_checkpoint(run_dir)
         if state is not None and state.complete:
@@ -701,7 +706,7 @@ _PROVIDER_MODELS = {
         "openai/gpt-4o",
         [
             "openai/gpt-4.1",
-            "anthropic/claude-sonnet-4-5-20250929",
+            "anthropic/claude-sonnet-5.6",
             "openai/gpt-4o-mini",
         ],
     ),
@@ -782,7 +787,7 @@ def cmd_init(args: argparse.Namespace) -> int:
         old_fallbacks = (
             "  fallback_models:\n"
             '    - "openai/gpt-4.1"\n'
-            '    - "anthropic/claude-sonnet-4-5-20250929"\n'
+            '    - "anthropic/claude-sonnet-5.6"\n'
             '    - "openai/gpt-4o-mini"'
         )
         new_fallbacks = "  fallback_models:\n" + "".join(f'    - "{m}"\n' for m in fallbacks)

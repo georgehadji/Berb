@@ -12,6 +12,7 @@ import pytest
 from berb.config import _parse_models_config
 from berb.llm.openrouter_models_data import OPENROUTER_MODELS
 from berb.llm.registry import (
+    STAGE_TASKS,
     TASK_PROFILES,
     ModelsConfig,
     bare,
@@ -20,8 +21,10 @@ from berb.llm.registry import (
     price_sorted_chain,
     resolve,
     resolve_chain,
+    stage_model,
     temperature_for,
 )
+from berb.pipeline.stages import Stage
 
 
 @pytest.mark.parametrize("task", sorted(TASK_PROFILES))
@@ -176,3 +179,29 @@ def test_price_sorted_chain_keeps_uncatalogued_models_last() -> None:
 def test_parse_models_config_ignores_unknown_task() -> None:
     cfg = _parse_models_config({"not_a_task": "x", "temperatures": {"not_a_task": 0.5}})
     assert cfg.temperature_for("not_a_task") is None
+
+
+def test_every_stage_has_a_task_with_a_profile() -> None:
+    assert set(STAGE_TASKS) == {int(s) for s in Stage}
+    assert set(STAGE_TASKS.values()) <= set(TASK_PROFILES)
+
+
+def test_review_runs_on_another_vendor_than_writing() -> None:
+    vendor = {t: TASK_PROFILES[t].primary.split("/")[0] for t in ("writing", "review")}
+    assert vendor["writing"] != vendor["review"]
+
+
+@pytest.mark.parametrize(
+    ("by_stage", "provider", "expected"),
+    [
+        (True, "openrouter", TASK_PROFILES["code"].primary),
+        (False, "openrouter", "openai/gpt-4o"),
+        (True, "openai", "openai/gpt-4o"),  # registry ids are OpenRouter slugs
+    ],
+)
+def test_stage_model_needs_the_switch_and_openrouter(
+    by_stage: bool, provider: str, expected: str
+) -> None:
+    cfg = _Cfg(_parse_models_config({"by_stage": by_stage}))
+    cfg.llm.provider = provider  # type: ignore[attr-defined]
+    assert stage_model(int(Stage.CODE_GENERATION), cfg) == expected  # type: ignore[arg-type]

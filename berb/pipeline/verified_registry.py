@@ -118,6 +118,17 @@ class VerifiedRegistry:
                 return True
         return False
 
+    def matches_as_written(self, text: str) -> bool:
+        """Check *text*, such as ``"0.936"``, at the precision it is written with.
+
+        One unit of the last digit is allowed, for truncated values. A relative
+        tolerance is too loose for this: with 100 conditions there are thousands
+        of registered values, and 1% around each covers nearly every number.
+        """
+        number = float(text)
+        unit = 10.0 ** -len(text.partition(".")[2]) + 1e-12
+        return any(abs(number - v) <= unit for v in self.values)
+
     def lookup(self, number: float, tolerance: float = 0.01) -> str | None:
         """Return the source description if *number* is verified, else None."""
         if not _is_finite(number):
@@ -188,6 +199,16 @@ class VerifiedRegistry:
                 if isinstance(mv, (int, float)) and _is_finite(mv):
                     reg.add_value(mv, f"condition_summaries.{cond_name}.{mk}")
                     reg.conditions[cond_name].aggregate_metric = mv
+            for ck, cv in cond_data.items():  # ci95_low, ci95_high, ...
+                if _is_finite(cv):
+                    reg.add_value(cv, f"condition_summaries.{cond_name}.{ck}")
+
+        # Significance tests stage 14 computed (t_stat, p_value, mean_diff, ...)
+        for pair in experiment_summary.get("paired_comparisons") or []:
+            for pk, pv in pair.items():
+                if _is_finite(pv):
+                    reg.add_value(pv, f"paired_comparisons.{pk}")
+                    reg.add_value(abs(pv), f"|paired_comparisons.{pk}|")
 
         # --- 3. Extract metrics_summary (min/max/mean per key) ---
         for key, stats in experiment_summary.get("metrics_summary", {}).items():
@@ -225,11 +246,12 @@ class VerifiedRegistry:
                     reg.add_value(diff, f"diff({c1.name}-{c2.name})")
                     reg.add_value(abs(diff), f"|diff({c1.name},{c2.name})|")
                 # Relative improvement
-                if c2.mean and abs(c2.mean) > 1e-9:  # type: ignore[operator]
-                    rel = (c1.mean - c2.mean) / abs(c2.mean) * 100.0  # type: ignore[operator]
-                    if _is_finite(rel):
-                        reg.add_value(rel, f"rel_improve({c1.name} vs {c2.name})")
-                        reg.add_value(abs(rel), f"|rel_improve({c1.name},{c2.name})|")
+                for a, b in ((c1, c2), (c2, c1)):
+                    if b.mean and abs(b.mean) > 1e-9:
+                        rel = (a.mean - b.mean) / abs(b.mean) * 100.0  # type: ignore[operator]
+                        if _is_finite(rel):
+                            reg.add_value(rel, f"rel_improve({a.name} vs {b.name})")
+                            reg.add_value(abs(rel), f"|rel_improve({a.name},{b.name})|")
 
         # --- 7. Enrich from refinement_log (best iteration only) ---
         if refinement_log:

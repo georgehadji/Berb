@@ -299,6 +299,22 @@ class TestDatasetNotFoundError:
         assert any("/opt/datasets" in d.suggested_fix for d in ds_issues)
 
 
+class TestBrokenAccuracy:
+    def test_enough_seeds_do_not_make_a_wrong_evaluation_sufficient(self):
+        metrics = {f"{c}/{s}/accuracy": v for c in "ABC" for s, v in enumerate((0.0, 0.67, 0.33))}
+        summary = {
+            "condition_summaries": {c: {"metrics": {"accuracy": 0.33}} for c in "ABC"},
+            "metrics_summary": {"accuracy": {"max": 0.67}},
+            "best_run": {"metrics": metrics},
+        }
+        qa = assess_experiment_quality(summary)
+        assert not qa.sufficient
+        assert DeficiencyType.BROKEN_ACCURACY in {d.type for d in qa.deficiencies}
+
+        summary["best_run"]["metrics"] = dict.fromkeys(metrics, 0.9)
+        assert assess_experiment_quality(summary).sufficient
+
+
 class TestNearRandomAccuracy:
     """BUG-204: Detect near-random accuracy in experiment results."""
 
@@ -313,6 +329,17 @@ class TestNearRandomAccuracy:
         )
         hp_issues = [d for d in diag.deficiencies if d.type == DeficiencyType.HYPERPARAMETER_ISSUE]
         assert any("random chance" in d.description for d in hp_issues)
+
+    def test_fraction_is_not_read_as_percent(self):
+        """0.965 is 96.5%, not 0.965%."""
+        diag = diagnose_experiment(
+            experiment_summary={
+                "condition_summaries": {"a": {"metrics": {"accuracy": 0.965}}},
+                "metrics_summary": {"accuracy": {"max": 0.965}},
+                "best_run": {"metrics": {}},
+            },
+        )
+        assert not any("random chance" in d.description for d in diag.deficiencies)
 
     def test_normal_accuracy_not_flagged(self):
         """73% accuracy should NOT be flagged."""

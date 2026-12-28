@@ -248,9 +248,9 @@ class SmartLLMClient:
 
             logger.info(f"NadirClaw routing: {tier} tier → {model} (confidence={confidence:.2f})")
         else:
-            # Use default model
+            # The base client picks the model: its fallback chain, or the
+            # model for the current stage when models.by_stage is on.
             selection = None
-            model = self.base_config.primary_model
             tier = "default"
             confidence = 1.0
 
@@ -306,7 +306,7 @@ class SmartLLMClient:
 
         result = SmartLLMResponse(
             response=response,
-            selected_model=model,
+            selected_model=model or response.model,
             selected_tier=tier,
             routing_confidence=confidence,
             original_tokens=original_tokens,
@@ -317,7 +317,7 @@ class SmartLLMClient:
         )
 
         logger.info(
-            f"LLM call complete: {model} ({tier}), "
+            f"LLM call complete: {result.selected_model} ({tier}), "
             f"cost=${estimated_cost:.4f}, "
             f"latency={total_latency_ms}ms"
         )

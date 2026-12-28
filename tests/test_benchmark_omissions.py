@@ -40,6 +40,13 @@ def test_matching_is_substring_case_insensitive() -> None:
     assert result.missing == ()
 
 
+def test_dict_baselines_match_on_name() -> None:
+    # Stage 9 crashed on LLM plans whose baselines are dicts (BUG-35 shapes).
+    planned = [{"name": "ResNet-50", "description": "standard CE"}, "ViT-B/16"]
+    result = find_omitted_baselines(planned, ["ResNet-50", "ViT-B/16", "BERT"])
+    assert result.missing == ("BERT",)
+
+
 def test_to_dict_shape() -> None:
     result = find_omitted_baselines([], ["GPT-4"])
     d = result.to_dict()

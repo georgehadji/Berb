@@ -18,6 +18,8 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import TYPE_CHECKING
 
+from berb.pipeline._metric_helpers import BROKEN_ACCURACY_FIX, seeds_with_broken_accuracy
+
 if TYPE_CHECKING:
     from berb.config import RCConfig
 
@@ -41,6 +43,7 @@ class DeficiencyType(enum.Enum):
     PERMISSION_ERROR = "permission_error"
     DATASET_UNAVAILABLE = "dataset_unavailable"
     GPU_OOM = "gpu_oom"
+    BROKEN_ACCURACY = "broken_accuracy"
 
 
 @dataclass
@@ -211,6 +214,10 @@ def _select_paper_mode(
     if not diagnosis.conditions_completed:
         return PaperMode.TECHNICAL_REPORT
 
+    # Enough conditions and seeds do not help if the evaluation itself is wrong
+    if any(d.type == DeficiencyType.BROKEN_ACCURACY for d in diagnosis.deficiencies):
+        return PaperMode.PRELIMINARY_STUDY
+
     # Check if only 1 condition
     if len(diagnosis.conditions_completed) <= 1:
         return PaperMode.PRELIMINARY_STUDY
@@ -329,6 +336,22 @@ def diagnose_experiment(
 
     # 11. Near-random accuracy (BUG-204)
     _check_near_random_accuracy(diag, experiment_summary)
+
+    # Train and test labels that do not match for some seeds
+    broken = seeds_with_broken_accuracy(experiment_summary.get("best_run", {}).get("metrics", {}))
+    if broken:
+        diag.deficiencies.append(
+            Deficiency(
+                type=DeficiencyType.BROKEN_ACCURACY,
+                severity="critical",
+                description=(
+                    f"In {len(broken)} condition(s) some seeds score at most 5% accuracy and "
+                    f"others at least 30%. Train and test labels do not match."
+                ),
+                affected_conditions=broken,
+                suggested_fix=BROKEN_ACCURACY_FIX,
+            )
+        )
 
     # 12. No conditions at all
     if not completed_conditions:
@@ -613,6 +636,8 @@ def _check_near_random_accuracy(diag: ExperimentDiagnosis, summary: dict) -> Non
                 best_acc = fv
                 acc_key = key
 
+    if best_acc is not None and best_acc <= 1.0:
+        best_acc *= 100  # printed as a fraction
     if best_acc is not None and 0 < best_acc < 15.0:
         diag.deficiencies.append(
             Deficiency(

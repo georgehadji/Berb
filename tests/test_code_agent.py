@@ -287,6 +287,46 @@ class TestPhase2ExecFix:
         # Should have exactly 2 sandbox runs (max iterations)
         assert result.total_sandbox_runs == 2
 
+    @staticmethod
+    def _agent(llm: FakeLLM, pm: PromptManager, stage_dir: Path, run: FakeSandboxResult):
+        return CodeAgent(
+            llm=llm,
+            prompts=pm,
+            config=CodeAgentConfig(architecture_planning=False, exec_fix_max_iterations=2),
+            stage_dir=stage_dir,
+            sandbox_factory=lambda cfg, wd: FakeSandbox(results=[run]),
+            experiment_config=None,
+        )
+
+    def test_run_cut_by_the_time_limit_is_not_repaired(
+        self, stage_dir: Path, pm: PromptManager
+    ) -> None:
+        files = {"main.py": "print('slow')"}
+        llm = FakeLLM()
+        slow = FakeSandboxResult(returncode=-1, stdout="", timed_out=True)
+        assert self._agent(llm, pm, stage_dir, slow)._exec_fix_loop(files) == files
+        assert llm.calls == []
+
+        crashed = FakeSandboxResult(
+            returncode=-1, stderr="Traceback (most recent call last)", timed_out=True
+        )
+        self._agent(llm, pm, stage_dir, crashed)._exec_fix_loop(files)
+        assert llm.calls
+
+    def test_failed_model_calls_keep_the_generated_code(
+        self, stage_dir: Path, pm: PromptManager
+    ) -> None:
+        class DropsAfterFirst(FakeLLM):
+            def chat(self, messages: list[dict], **kwargs: Any) -> LLMResponse:
+                if self.calls:
+                    raise RuntimeError("All models failed. Last error: timed out")
+                return super().chat(messages, **kwargs)
+
+        crash = FakeSandboxResult(returncode=1, stderr="RuntimeError")
+        agent = self._agent(DropsAfterFirst(), pm, stage_dir, crash)
+        result = agent.generate(topic="t", exp_plan="p", metric="m", pkg_hint="")
+        assert "hello" in result.files["main.py"]
+
 
 # ---------------------------------------------------------------------------
 # Phase 3: Solution Tree Search

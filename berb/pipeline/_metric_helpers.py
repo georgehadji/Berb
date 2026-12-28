@@ -148,6 +148,39 @@ def _load_hardware_profile(run_dir: Path) -> dict[str, Any] | None:
     return None
 
 
+def seeds_with_broken_accuracy(metrics: dict[str, Any]) -> list[str]:
+    """Conditions where one seed scores at most 5% accuracy and another at least 30%.
+
+    Random guessing varies a little between seeds; it does not swing from
+    nothing to good. That pattern means the test labels do not match the training
+    labels for some seeds, for example because the test set was drawn with
+    another seed and its classes lie elsewhere.
+    """
+    by_condition: dict[str, list[float]] = {}
+    for key, value in metrics.items():
+        parts = key.rsplit("/", 2)
+        if len(parts) != 3 or not parts[1].isdigit() or not isinstance(value, (int, float)):
+            continue
+        name = parts[2].lower()
+        if name in ("acc", "val_acc", "test_acc", "top1") or name.endswith("accuracy"):
+            by_condition.setdefault(f"{parts[0]}/{name}", []).append(float(value))
+    # Accuracy is printed either as a fraction or as a percentage.
+    scale = 1.0 if all(v <= 1 for vals in by_condition.values() for v in vals) else 100.0
+    return sorted(
+        {
+            cond.rsplit("/", 1)[0]
+            for cond, vals in by_condition.items()
+            if min(vals) <= 0.05 * scale and max(vals) >= 0.3 * scale
+        }
+    )
+
+
+BROKEN_ACCURACY_FIX = (
+    "Draw the training and test sets from the same distribution: generate the data once per "
+    "seed and split it. Generators such as make_blobs and make_classification place the "
+    "classes elsewhere for every random_state, so never generate the test set separately."
+)
+
 _DIVERGENCE_LOSS_THRESHOLD = 100.0
 _DUMMY_METRIC_MIN_OCCURRENCES = 3
 
@@ -182,6 +215,14 @@ def _detect_runtime_issues(sandbox_result: object) -> str:
             warnings.append(f"Inf detected in metric '{key}'")
         elif "loss" in key.lower() and fvalue > _DIVERGENCE_LOSS_THRESHOLD:
             warnings.append(f"DIVERGING loss detected in metric '{key}' (value={fvalue})")
+
+    broken = seeds_with_broken_accuracy(metrics)
+    if broken:
+        warnings.append(
+            f"Accuracy is at most 5% for some seeds and at least 30% for others in "
+            f"{len(broken)} condition(s), e.g. '{broken[0]}': train and test labels do not "
+            f"match. {BROKEN_ACCURACY_FIX}"
+        )
 
     # Raw stdout/stderr fallback (metrics dict may be empty/unavailable)
     if not any("NaN" in w for w in warnings) and re.search(r"\bnan\b", stdout, re.IGNORECASE):

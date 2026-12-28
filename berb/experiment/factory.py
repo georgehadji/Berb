@@ -6,7 +6,7 @@ import logging
 from pathlib import Path
 
 from berb.config import ExperimentConfig
-from berb.experiment.sandbox import ExperimentSandbox, SandboxProtocol
+from berb.experiment.sandbox import ExperimentSandbox, SandboxProtocol, import_gate
 
 logger = logging.getLogger(__name__)
 
@@ -64,7 +64,7 @@ def create_sandbox(config: ExperimentConfig, workdir: Path) -> SandboxProtocol:
         if docker_cfg.gpu_enabled:
             logger.info("Docker sandbox: GPU passthrough enabled")
 
-        return DockerSandbox(docker_cfg, workdir)
+        return DockerSandbox(docker_cfg, workdir, allowed_imports=import_gate(config)[1])
 
     if config.mode == "ssh_remote":
         from berb.experiment.ssh_sandbox import SshRemoteSandbox

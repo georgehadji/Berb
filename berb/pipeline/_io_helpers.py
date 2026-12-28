@@ -145,7 +145,7 @@ def _extract_code_block(content: str) -> str:
     return content.strip()
 
 
-def _extract_multi_file_blocks(content: str) -> dict[str, str]:
+def _extract_multi_file_blocks(content: str, *, named_only: bool = False) -> dict[str, str]:
     """Parse LLM response containing multiple files with filename markers.
 
     Expected format::
@@ -167,7 +167,9 @@ def _extract_multi_file_blocks(content: str) -> dict[str, str]:
     - ``# FILE: main.py`` comment markers inside code blocks
 
     Falls back to treating the entire code block as ``main.py`` if no
-    ``filename:`` markers are found.
+    ``filename:`` markers are found, and makes the first file ``main.py`` if
+    none has that name. *named_only* turns both off: a partial rewrite merged
+    into an existing project must not overwrite ``main.py`` with a helper.
 
     Returns a dict mapping filename -> code content.
     """
@@ -214,11 +216,14 @@ def _extract_multi_file_blocks(content: str) -> dict[str, str]:
                 files[fname] = code.strip()
         if files:
             # Ensure there is a main.py entry point
-            if "main.py" not in files:
+            if "main.py" not in files and not named_only:
                 # Pick the first file as main.py
                 first_key = next(iter(files))
                 files["main.py"] = files.pop(first_key)
             return files
+
+    if named_only:
+        return {}
 
     # Fallback: single code block -> main.py
     code = _extract_code_block(content)

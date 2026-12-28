@@ -10,12 +10,15 @@ from pathlib import Path
 from typing import Any
 
 from berb.adapters import AdapterBundle
-from berb.config import RCConfig
+from berb.config import ExperimentConfig, RCConfig
+from berb.experiment.sandbox import import_allowlist_hint, import_gate, project_module_names
 from berb.experiment.validator import (
+    CodeValidation,
     format_issues_for_llm,
     validate_code,
 )
 from berb.llm.client import LLMClient
+from berb.llm.registry import resolve, routes_by_stage
 from berb.pipeline._helpers import (
     StageResult,
     _chat_with_prompt,
@@ -36,6 +39,63 @@ from berb.pipeline.stages import Stage, StageStatus
 from berb.prompts import PromptManager
 
 logger = logging.getLogger(__name__)
+
+
+def _validate_project_files(
+    files: dict[str, str], experiment: ExperimentConfig
+) -> dict[str, CodeValidation]:
+    """Validate every Python file under the import policy the run backend enforces."""
+    policy, extra = import_gate(experiment)
+    extra |= project_module_names(Path(f) for f in files)
+    return {
+        f: validate_code(code, import_policy=policy, extra_allowed_imports=extra)
+        for f, code in files.items()
+        if f.endswith(".py")
+    }
+
+
+def _validation_summary(validations: dict[str, CodeValidation]) -> str:
+    failed = [f"{f}: {v.summary()}" for f, v in validations.items() if not v.ok]
+    return "; ".join(failed) or "Code validation passed."
+
+
+def _files_to_context(project_files: dict[str, str]) -> str:
+    return "\n\n".join(f"```filename:{f}\n{c}\n```" for f, c in sorted(project_files.items()))
+
+
+def _repair_invalid_files(
+    llm: LLMClient,
+    pm: PromptManager,
+    files: dict[str, str],
+    experiment: ExperimentConfig,
+    iteration: int,
+) -> tuple[dict[str, str], dict[str, CodeValidation], str]:
+    """Validate the project and give the LLM one chance to repair what fails.
+
+    The sandbox gate scans every file, so every file is validated. Returns the
+    files, their final validation, and the issues sent for repair ("" if none).
+    """
+    validations = _validate_project_files(files, experiment)
+    failed = {f: v for f, v in validations.items() if not v.ok}
+    if not failed:
+        return files, validations, ""
+    issue_text = "\n\n".join(f"### {f}\n{format_issues_for_llm(v)}" for f, v in failed.items())
+    logger.info(
+        "Stage 13 iteration %d validation failed: %s", iteration, _validation_summary(validations)
+    )
+    prompt = pm.sub_prompt(
+        "iterative_repair",
+        issue_text=issue_text,
+        all_files_ctx=_files_to_context(files),
+    )
+    response = _chat_with_prompt(llm, prompt.system, prompt.user)
+    blocks = _extract_multi_file_blocks(response.content, named_only=True)
+    if not blocks:
+        # An unnamed block is the broken file if only one is broken.
+        target = next(iter(failed)) if len(failed) == 1 else "main.py"
+        blocks = {target: _extract_code_block(response.content)}
+    files = {**files, **blocks}
+    return files, _validate_project_files(files, experiment), issue_text
 
 
 @register_stage(
@@ -511,7 +571,9 @@ def _execute_experiment_run_with_search(
     if ec.figure_agent.enabled:
         from berb.experiment.plot_verdict import PixelPlotCritic, VLMPlotCritic
 
-        vision_model = ec.figure_agent.vision_model
+        vision_model = ec.figure_agent.vision_model or (
+            resolve("vision", config) if routes_by_stage(config) else ""
+        )
         if vision_model and llm is not None:
             figure_critic = VLMPlotCritic(llm, model=vision_model)
         else:
@@ -916,12 +978,6 @@ def _execute_iterative_refine(
             (target_dir / fname).write_text(code, encoding="utf-8")
 
     # --- Helper: format all files for LLM context ---
-    def _files_to_context(project_files: dict[str, str]) -> str:
-        parts = []
-        for fname, code in sorted(project_files.items()):
-            parts.append(f"```filename:{fname}\n{code}\n```")
-        return "\n\n".join(parts)
-
     if llm is None:
         logger.info("Stage 13: LLM unavailable, saving original experiment as final")
         final_dir = stage_dir / "experiment_final"
@@ -1071,10 +1127,15 @@ def _execute_iterative_refine(
             condition_coverage_hint=_condition_coverage_hint,
             topic=config.research.topic,
             exp_plan_anchor=_exp_plan_anchor,
+            path_guidance=_pm.block(
+                "docker_mount_topology"
+                if config.experiment.mode == "docker"
+                else "relative_paths_only"
+            ),
         )
 
         # --- Timeout-aware prompt injection ---
-        user_prompt = ip.user + _saturation_hint
+        user_prompt = ip.user + _saturation_hint + import_allowlist_hint(config.experiment)
         if prior_timed_out and baseline_metric is None:
             timeout_refine_attempts += 1
             timeout_hint = (
@@ -1099,7 +1160,7 @@ def _execute_iterative_refine(
             user_prompt,
             max_tokens=ip.max_tokens or 8192,
         )
-        extracted_files = _extract_multi_file_blocks(response.content)
+        extracted_files = _extract_multi_file_blocks(response.content, named_only=True)
         # If LLM returns only single block, treat as main.py update
         if not extracted_files:
             single_code = _extract_code_block(response.content)
@@ -1137,28 +1198,11 @@ def _execute_iterative_refine(
                     len(_entry_block),
                 )
 
-        # Validate main.py
-        main_code = candidate_files.get("main.py", "")
-        validation = validate_code(main_code)
-        issue_text = ""
-        repaired = False
-
-        if not validation.ok:
-            issue_text = format_issues_for_llm(validation)
-            logger.info(
-                "Stage 13 iteration %d validation failed: %s",
-                iteration,
-                validation.summary(),
-            )
-            irp = _pm.sub_prompt(
-                "iterative_repair",
-                issue_text=issue_text,
-                all_files_ctx=_files_to_context(candidate_files),
-            )
-            repair_response = _chat_with_prompt(llm, irp.system, irp.user)
-            candidate_files["main.py"] = _extract_code_block(repair_response.content)
-            validation = validate_code(candidate_files["main.py"])
-            repaired = True
+        candidate_files, validations, issue_text = _repair_invalid_files(
+            llm, _pm, candidate_files, config.experiment, iteration
+        )
+        repaired = bool(issue_text)
+        validation_ok = all(v.ok for v in validations.values())
 
         # Save version directory
         version_dir = stage_dir / f"experiment_v{iteration}"
@@ -1168,8 +1212,8 @@ def _execute_iterative_refine(
             "iteration": iteration,
             "version_dir": f"experiment_v{iteration}/",
             "files": list(candidate_files.keys()),
-            "validation_ok": validation.ok,
-            "validation_summary": validation.summary(),
+            "validation_ok": validation_ok,
+            "validation_summary": _validation_summary(validations),
             "repaired": repaired,
             "metric": None,
             "improved": False,
@@ -1178,7 +1222,7 @@ def _execute_iterative_refine(
             iter_record["validation_issues"] = issue_text
 
         metric_val = None  # R6-3: initialize before conditional block
-        if validation.ok and config.experiment.mode in ("sandbox", "docker"):
+        if validation_ok and config.experiment.mode in ("sandbox", "docker"):
             # P7: Ensure deps for refined code (subprocess sandbox only)
             if config.experiment.mode == "sandbox":
                 _refine_code = "\n".join(candidate_files.values())
@@ -1272,17 +1316,26 @@ def _execute_iterative_refine(
                     all_files_ctx=_files_to_context(candidate_files),
                 )
                 repair_resp = _chat_with_prompt(llm, rrp.system, rrp.user)
-                repaired_files = _extract_multi_file_blocks(repair_resp.content)
+                repaired_files = _extract_multi_file_blocks(repair_resp.content, named_only=True)
                 if not repaired_files:
                     single = _extract_code_block(repair_resp.content)
                     if single.strip():
                         repaired_files = dict(candidate_files)
                         repaired_files["main.py"] = single
+                fix_ok = False
                 if repaired_files:
                     # BUG-106 fix: merge instead of replace to preserve
                     # supporting modules (trainers.py, utils.py, etc.)
                     merged = dict(candidate_files)
                     merged.update(repaired_files)
+                    # The gate would reject an invalid fix unrun and lose the iteration.
+                    merged, validations, _ = _repair_invalid_files(
+                        llm, _pm, merged, config.experiment, iteration
+                    )
+                    fix_ok = all(v.ok for v in validations.values())
+                    if not fix_ok:
+                        iter_record["runtime_repair_rejected"] = _validation_summary(validations)
+                if fix_ok:
                     candidate_files = merged
                     _write_project(version_dir, candidate_files)
                     # Re-run after runtime fix
@@ -1317,7 +1370,7 @@ def _execute_iterative_refine(
                     no_improve_streak += 1
             else:
                 consecutive_no_metrics += 1
-        elif validation.ok and best_version == "experiment/":
+        elif validation_ok and best_version == "experiment/":
             best_files = dict(candidate_files)
             best_version = f"experiment_v{iteration}/"
 
