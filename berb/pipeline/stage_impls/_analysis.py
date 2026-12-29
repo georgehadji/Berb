@@ -100,6 +100,8 @@ def _execute_result_analysis(
     # --- R13-1: Merge Stage 13 (ITERATIVE_REFINE) results if available ---
     # Stage 13 stores richer per-condition metrics in refinement_log.json
     # that _collect_experiment_results() misses (it only scans runs/ dirs).
+    from berb.experiment.sandbox import extract_paired_comparisons as _extract_paired
+
     _refine_log_text = _read_prior_artifact(run_dir, "refinement_log.json")
     if _refine_log_text:
         try:
@@ -108,14 +110,9 @@ def _execute_result_analysis(
             _best_ver = _refine_data.get("best_version", "")
 
             def _get_best_sandbox(it: dict) -> dict:
-                """BUG-181: Metrics may be in sandbox or sandbox_after_fix."""
-                sbx = it.get("sandbox", {})
-                if sbx.get("metrics"):
-                    return sbx
+                """The run that stage 13 scored: the one after the fix, if there was a fix."""
                 sbx_fix = it.get("sandbox_after_fix", {})
-                if sbx_fix.get("metrics"):
-                    return sbx_fix
-                return sbx
+                return sbx_fix if sbx_fix.get("metrics") else it.get("sandbox", {})
 
             for _it in _refine_data.get("iterations", []):
                 _sbx = _get_best_sandbox(_it)
@@ -123,6 +120,8 @@ def _execute_result_analysis(
                 if _it.get("version_dir", "") == _best_ver and _it_metrics:
                     _best_iter = _it
                     break
+            # Stage 13 names a version only if it beat the stage 12 run.
+            _stage13_won = _best_iter is not None
             # If no version match, take the first iteration with metrics
             if _best_iter is None:
                 for _it in _refine_data.get("iterations", []):
@@ -137,7 +136,7 @@ def _execute_result_analysis(
                 # actually better.  The old `or True` unconditionally
                 # replaced existing data, causing catastrophic regressions
                 # (BUG-205: v1=78.93% destroyed by v3=8.65%).
-                _refine_is_better = not exp_data["metrics_summary"]
+                _refine_is_better = _stage13_won or not exp_data["metrics_summary"]
                 if not _refine_is_better and _refine_metrics:
                     # Compare primary_metric values to decide
                     _mkey = config.experiment.metric_key or "primary_metric"
@@ -243,6 +242,7 @@ def _execute_result_analysis(
                             k for k in _refine_metrics if "seed" not in k and not k.endswith("_std")
                         }
                         exp_data["runs"] = [exp_data["best_run"]]
+                        exp_data["paired_comparisons"] = _extract_paired(_sbx.get("stdout") or "")
                         # Store condition count for accurate reporting
                         exp_data["best_run"]["condition_count"] = len(_conditions)
                         if not context:
@@ -260,24 +260,8 @@ def _execute_result_analysis(
         except (json.JSONDecodeError, OSError, KeyError):
             logger.warning("R13-1: Failed to parse refinement_log.json, using Stage 12 data")
 
-    # --- R19-2: Extract PAIRED comparisons from refinement stdout ---
-    from berb.experiment.sandbox import extract_paired_comparisons as _extract_paired
-
-    _all_paired: list[dict[str, object]] = []
-    # First: from _collect_experiment_results (Stage 12 runs/)
-    if exp_data.get("paired_comparisons"):
-        _all_paired.extend(exp_data["paired_comparisons"])
-    # Second: from refinement_log iterations (Stage 13)
-    if _refine_log_text:
-        try:
-            _rl = json.loads(_refine_log_text)
-            for _it in _rl.get("iterations", []):
-                for _sbx_key in ("sandbox", "sandbox_after_fix"):
-                    _sbx_stdout = (_it.get(_sbx_key) or {}).get("stdout", "")
-                    if _sbx_stdout:
-                        _all_paired.extend(_extract_paired(_sbx_stdout))
-        except (json.JSONDecodeError, OSError):
-            pass
+    # --- R19-2: PAIRED comparisons printed by the run whose metrics are reported ---
+    _all_paired: list[dict[str, object]] = list(exp_data.get("paired_comparisons") or [])
 
     # --- R19-3: Build structured condition_summaries from metrics ---
     _condition_summaries: dict[str, dict[str, Any]] = {}
@@ -287,6 +271,8 @@ def _execute_result_analysis(
         _best_metrics = exp_data["best_run"].get("metrics", {})
 
     # Group metrics by condition prefix (e.g., "ppo/primary_metric" → condition "ppo")
+    # {(condition, metric): {seed: [one value per regime]}}
+    _per_seed: dict[tuple[str, str], dict[int, list[float]]] = {}
     for _mk, _mv in _best_metrics.items():
         parts = _mk.split("/")
         if len(parts) >= 2:
@@ -296,8 +282,22 @@ def _execute_result_analysis(
                 _condition_summaries[cond] = {"metrics": {}}
             try:
                 _condition_summaries[cond]["metrics"][metric_name] = float(_mv)
+                # condition/[regime/]seed/metric: the seed is the last whole number
+                _seed = next((p for p in reversed(parts[1:-1]) if p.isdigit()), None)
+                if _seed is not None:
+                    _seeds = _per_seed.setdefault((cond, metric_name), {})
+                    _seeds.setdefault(int(_seed), []).append(float(_mv))
             except (ValueError, TypeError):
                 pass
+
+    # A condition's value is its mean over seeds, not the last seed printed.
+    # R33: the primary metric per seed is kept for the CIs and paired tests below.
+    _seed_data: dict[str, dict[int, float]] = {}  # {condition: {seed: value}}
+    for (cond, metric_name), _seeds in _per_seed.items():
+        _means = {s: sum(v) / len(v) for s, v in _seeds.items()}
+        _condition_summaries[cond]["metrics"][metric_name] = sum(_means.values()) / len(_means)
+        if metric_name == config.experiment.metric_key:
+            _seed_data[cond] = _means
 
     # BUG-09 fix: If no condition summaries were built (metrics don't use
     # condition/metric format), try to extract from metrics_summary or
@@ -334,20 +334,6 @@ def _execute_result_analysis(
                             _condition_summaries[_sk]["metrics"][_smk] = float(_smv)
                         except (ValueError, TypeError):
                             pass
-
-    # R33: Build per-seed data structure (needed for CIs and paired tests below)
-    _seed_data: dict[str, dict[int, float]] = {}  # {condition: {seed: value}}
-    for _mk, _mv in _best_metrics.items():
-        parts = _mk.split("/")
-        # Pattern: condition/regime/seed_id/primary_metric
-        if len(parts) >= 4 and parts[-1] == config.experiment.metric_key:
-            cond = parts[0]
-            try:
-                seed_id = int(parts[2])
-                val = float(_mv)
-                _seed_data.setdefault(cond, {})[seed_id] = val
-            except (ValueError, TypeError):
-                pass
 
     # Enrich condition summaries with seed counts, success rates, and CIs
     for _ck, _cv in _condition_summaries.items():
@@ -909,7 +895,8 @@ def _execute_research_decision(
             _iters = _rl.get("iterations", [])
             _metrics = [it.get("metric") for it in _iters if isinstance(it, dict)]
             _valid = [m for m in _metrics if m is not None]
-            _all_saturated = _valid and all(m <= 0.001 or m >= 0.999 for m in _valid)
+            # Only a score from 0 to 1 can saturate; 78.9 or -640 cannot.
+            _all_saturated = _valid and all(0 <= m <= 0.001 or 0.999 <= m <= 1 for m in _valid)
             _all_identical = len(set(_valid)) <= 1 and len(_valid) >= 2
             if _all_saturated or _all_identical:
                 _degenerate_hint = (

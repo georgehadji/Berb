@@ -33,6 +33,7 @@ from berb.pipeline._helpers import (
     _safe_json_loads,
     _utcnow_iso,
 )
+from berb.pipeline._io_helpers import _is_from_dropped_hypothesis
 from berb.pipeline.contracts import StageContract
 from berb.pipeline.registry import register_stage
 from berb.pipeline.stages import Stage, StageStatus
@@ -243,9 +244,8 @@ def _execute_experiment_run(
             result = sandbox.run(code_text, timeout_sec=config.experiment.time_budget_sec)
         # Try to read structured results.json from sandbox working dir
         structured_results: dict[str, Any] | None = None
-        sandbox_project = runs_dir / "sandbox" / "_project"
-        results_json_path = sandbox_project / "results.json"
-        if results_json_path.exists():
+        results_json_path = next((runs_dir / "sandbox").glob("_project_*/results.json"), None)
+        if results_json_path is not None:
             try:
                 structured_results = json.loads(results_json_path.read_text(encoding="utf-8"))
                 # Copy results.json to runs dir for easy access
@@ -253,7 +253,7 @@ def _execute_experiment_run(
                     results_json_path.read_text(encoding="utf-8"),
                     encoding="utf-8",
                 )
-            except (json.JSONDecodeError, OSError):
+            except (ValueError, OSError):  # ValueError: not JSON, or not UTF-8
                 structured_results = None
 
         # If sandbox metrics are empty, try to parse from stdout
@@ -382,8 +382,8 @@ def _execute_experiment_run(
                 for _cname, _cdata in _sr_conditions.items():
                     if isinstance(_cdata, dict):
                         _seeds_run = _cdata.get("seeds_run", _cdata.get("n_seeds", 0))
-                        _min_seeds_run = min(_min_seeds_run, int(_seeds_run))
                         if isinstance(_seeds_run, (int, float)) and 0 < _seeds_run < 3:
+                            _min_seeds_run = min(_min_seeds_run, int(_seeds_run))
                             logger.warning(
                                 "Stage 12: Condition '%s' ran only %d seed(s) — "
                                 "minimum 3 required for statistical validity",
@@ -886,7 +886,7 @@ def _execute_iterative_refine(
     _best_prev_metric: float | None = None
     _best_prev_dir: Path | None = None
     for _prd in _prev_refine_dirs:
-        if not _prd.is_dir():
+        if not _prd.is_dir() or _is_from_dropped_hypothesis(run_dir, _prd):
             continue
         _prd_log = _prd.parent / "refinement_log.json"
         if _prd_log.is_file():
@@ -1084,12 +1084,12 @@ def _execute_iterative_refine(
             # Use relative change rate instead of hard-coded thresholds
             _change_rate = abs(_last_two[-1] - _last_two[-2]) / max(abs(_last_two[-2]), 1e-8)
             if metric_direction == "minimize":
-                _saturated = all(m <= 0.001 for m in _last_two) or (
-                    _change_rate < 0.001 and _last_two[-1] < 0.01
+                _saturated = all(0 <= m <= 0.001 for m in _last_two) or (
+                    _change_rate < 0.001 and 0 <= _last_two[-1] < 0.01
                 )
             else:
-                _saturated = all(m >= 0.999 for m in _last_two) or (
-                    _change_rate < 0.001 and _last_two[-1] > 0.99
+                _saturated = all(0.999 <= m <= 1 for m in _last_two) or (
+                    _change_rate < 0.001 and 0.99 < _last_two[-1] <= 1
                 )
             if _saturated:
                 _saturation_hint = (
@@ -1351,7 +1351,7 @@ def _execute_iterative_refine(
                     iter_record["sandbox_after_fix"] = {
                         "returncode": rerun2.returncode,
                         "metrics": rerun2.metrics,
-                        "stdout": rerun2.stdout[:4000] if rerun2.stdout else "",
+                        "stdout": rerun2.stdout[:50000] if rerun2.stdout else "",
                         "elapsed_sec": rerun2.elapsed_sec,
                         "timed_out": rerun2.timed_out,
                     }
