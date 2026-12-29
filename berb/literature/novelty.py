@@ -15,7 +15,7 @@ import logging
 import os
 import re
 from collections.abc import Callable, Mapping, Sequence
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from datetime import UTC, datetime
 from enum import StrEnum
 from typing import Any
@@ -33,6 +33,8 @@ _JUDGED_PAPERS = 40
 _ABSTRACT_CHARS = 2000
 # A shorter "quote" is found in almost any abstract.
 _MIN_QUOTE_CHARS = 20
+# Papers passed on per hypothesis. A criterion that many papers meet matches up to 10.
+CLOSEST_PAPERS = 5
 
 
 class Overlap(StrEnum):
@@ -79,6 +81,8 @@ class NoveltyVerdict:
     claim: Claim
     overlap: Overlap
     matches: tuple[Match, ...] = ()
+    replaces: str = ""
+    """The claim of the first version, if that was covered and has been revised."""
 
 
 @dataclass(frozen=True)
@@ -102,6 +106,7 @@ class NoveltyReport:
                     "claim": v.claim.text,
                     "criteria": list(v.claim.criteria),
                     "overlap": v.overlap.value,
+                    "replaces": v.replaces,
                     "matches": [
                         {
                             "paper": m.paper.to_dict(),
@@ -125,7 +130,10 @@ class NoveltyReport:
                 f"\nClaim: {verdict.claim.text}\n",
                 *(f"{n}. {c}" for n, c in enumerate(verdict.claim.criteria, 1)),
             ]
-            for match in verdict.matches:
+            if verdict.replaces:
+                lines.append(f"\nRevised, because published work covered: {verdict.replaces}")
+            quoted = [m for m in verdict.matches if m.quotes][:CLOSEST_PAPERS]
+            for match in [*quoted, *(m for m in verdict.matches if not m.quotes)]:
                 paper = match.paper
                 source = ", ".join(str(x) for x in (paper.year, paper.venue, paper.url) if x)
                 lines.append(f"\n- **{paper.title}**" + (f" ({source})" if source else ""))
@@ -548,3 +556,46 @@ def check_novelty(
         overlap = _overlap(claim, judged, from_web, searched=bool(found))
         verdicts.append(NoveltyVerdict(claim, overlap, (*(judged or ()), *from_web)))
     return NoveltyReport(topic, tuple(verdicts), tuple(queries), len(found))
+
+
+def revise_covered(
+    report: NoveltyReport,
+    hypotheses: Sequence[str],
+    *,
+    revise: Callable[[str, NoveltyVerdict], str],
+    check: Callable[[list[str], list[Paper]], NoveltyReport],
+) -> tuple[NoveltyReport, list[str]]:
+    """Give each fully covered hypothesis one chance to differ from published work.
+
+    A revision is kept only if a second check finds less overlap. Otherwise the
+    original stays, with its verdict.
+
+    Args:
+        report: The first check of *hypotheses*.
+        hypotheses: The text of each hypothesis.
+        revise: Rewrites a covered hypothesis. The same text means it could not.
+        check: Checks new texts; its second argument is the papers already found.
+    """
+    texts, verdicts = list(hypotheses), list(report.verdicts)
+    revised = {
+        i: text
+        for i, verdict in enumerate(verdicts)
+        if verdict.overlap is Overlap.FULL and (text := revise(texts[i], verdict)) != texts[i]
+    }
+    if not revised:
+        return report, texts
+    # A new search need not find the covering paper again.
+    second = check(list(revised.values()), [m.paper for v in verdicts for m in v.matches])
+    for i, verdict in zip(revised, second.verdicts, strict=True):
+        if verdict.overlap in (Overlap.PARTIAL, Overlap.NONE):
+            texts[i] = revised[i]
+            verdicts[i] = replace(verdict, replaces=verdicts[i].claim.text)
+    return (
+        replace(
+            report,
+            verdicts=tuple(verdicts),
+            queries=(*report.queries, *second.queries),
+            papers_found=report.papers_found + second.papers_found,
+        ),
+        texts,
+    )

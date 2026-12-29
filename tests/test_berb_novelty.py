@@ -16,11 +16,13 @@ from berb.literature.novelty import (
     Claim,
     Match,
     NoveltyReport,
+    NoveltyVerdict,
     Overlap,
     _extract_keywords,
     _keyword_coverage,
     check_novelty,
     find_web_overlaps,
+    revise_covered,
 )
 
 # ---------------------------------------------------------------------------
@@ -348,21 +350,9 @@ def test_split_hypotheses(document: str) -> None:
     assert _split_hypotheses("One idea without any heading.") == ["One idea without any heading."]
 
 
-def test_the_critic_sees_each_hypothesis_of_the_fallback_format(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    from berb.adapters import AdapterBundle
+def _config(tmp_path: Path) -> Any:
     from berb.config import RCConfig
-    from berb.pipeline.executor import _execute_hypothesis_gen
 
-    monkeypatch.setattr("berb.literature.search.search_papers_multi_query", lambda *a, **kw: [])
-    monkeypatch.setattr(
-        "berb.pipeline.stage_impls._synthesis.MultiPerspectiveMethod", lambda **_: None
-    )
-    document = "## H1: Smoothing helps small nets.\n\n## H2: Scaling removes the benefit."
-    llm = SimpleNamespace(
-        chat=lambda *a, **kw: SimpleNamespace(content=document, model="m", truncated=False)
-    )
     data = {
         "project": {"name": "t", "mode": "docs-first"},
         "research": {"topic": "t"},
@@ -376,13 +366,30 @@ def test_the_critic_sees_each_hypothesis_of_the_fallback_format(
             "api_key_env": "X",
         },
     }
+    return RCConfig.from_dict(data, project_root=tmp_path, check_paths=False)
+
+
+def test_the_critic_sees_each_hypothesis_of_the_fallback_format(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from berb.adapters import AdapterBundle
+    from berb.pipeline.executor import _execute_hypothesis_gen
+
+    monkeypatch.setattr("berb.literature.search.search_papers_multi_query", lambda *a, **kw: [])
+    monkeypatch.setattr(
+        "berb.pipeline.stage_impls._synthesis.MultiPerspectiveMethod", lambda **_: None
+    )
+    document = "## H1: Smoothing helps small nets.\n\n## H2: Scaling removes the benefit."
+    llm = SimpleNamespace(
+        chat=lambda *a, **kw: SimpleNamespace(content=document, model="m", truncated=False)
+    )
     stage_dir = tmp_path / "stage-08"
     stage_dir.mkdir()
 
     _execute_hypothesis_gen(
         stage_dir,
         tmp_path,
-        RCConfig.from_dict(data, project_root=tmp_path, check_paths=False),
+        _config(tmp_path),
         AdapterBundle(),
         llm=llm,
     )
@@ -450,14 +457,254 @@ def test_stage_8_judges_the_collected_and_the_found_papers(
         llm=SimpleNamespace(s2_api_key=""),
     )
 
-    files = _check_novelty(tmp_path, tmp_path, config, llm, "## H1: A long enough hypothesis")
+    document = "## H1: A long enough hypothesis"
+    unchanged, files = _check_novelty(tmp_path, tmp_path, config, llm, document)
 
+    assert unchanged == document
     assert files == ("novelty_report.json", "closest_work.md")
     assert ranked == ["claim 1"]
     report = json.loads((tmp_path / "novelty_report.json").read_text(encoding="utf-8"))
     (entry,) = report["hypotheses"]
     assert (entry["overlap"], report["papers_found"]) == ("partial", 1)
     assert {m["paper"]["title"] for m in entry["matches"]} == {PAPER.title, OTHER.title}
+
+
+# ---------------------------------------------------------------------------
+# Revising a covered hypothesis
+# ---------------------------------------------------------------------------
+
+
+def _report(*overlaps: Overlap, paper: Paper = PAPER) -> NoveltyReport:
+    return NoveltyReport(
+        "t",
+        tuple(
+            NoveltyVerdict(
+                Claim(f"claim {n}", ("smoothing", "scaling")),
+                overlap,
+                (Match(paper, {1: SMOOTHING, 2: SCALING}),) if overlap is Overlap.FULL else (),
+            )
+            for n, overlap in enumerate(overlaps, 1)
+        ),
+    )
+
+
+class TestReviseCovered:
+    def test_only_the_covered_hypothesis_is_revised_and_only_once(self) -> None:
+        revised: list[str] = []
+        checked: list[Any] = []
+
+        def revise(text: str, _: NoveltyVerdict) -> str:
+            revised.append(text)
+            return f"new {text}"
+
+        def check(texts: list[str], known: list[Paper]) -> NoveltyReport:
+            checked.append((texts, known))
+            return _report(Overlap.PARTIAL)
+
+        first = _report(Overlap.NONE, Overlap.FULL, Overlap.UNKNOWN)
+        report, texts = revise_covered(first, ["a", "b", "c"], revise=revise, check=check)
+
+        assert revised == ["b"]
+        assert checked == [(["new b"], [PAPER])]  # the covering paper is judged again
+        assert texts == ["a", "new b", "c"]
+        assert [v.overlap for v in report.verdicts] == ["none", "partial", "unknown"]
+        assert report.verdicts[1].replaces == "claim 2"
+        assert "Revised, because published work covered: claim 2" in report.to_markdown()
+
+    @pytest.mark.parametrize("second", [Overlap.FULL, Overlap.UNKNOWN])
+    def test_a_revision_that_does_not_help_is_dropped(self, second: Overlap) -> None:
+        first = _report(Overlap.FULL)
+        report, texts = revise_covered(
+            first, ["a"], revise=lambda *_: "new", check=lambda *_: _report(second)
+        )
+        assert texts == ["a"]
+        assert report.verdicts == first.verdicts
+
+    def test_a_failed_revision_is_not_checked(self) -> None:
+        first = _report(Overlap.FULL)
+
+        def check(*_: Any) -> NoveltyReport:
+            raise AssertionError("nothing to check")
+
+        assert revise_covered(first, ["a"], revise=lambda text, _: text, check=check) == (
+            first,
+            ["a"],
+        )
+
+
+@pytest.mark.parametrize("helps", [True, False])
+def test_the_revised_hypothesis_reaches_the_document_and_the_critic(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, helps: bool
+) -> None:
+    from berb.adapters import AdapterBundle
+    from berb.pipeline.executor import _execute_hypothesis_gen
+
+    old, new = "Smoothing helps small nets a lot.", "Smoothing helps only on noisy labels."
+    monkeypatch.setattr(
+        "berb.literature.search.search_papers_multi_query", lambda *a, **kw: [PAPER]
+    )
+    monkeypatch.setattr(
+        "berb.pipeline.stage_impls._synthesis.MultiPerspectiveMethod", lambda **_: None
+    )
+    monkeypatch.setattr(
+        "berb.pipeline.stage_impls._synthesis._fallback_hypothesis_gen",
+        lambda *_: f"## H1: {old}\n\n## H2: Another idea that is long enough.",
+    )
+    criticised: list[str] = []
+
+    async def scrutinize(_self: Any, text: str) -> list[Any]:
+        criticised.append(text)
+        return []
+
+    monkeypatch.setattr("berb.reasoning.socratic.FalsificationCritic.scrutinize", scrutinize)
+    judged = 0
+
+    def judge(_: str) -> list[Any]:
+        nonlocal judged
+        judged += 1
+        full = judged == 1 or (judged == 3 and not helps)  # 3 = the check of the revision
+        return [{"paper": 1, "quotes": {"1": SMOOTHING, "2": SCALING}}] if full else []
+
+    revisions: list[str] = []
+
+    def chat(messages: Any, **_: Any) -> SimpleNamespace:
+        prompt = messages[-1]["content"]
+        if "already covers this research hypothesis" in prompt:
+            revisions.append(prompt)
+            return SimpleNamespace(content=new)
+        # The second check asks about one hypothesis.
+        return SimpleNamespace(content=_model(judge, claims=1 if revisions else 2)(prompt))
+
+    stage_dir = tmp_path / "stage-08"
+    stage_dir.mkdir()
+    _execute_hypothesis_gen(
+        stage_dir, tmp_path, _config(tmp_path), AdapterBundle(), llm=SimpleNamespace(chat=chat)
+    )
+
+    (prompt,) = revisions
+    inside = prompt.split("(papers that cover the hypothesis)")[1]
+    assert PAPER.title in inside and SCALING in inside
+    kept, dropped = (new, old) if helps else (old, new)
+    document = (stage_dir / "hypotheses.md").read_text(encoding="utf-8")
+    assert kept in document and dropped not in document
+    assert criticised == [kept, "Another idea that is long enough."]
+    report = json.loads((stage_dir / "novelty_report.json").read_text(encoding="utf-8"))
+    assert report["hypotheses"][0]["overlap"] == ("none" if helps else "full")
+
+
+# ---------------------------------------------------------------------------
+# Using the closest work in stages 9, 16 and 17
+# ---------------------------------------------------------------------------
+
+KNOWN = Paper("p3", "Already Collected", year=2019, abstract="x")
+
+
+def _run_with_report(tmp_path: Path) -> Path:
+    """A run whose stage 8 matched a collected paper, a new one and a web result."""
+    run = tmp_path / "run"
+    for number in (4, 8, 9, 16, 17):
+        (run / f"stage-{number:02d}").mkdir(parents=True)
+    (run / "stage-04" / "candidates.jsonl").write_text(
+        json.dumps(KNOWN.to_dict()) + "\n", encoding="utf-8"
+    )
+    (run / "stage-04" / "references.bib").write_text(KNOWN.to_bibtex() + "\n", encoding="utf-8")
+    matches = (Match(KNOWN, {1: "q"}), Match(PAPER, {1: "q"}), Match(Paper("", "Web"), note="n"))
+    report = NoveltyReport("t", (NoveltyVerdict(Claim("c", ("a", "b")), Overlap.PARTIAL, matches),))
+    stage = run / "stage-08"
+    (stage / "hypotheses.md").write_text("## H1: A long enough hypothesis", encoding="utf-8")
+    (stage / "novelty_report.json").write_text(json.dumps(report.to_dict()), encoding="utf-8")
+    (stage / "closest_work.md").write_text(report.to_markdown(), encoding="utf-8")
+    return run
+
+
+@pytest.mark.parametrize(
+    ("number", "module", "function"),
+    [
+        (9, "_experiment_design", "_execute_experiment_design"),
+        (16, "_paper_writing", "_execute_paper_outline"),
+        (17, "_paper_writing", "_execute_paper_draft"),
+    ],
+)
+def test_design_and_writing_are_told_the_closest_work(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, number: int, module: str, function: str
+) -> None:
+    from importlib import import_module
+
+    from berb.adapters import AdapterBundle
+
+    def offline(*_: Any, **__: Any) -> None:
+        raise OSError("offline")
+
+    monkeypatch.setattr("berb.literature.verify.verify_citations", offline)
+    run = _run_with_report(tmp_path)
+    if number == 17:  # the draft is refused without results
+        (run / "stage-12" / "runs").mkdir(parents=True)
+        (run / "stage-12" / "runs" / "run-1.json").write_text(
+            json.dumps({"status": "completed", "metrics": {"acc": 0.9}}), encoding="utf-8"
+        )
+        (run / "stage-14").mkdir()
+        (run / "stage-14" / "experiment_summary.json").write_text(
+            json.dumps({"metrics_summary": {"acc": {"mean": 0.9}}}), encoding="utf-8"
+        )
+    prompts: list[str] = []
+
+    def chat(messages: Any, **_: Any) -> None:
+        prompts.append(messages[-1]["content"])
+        raise RuntimeError("stop here")
+
+    stage = import_module(f"berb.pipeline.stage_impls.{module}")
+    try:
+        getattr(stage, function)(
+            run / f"stage-{number:02d}",
+            run,
+            _config(tmp_path),
+            AdapterBundle(),
+            llm=SimpleNamespace(chat=chat),
+        )
+    except RuntimeError as exc:
+        assert "stop here" in str(exc)
+
+    prompt = next(p for p in prompts if "### Closest Published Work" in p)
+    assert PAPER.title in prompt.split("(closest published work)")[1]
+    assert "Do not claim to be the first" in prompt.split("(end closest published work)")[1]
+    assert ("as a baseline, named after it" in prompt) == (number == 9)
+
+
+def test_the_report_of_a_dropped_hypothesis_is_not_used(tmp_path: Path) -> None:
+    from berb.pipeline._helpers import _build_context_preamble
+
+    run = _run_with_report(tmp_path)
+    (run / "stage-08").rename(run / "stage-08_v1")
+    (run / "stage-08").mkdir()
+    (run / "stage-08" / "hypotheses.md").write_text("## H1: After a pivot", encoding="utf-8")
+    preamble = _build_context_preamble(_config(tmp_path), run, include_closest_work=True)
+    assert "Closest Published Work" not in preamble
+
+
+def test_the_closest_papers_become_citable(tmp_path: Path) -> None:
+    from berb.pipeline._io_helpers import _drop_targeted_merge, _read_prior_artifact
+    from berb.pipeline.stage_impls._paper_writing import _merge_closest_work
+
+    run = _run_with_report(tmp_path)
+    for _ in range(2):  # merging again adds nothing twice
+        _merge_closest_work(run / "stage-16", run)
+    bib = _read_prior_artifact(run, "references.bib") or ""
+    assert bib.count(PAPER.cite_key) == 1 and bib.count(KNOWN.cite_key) == 1
+    assert "Web" not in bib  # nobody has confirmed that a web result exists
+    rows = (_read_prior_artifact(run, "candidates.jsonl") or "").splitlines()
+    assert [json.loads(r)["title"] for r in rows] == [KNOWN.title, PAPER.title]
+    assert PAPER.cite_key not in (run / "stage-04" / "references.bib").read_text(encoding="utf-8")
+
+    _drop_targeted_merge(run)  # what a new stage 4 does
+    assert PAPER.cite_key not in (_read_prior_artifact(run, "references.bib") or "")
+
+
+def test_a_run_from_before_the_verdicts_still_writes(tmp_path: Path) -> None:
+    from berb.pipeline.stage_impls._paper_writing import _merge_closest_work
+
+    run = _run_with_report(tmp_path)
+    (run / "stage-08" / "novelty_report.json").write_text('{"novelty_score": 1.0}')
+    assert _merge_closest_work(run / "stage-16", run) == []
 
 
 # ---------------------------------------------------------------------------
