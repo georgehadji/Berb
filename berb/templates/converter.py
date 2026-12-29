@@ -373,7 +373,12 @@ def _preprocess_markdown(md: str) -> str:
         stripped = False
         for pat in (_OUTER_FENCE_GREEDY_RE, _OUTER_FENCE_RE):
             m = pat.search(text)
-            if m and len(m.group(1)) > len(text) * 0.5:
+            # A heading above the fence means it is a code block inside the paper
+            if (
+                m
+                and len(m.group(1)) > len(text) * 0.5
+                and not re.search(r"^#", text[: m.start()], re.MULTILINE)
+            ):
                 text = m.group(1)
                 stripped = True
                 break
@@ -956,7 +961,7 @@ def _build_body(sections: list[_Section], *, title: str = "") -> str:
 
 
 def _deduplicate_tables(body: str) -> str:
-    """IMP-30: Remove duplicate tables that share the same header row.
+    """IMP-30: Remove tables that repeat an earlier table's header and rows.
 
     LLMs sometimes repeat tables (e.g. same results table in Results and
     Discussion). We keep the first occurrence and drop subsequent copies.
@@ -968,23 +973,23 @@ def _deduplicate_tables(body: str) -> str:
     if len(tables) < 2:
         return body
 
-    seen_headers: dict[str, int] = {}
+    seen_contents: dict[str, int] = {}
     drop_spans: list[tuple[int, int]] = []
     for m in tables:
         table_text = m.group(1)
-        # Extract header row (first row after \toprule)
-        header_match = re.search(r"\\toprule\s*\n(.+?)\\\\", table_text)
-        if not header_match:
+        # The header alone is not enough: one table per dataset has the same header
+        content_match = re.search(r"\\toprule(.+?)\\bottomrule", table_text, re.DOTALL)
+        if not content_match:
             continue
-        header_key = re.sub(r"\s+", " ", header_match.group(1).strip())
-        if header_key in seen_headers:
+        content_key = re.sub(r"\s+", " ", content_match.group(1).strip())
+        if content_key in seen_contents:
             drop_spans.append((m.start(), m.end()))
             _dup_log.getLogger(__name__).info(
-                "IMP-30: Dropping duplicate table (same header as table #%d)",
-                seen_headers[header_key],
+                "IMP-30: Dropping duplicate table (same content as table #%d)",
+                seen_contents[content_key],
             )
         else:
-            seen_headers[header_key] = len(seen_headers) + 1
+            seen_contents[content_key] = len(seen_contents) + 1
 
     # Remove duplicates in reverse order to preserve offsets
     for start, end in reversed(drop_spans):

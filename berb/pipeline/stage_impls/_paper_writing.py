@@ -434,17 +434,17 @@ def _structured_outline(
 _SETUP_CODE_CHARS = 48_000
 
 
-def _collect_experiment_setup(run_dir: Path) -> str:
-    """The code and output of the run the paper reports, so it can state the settings used."""
-    from berb.pipeline.experiment_repair import _load_experiment_code
-
+def _reported_version(run_dir: Path) -> tuple[Path | None, str]:
+    """The code directory behind the reported result, and what that code printed."""
     best_path = run_dir / "experiment_summary_best.json"
+    if not best_path.exists():
+        best_path = run_dir / "stage-14" / "experiment_summary.json"
     best = _safe_json_loads(best_path.read_text(encoding="utf-8"), {}) if best_path.exists() else {}
     best_run = best.get("best_run") if isinstance(best, dict) else None
     metrics = best_run.get("metrics") if isinstance(best_run, dict) else None
 
     # The promoted result is not always experiment_final's: find the version that printed it.
-    code: dict[str, str] = {}
+    version: Path | None = None
     output = ""
     for log_path in run_dir.glob("stage-13*/refinement_log.json"):
         log = _safe_json_loads(log_path.read_text(encoding="utf-8"), {})
@@ -453,7 +453,20 @@ def _collect_experiment_setup(run_dir: Path) -> str:
                 if metrics and isinstance(box, dict) and box.get("metrics") == metrics:
                     output = str(box.get("stdout") or "")
                     version = log_path.parent / str(step.get("version_dir", ""))
-                    code = {p.name: p.read_text(encoding="utf-8") for p in version.glob("*.py")}
+    # A repair cycle runs its own code and writes no refinement log.
+    for path in run_dir.glob("stage-14_repair_v*/experiment_summary.json"):
+        box = _safe_json_loads(path.read_text(encoding="utf-8"), {}).get("best_run", {})
+        if metrics and box.get("metrics") == metrics:
+            version, output = path.parent / "experiment", str(box.get("stdout") or "")
+    return version if version and any(version.glob("*.py")) else None, output
+
+
+def _collect_experiment_setup(run_dir: Path) -> str:
+    """The code and output of the run the paper reports, so it can state the settings used."""
+    from berb.pipeline.experiment_repair import _load_experiment_code
+
+    version, output = _reported_version(run_dir)
+    code = {p.name: p.read_text(encoding="utf-8") for p in version.glob("*.py")} if version else {}
     code = code or _load_experiment_code(run_dir)
     if not code:
         return ""
@@ -1709,8 +1722,9 @@ def _detect_result_contradictions(
         if not isinstance(data, dict):
             continue
         metrics = data.get("metrics", {})
+        primary = f"{exp_summary.get('metric_key')}_mean"
         for mk, mv in metrics.items():
-            if mk.endswith("_mean"):
+            if mk == primary or (primary not in metrics and mk.endswith("_mean")):
                 try:
                     means[name] = float(mv)
                 except (TypeError, ValueError):
@@ -2074,10 +2088,16 @@ def _execute_paper_draft(
                     scale_block += f"- Total conditions tested: {_total_conds}\n"
                 if _total_mkeys:
                     scale_block += f"- Total metric keys collected: {_total_mkeys}\n"
-                scale_block += (
-                    "- This is a MULTI-SEED experiment. Report mean +/- std across seeds.\n"
-                    "- Do NOT describe results as 'single run' or 'preliminary'.\n"
-                )
+                _conds = _verified_registry.conditions if _verified_registry else {}
+                if any(c.n_seeds >= 2 for c in _conds.values()) or any(
+                    value and key.endswith("_std")
+                    for cond in (exp_summary_parsed.get("condition_summaries") or {}).values()
+                    for key, value in cond.get("metrics", {}).items()
+                ):
+                    scale_block += (
+                        "- This is a MULTI-SEED experiment. Report mean +/- std across seeds.\n"
+                        "- Do NOT describe results as 'single run' or 'preliminary'.\n"
+                    )
                 exp_metrics_instruction += scale_block
 
             # Improvement B: Inject seed insufficiency warnings

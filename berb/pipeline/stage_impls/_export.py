@@ -118,7 +118,11 @@ def _package_code_release(
 
     Returns list of artifact paths added (e.g. ["code/"]).
     """
-    exp_final_dir_path = _read_prior_artifact(run_dir, "experiment_final/")
+    from berb.pipeline.stage_impls._paper_writing import _reported_version
+
+    exp_final_dir_path = _reported_version(run_dir)[0] or _read_prior_artifact(
+        run_dir, "experiment_final/"
+    )
     if exp_final_dir_path and Path(exp_final_dir_path).is_dir():
         code_dir = stage_dir / "code"
         code_dir.mkdir(parents=True, exist_ok=True)
@@ -442,28 +446,24 @@ def _execute_export_publish(
             _deg_threshold,
         )
 
-    # IMP-3: Deduplicate "due to computational constraints" — keep at most 1
+    # IMP-3: Say "due to computational constraints" at most once. Only the phrase goes:
+    # its sentence holds what was left out, such as "we used 3 seeds instead of 50".
     import re as _re_imp3
 
-    _CONSTRAINT_PAT = _re_imp3.compile(r"[Dd]ue to computational constraints", _re_imp3.IGNORECASE)
-    _matches = list(_CONSTRAINT_PAT.finditer(final_paper))
-    if len(_matches) > 1:
-        # Keep only the first occurrence; remove subsequent ones by
-        # deleting the enclosing sentence.
-        for m in reversed(_matches[1:]):
-            # Find sentence boundaries around the match
-            start = final_paper.rfind(".", 0, m.start())
-            start = start + 1 if start >= 0 else m.start()
-            end = final_paper.find(".", m.end())
-            end = end + 1 if end >= 0 else m.end()
-            sentence = final_paper[start:end].strip()
-            if sentence:
-                final_paper = final_paper[:start] + final_paper[end:]
-        final_paper = re.sub(r"[^\S\n]{2,}", " ", final_paper)
-        logger.info(
-            "Stage 22: Removed %d duplicate 'computational constraints' disclaimers",
-            len(_matches) - 1,
+    _first = _re_imp3.search(r"due to computational constraints", final_paper, _re_imp3.IGNORECASE)
+    if _first:
+        _rest = _re_imp3.sub(
+            r"\bDue to computational constraints, (\w)",
+            lambda m: m.group(1).upper(),
+            final_paper[_first.end() :],
         )
+        _rest = _re_imp3.sub(
+            r"(?<!\bis)(?<!\bare)(?<!\bwas)(?<!\bwere)(?<!\bbe)(?<!\band)(?<!ly)"
+            r" due to computational constraints(?=[.;])",
+            "",
+            _rest,
+        )
+        final_paper = final_paper[: _first.end()] + _rest
 
     # IMP-19 Layer 2: Ensure at least figures are referenced in the paper
     import re as _re_fig
@@ -846,6 +846,8 @@ def _execute_export_publish(
                     if p.strip():
                         cited_keys_in_paper.add(p.strip())
 
+        # An earlier attempt here may have failed on keys that the paper no longer cites
+        (stage_dir / "invalid_citations.json").unlink(missing_ok=True)
         if valid_keys and cited_keys_in_paper:
             invalid_keys = cited_keys_in_paper - valid_keys
             if invalid_keys:
