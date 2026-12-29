@@ -857,21 +857,14 @@ def _rerank_candidates(
     Keyword overlap ranks papers that merely share common words with the topic.
     Unchanged off OpenRouter, or when the call fails.
     """
-    llm_config = getattr(llm, "config", None)
-    if not rows or "openrouter.ai" not in str(getattr(llm_config, "base_url", "")):
-        return rows
-    from berb.llm.rerank import rerank
+    from berb.llm.rerank import try_rerank
 
-    try:
-        order = rerank(
-            llm_config,
-            topic,
-            [f"{r.get('title', '')}. {r.get('abstract', '')}"[:2000] for r in rows],
-        )
-    except Exception as exc:  # noqa: BLE001
-        logger.warning("Stage 5: rerank failed, keeping keyword order: %s", exc)
-        return rows
-    return [rows[i] for i in order[:_SCREEN_RERANK_TOP]]
+    order = try_rerank(
+        getattr(llm, "config", None),
+        topic,
+        [f"{r.get('title', '')}. {r.get('abstract', '')}"[:2000] for r in rows],
+    )
+    return rows if order is None else [rows[i] for i in order[:_SCREEN_RERANK_TOP]]
 
 
 def _join_candidates(screened: list[Any], rows: list[dict[str, Any]]) -> list[dict[str, Any]]:
