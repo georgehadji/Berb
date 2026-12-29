@@ -8,8 +8,10 @@ for backward compatibility.
 
 from __future__ import annotations
 
+import contextlib
 import json
 import logging
+import math
 from pathlib import Path
 from typing import Any
 
@@ -67,6 +69,24 @@ def _collect_json_context(
     return result
 
 
+def _best_stage12_run(run_dir: Path, metric_key: str, maximize: bool) -> dict[str, Any] | None:
+    """The stage 12 run with the best *metric_key*, or None if no run has metrics."""
+    runs: list[dict[str, Any]] = []
+    for path in sorted((run_dir / "stage-12" / "runs").glob("run-*.json")):
+        with contextlib.suppress(json.JSONDecodeError, OSError):
+            run = json.loads(path.read_text(encoding="utf-8"))
+            run["metrics"] = {
+                k: v
+                for k, v in (run.get("metrics") or {}).items()
+                if isinstance(v, (int, float)) and math.isfinite(v)
+            }
+            if run["metrics"]:
+                runs.append(run)
+    sign = 1 if maximize else -1
+    worst = -sign * math.inf
+    return max(runs, key=lambda r: sign * r["metrics"].get(metric_key, worst), default=None)
+
+
 def _collect_experiment_results(
     run_dir: Path,
     metric_keys: tuple[str, ...] = ("primary_metric",),
@@ -74,18 +94,31 @@ def _collect_experiment_results(
     metric_key: str = "",
     metric_direction: str = "minimize",
 ) -> dict[str, Any]:
-    """Collect experiment results from the latest stage-14 iteration."""
+    """Collect the best stage 12 run, else an experiment summary that already exists."""
+    from berb.experiment.sandbox import extract_paired_comparisons
 
     if metric_key and metric_key not in metric_keys:
         metric_keys = (metric_key, *metric_keys)
 
     summary: dict[str, Any] = {}
+    run = _best_stage12_run(run_dir, metric_key, metric_direction == "maximize")
+    if run is not None:
+        summary = {
+            "metrics_summary": {
+                k: {"min": v, "max": v, "mean": v, "count": 1} for k, v in run["metrics"].items()
+            },
+            "runs": [run],
+            "best_run": {**run, "stdout": ""},
+            "paired_comparisons": extract_paired_comparisons(run.get("stdout") or ""),
+            "structured_results": run.get("structured_results", {}),
+        }
 
-    # Try experiment_summary_best.json first
     for candidate in [
         "experiment_summary_best.json",
         "stage-14/experiment_summary.json",
     ]:
+        if summary:
+            break
         _path = run_dir / candidate
         if _path.exists():
             try:

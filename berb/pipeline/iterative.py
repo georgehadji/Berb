@@ -11,6 +11,7 @@ from datetime import UTC, datetime
 from pathlib import Path
 
 from berb.config import RCConfig
+from berb.pipeline._io_helpers import _is_from_dropped_hypothesis
 from berb.pipeline.stages import Stage
 
 logger = logging.getLogger(__name__)
@@ -185,7 +186,7 @@ def _promote_best_stage14(run_dir: Path, config: RCConfig) -> None:
     candidates: list[tuple[float, Path]] = []
     for d in sorted(run_dir.glob("stage-14*")):
         summary_path = d / "experiment_summary.json"
-        if not summary_path.exists():
+        if not summary_path.exists() or _is_from_dropped_hypothesis(run_dir, d):
             continue
         try:
             data = json.loads(summary_path.read_text(encoding="utf-8"))
