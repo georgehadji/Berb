@@ -73,7 +73,7 @@ def test_sanitize_no_experiment_summary(run_dir: Path) -> None:
     assert sanitized == paper  # unchanged
 
 
-def test_sanitize_tolerance_within_1_percent(run_dir: Path) -> None:
+def test_sanitize_close_is_not_a_match(run_dir: Path) -> None:
     _write_experiment_summary(
         run_dir,
         {
@@ -83,12 +83,12 @@ def test_sanitize_tolerance_within_1_percent(run_dir: Path) -> None:
     paper = (
         "| Method | Acc |\n"
         "| --- | --- |\n"
-        "| Ours | 100.5 |\n"  # within 1% of 100.0
-        "| Other | 110.0 |\n"  # outside 1%
+        "| Ours | 100.0 |\n"
+        "| Other | 100.5 |\n"  # within 1%, but not the measured number
     )
     sanitized, report = _sanitize_fabricated_data(paper, run_dir)
-    assert "100.5" in sanitized  # kept (within tolerance)
-    assert "110.0" not in sanitized  # replaced
+    assert "100.0" in sanitized
+    assert "100.5" not in sanitized
 
 
 def test_sanitize_header_row_preserved(run_dir: Path) -> None:
@@ -629,3 +629,22 @@ def test_sanitize_preserves_common_hp_values(run_dir: Path) -> None:
     assert "0.7" in sanitized, "BUG-224: q=0.7 was incorrectly sanitized"
     # 0.5 should also be preserved
     assert "0.5" in sanitized
+
+
+def test_table_cells_must_match_at_their_printed_precision(run_dir: Path) -> None:
+    metrics = {"a/0/m": 0.2481, "a/1/m": 0.2864, "b/0/m": 0.3419, "b/1/m": 0.3613}
+    _write_experiment_summary(run_dir, {"best_run": {"metrics": metrics}})
+    paper = (
+        "| Configuration | Seed 0 | Seed 1 | Mean |\n| --- | --- | --- | --- |\n"
+        "| a | 0.2481 | 0.286 | 0.2673 |\n| b | 0.3425 | 0.3613 | 0.3516 |\n"
+    )
+    sanitized, report = _sanitize_fabricated_data(paper, run_dir)
+    assert report["replaced_samples"] == ["0.3425"]
+    assert "0.2673" in sanitized  # the mean of the two seeds
+
+    latex = (
+        "\\begin{tabular}{lll}\nConfiguration & Seed 0 & Mean \\\\\n"
+        "\\midrule\na & 0.2487 & 0.2673 \\\\\nb & 0.3425 & 0.3516 \\\\\n\\end{tabular}\n"
+    )
+    sanitized, report = _sanitize_fabricated_data(latex, run_dir)
+    assert report["replaced_samples"] == ["0.2487", "0.3425"]

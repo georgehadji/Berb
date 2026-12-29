@@ -8,12 +8,15 @@ generated papers contain ONLY numbers grounded in real experiment data.
 
 from __future__ import annotations
 
+import functools
 import itertools
 import logging
 import math
 import re
 import statistics
+from collections.abc import Iterable
 from dataclasses import dataclass, field
+from decimal import Decimal
 from pathlib import Path
 from typing import Any
 
@@ -37,6 +40,42 @@ _INFRA_KEYS: set[str] = {
 
 # Metric key patterns for per-seed results (e.g. "DQN/0/metric")
 _PER_SEED_PATTERN = re.compile(r"^(.+)/(\d+)/(.+)$")
+
+
+@functools.lru_cache(maxsize=256)
+def _last_digit(text: str) -> float:
+    """The size of one unit in the last digit of *text*: 0.001 for "0.936", 1e-4 for "3e-4"."""
+    return 10.0 ** int(Decimal(text).as_tuple().exponent)
+
+
+def prints_as(value: float, text: str) -> bool:
+    """True when *text* is *value* rounded to the decimals it is written with."""
+    return abs(float(text) - value) <= 0.5 * _last_digit(text) + 1e-12
+
+
+def is_settings_table(
+    label: str, rows: list[list[str]], hints: Iterable[str] = ("config", "setting")
+) -> bool:
+    """True for a table of chosen settings, whose numbers are not results.
+
+    *label* is its caption or header, *rows* are the cells below the header.
+    A word from *hints* is not enough on its own:
+    "ECE for each configuration" is a results table, with several columns of numbers.
+    """
+    label = label.lower()
+    if re.search(r"hyper-?parameter|(?:training|implementation) detail", label):
+        return True
+    if not any(hint in label for hint in hints):
+        return False
+    rows = [r for r in rows if len(r) == len(rows[0])]
+    numeric = [
+        col for col in zip(*rows, strict=True) if sum(map(_starts_as_number, col)) > len(col) / 2
+    ]
+    return len(numeric) < 2
+
+
+def _starts_as_number(cell: str) -> bool:
+    return re.match(r"(?:\\[a-z]+\{|[\s$\[({*+-])*\.?\d", cell) is not None
 
 
 @dataclass
@@ -69,6 +108,8 @@ class VerifiedRegistry:
     """Registry of all numbers grounded in experiment data."""
 
     values: dict[float, str] = field(default_factory=dict)
+    # The same values, as percentages too, without the rounded copies in ``values``.
+    unrounded: set[float] = field(default_factory=set)
     condition_names: set[str] = field(default_factory=set)
     conditions: dict[str, ConditionResult] = field(default_factory=dict)
     primary_metric: float | None = None
@@ -116,6 +157,7 @@ class VerifiedRegistry:
         if not _is_finite(value):
             return
         self.values[value] = source
+        self.unrounded.add(value)
         # Also register common transformations
         self._add_variants(value, source)
 
@@ -130,6 +172,7 @@ class VerifiedRegistry:
         # Percentage conversion: if value is in [0, 1], also register value*100
         if 0.0 < abs(value) <= 1.0:
             pct = value * 100.0
+            self.unrounded.add(pct)
             if pct not in self.values:
                 self.values[pct] = f"{source} (×100)"
                 for dp in (1, 2, 3, 4):
@@ -140,6 +183,7 @@ class VerifiedRegistry:
         # If value > 1 and could be a percentage, also register value/100
         if abs(value) > 1.0:
             frac = value / 100.0
+            self.unrounded.add(frac)
             if frac not in self.values:
                 self.values[frac] = f"{source} (÷100)"
 
@@ -163,8 +207,19 @@ class VerifiedRegistry:
         of registered values, and 1% around each covers nearly every number.
         """
         number = float(text)
-        unit = 10.0 ** -len(text.partition(".")[2]) + 1e-12
+        unit = _last_digit(text) + 1e-12
         return any(abs(number - v) <= unit for v in self.values)
+
+    def matches_as_printed(self, text: str, also: Iterable[float] = ()) -> bool:
+        """Check that *text* is a known value, or one of *also*, rounded to its own decimals.
+
+        Tables are copied from the data, so they get no slack for truncated values,
+        and rounded copies do not count: 0.283 is not a source for "0.2830".
+        """
+        number = float(text)
+        half = 0.5 * _last_digit(text) + 1e-12
+        known = itertools.chain(self.unrounded, self.seed_statistics, also)
+        return any(abs(number - v) <= half for v in known)
 
     def lookup(self, number: float, tolerance: float = 0.01) -> str | None:
         """Return the source description if *number* is verified, else None."""
@@ -250,6 +305,9 @@ class VerifiedRegistry:
         # --- 3. Extract metrics_summary (min/max/mean per key) ---
         for key, stats in experiment_summary.get("metrics_summary", {}).items():
             if key in _INFRA_KEYS:
+                continue
+            if not isinstance(stats, dict):
+                reg.add_value(stats, f"metrics_summary.{key}")
                 continue
             for stat_name in ("min", "max", "mean"):
                 v = stats.get(stat_name)
@@ -453,6 +511,7 @@ def _merge_into(target: VerifiedRegistry, source: VerifiedRegistry) -> None:
     for v, desc in source.values.items():
         if v not in target.values:
             target.values[v] = desc
+    target.unrounded |= source.unrounded
     target.condition_names |= source.condition_names
     for cname, cresult in source.conditions.items():
         if cname not in target.conditions:
