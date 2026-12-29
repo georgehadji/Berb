@@ -487,8 +487,8 @@ def _execute_literature_collect(
                     src_counts[p.source] = src_counts.get(p.source, 0) + 1
                     d = p.to_dict()
                     d["collected_at"] = _utcnow_iso()
+                    d["_bibtex"] = p.to_bibtex()
                     candidates.append(d)
-                    bibtex_entries.append(p.to_bibtex())
                     _round_new.append(d)
                 src_str = ", ".join(f"{s}: {n}" for s, n in src_counts.items())
                 logger.info(
@@ -624,8 +624,8 @@ def _execute_literature_collect(
                     lit_paper = sp.to_literature_paper()
                     d = lit_paper.to_dict()
                     d["collected_at"] = _utcnow_iso()
+                    d["_bibtex"] = lit_paper.to_bibtex()
                     candidates.append(d)
-                    bibtex_entries.append(lit_paper.to_bibtex())
 
             # Save web search context for downstream stages
             web_context = web_result.to_context_string(max_length=20_000)
@@ -671,15 +671,33 @@ def _execute_literature_collect(
             for idx in range(max(20, config.research.daily_paper_count or 20))
         ]
 
+    # One key, one paper: a derived key such as zhang2024sparse can fit several papers.
+    used_keys: set[str] = set()
+    without_entry: list[dict[str, Any]] = []
+    for c in candidates:
+        entry = c.pop("_bibtex", "")
+        key = base = str(c.get("cite_key") or "")
+        n = 1
+        while key and key in used_keys:
+            n += 1
+            key = f"{base}{n}"
+        if key:
+            c["cite_key"] = key
+            used_keys.add(key)
+        if entry:
+            bibtex_entries.append(re.sub(r"(?<=\{)[^,{]+", key, entry, count=1))
+        else:
+            without_entry.append(c)
+
     # Write candidates
     out = stage_dir / "candidates.jsonl"
     _write_jsonl(out, candidates)
     _drop_targeted_merge(run_dir)
 
-    # BUG-50 fix: Generate BibTeX from candidates when real search failed
-    # (LLM/placeholder fallback paths don't populate bibtex_entries)
-    if not bibtex_entries and candidates:
-        for c in candidates:
+    # BUG-50 fix: Generate BibTeX for the candidates no search returned: uploads,
+    # seed papers and LLM fallback rows. The writer cites only what is in the bib.
+    if without_entry:
+        for c in without_entry:
             if c.get("is_placeholder"):
                 continue
             _ck = c.get("cite_key", "")
@@ -711,17 +729,20 @@ def _execute_literature_collect(
                     elif isinstance(_a, dict):
                         _names.append(_a.get("name", ""))
                 _author_str = " and ".join(n for n in _names if n)
+            _url = str(c.get("url") or "")
             bibtex_entries.append(
                 f"@article{{{_ck},\n"
                 f"  title={{{_title}}},\n"
                 f"  author={{{_author_str or 'Unknown'}}},\n"
-                f"  year={{{_year}}},\n"
-                f"  url={{{c.get('url', '')}}},\n"
-                f"}}"
+                f"  year={{{_year or 'Unknown'}}},\n"
+                + (f"  doi={{{c['doi']}}},\n" if c.get("doi") else "")
+                # An upload's url is a path on this computer.
+                + (f"  url={{{_url}}},\n" if _url.startswith("http") else "")
+                + "}"
             )
         logger.info(
-            "Stage 4: Generated %d BibTeX entries from candidates (fallback)",
-            len(bibtex_entries),
+            "Stage 4: Generated BibTeX entries for %d candidate(s) no search returned",
+            len(without_entry),
         )
 
     # Write references.bib (F2.4)
@@ -1082,7 +1103,11 @@ def _execute_knowledge_extract(
 
     cards_dir = stage_dir / "cards"
     cards_dir.mkdir(parents=True, exist_ok=True)
+    for old_card in cards_dir.glob("*.md"):  # left by an earlier attempt
+        old_card.unlink()
     all_cards: list[dict[str, Any]] = []
+    # Papers no model summarised: their card carries the abstract, not made-up text.
+    unread = [] if llm is not None else list(rows)
 
     # P0 2026-04-06: Process in batches of 5 with fast model
     BATCH_SIZE = 5
@@ -1171,10 +1196,22 @@ def _execute_knowledge_extract(
                     )
                 else:
                     logger.warning("Stage 6: Batch %d returned no cards", batch_num)
+                    unread.extend(batch_rows)
             except Exception as e:
                 logger.error("Stage 6: Batch %d failed: %s", batch_num, e)
+                unread.extend(batch_rows)
                 # Continue with next batch instead of failing entirely
                 continue
+
+    all_cards.extend(
+        {
+            "title": paper.get("title") or "Untitled",
+            "cite_key": paper.get("cite_key", ""),
+            "findings": str(paper.get("abstract") or "")[:2_000],
+            "citation": paper.get("url", ""),
+        }
+        for paper in unread
+    )
 
     # Deduplicate cards by title
     seen_titles = set()
@@ -1187,25 +1224,6 @@ def _execute_knowledge_extract(
 
     logger.info("Stage 6: Total unique cards extracted: %d", len(cards))
 
-    # If no cards extracted, use template fallback
-    if not cards:
-        # Fallback: generate template cards for all papers in shortlist
-        for idx, paper in enumerate(rows):
-            title = str(paper.get("title", f"Paper {idx + 1}"))
-            cards.append(
-                {
-                    "card_id": f"card-{idx + 1}",
-                    "title": title,
-                    "problem": f"How to improve {config.research.topic}",
-                    "method": "Template method summary",
-                    "data": "Template dataset",
-                    "metrics": "Template metric",
-                    "findings": "Template key finding",
-                    "limitations": "Template limitation",
-                    "citation": str(paper.get("url", "")),
-                    "cite_key": str(paper.get("cite_key", "")),
-                }
-            )
     for idx, card in enumerate(cards):
         card_id = _safe_filename(str(card.get("card_id", f"card-{idx + 1}")))
         parts = [f"# {card.get('title', card_id)}", ""]
@@ -1222,7 +1240,8 @@ def _execute_knowledge_extract(
             parts.append(f"## {key.title()}")
             parts.append(str(card.get(key, "")))
             parts.append("")
-        (cards_dir / f"{card_id}.md").write_text("\n".join(parts), encoding="utf-8")
+        # Every batch numbers its cards from 1, so card_id alone is not unique.
+        (cards_dir / f"{idx + 1:03d}_{card_id}.md").write_text("\n".join(parts), encoding="utf-8")
     return StageResult(
         stage=Stage.KNOWLEDGE_EXTRACT,
         status=StageStatus.DONE,
