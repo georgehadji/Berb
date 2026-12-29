@@ -322,6 +322,10 @@ def _check_experiment_quality(run_dir: Path, pivot_count: int) -> tuple[bool, st
             f"produce identical results"
         )
 
+    empty = data.get("empty_result_warnings", [])
+    if empty and isinstance(conditions, dict) and len(empty) * 2 >= len(conditions):
+        return False, f"{len(empty)} of {len(conditions)} conditions scored exactly 0"
+
     quality = data.get("analysis_quality", data.get("quality_score"))
     if isinstance(quality, (int, float)) and quality < 3.0:
         return False, f"Analysis quality score {quality}/10 — below minimum threshold"

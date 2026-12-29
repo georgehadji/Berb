@@ -2202,6 +2202,15 @@ def _execute_paper_draft(
                 exp_metrics_instruction += naming_block
 
             # IMP-8: Inject broken ablation warnings
+            empty_warnings = exp_summary_parsed.get("empty_result_warnings", [])
+            if empty_warnings:
+                exp_metrics_instruction += (
+                    "\n\n## CONDITIONS THAT MEASURED NOTHING (DO NOT discuss as valid results)\n"
+                    "Draw no conclusion from these conditions and claim no gain over them. "
+                    "Name them ONLY in the Limitations:\n"
+                    + "".join(f"- {_ew}\n" for _ew in empty_warnings)
+                )
+
             abl_warnings = exp_summary_parsed.get("ablation_warnings", [])
             if abl_warnings:
                 broken_block = (

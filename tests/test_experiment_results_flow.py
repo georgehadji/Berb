@@ -183,7 +183,21 @@ def test_condition_value_is_the_mean_over_seeds(tmp_path: Path, run_dir: Path) -
     assert conditions["ours"]["metrics"]["accuracy"] == pytest.approx(0.8)
 
 
+def _plan(run_dir: Path, *baselines: Any) -> None:
+    plan = json.dumps({"baselines": list(baselines)})
+    (_stage(run_dir, 9) / "exp_plan.yaml").write_text(plan, encoding="utf-8")
+
+
+def _seed_lines(**conditions: list[float]) -> str:
+    return "\n".join(
+        f"condition={name} seed={seed} accuracy: {value}"
+        for name, values in conditions.items()
+        for seed, value in enumerate(values)
+    )
+
+
 def test_seed_lines_give_intervals_and_paired_tests(tmp_path: Path, run_dir: Path) -> None:
+    _plan(run_dir, "base")
     _refined(run_dir, SEEDS)
 
     summary = _summary(run_dir, _config(tmp_path))
@@ -193,6 +207,92 @@ def test_seed_lines_give_intervals_and_paired_tests(tmp_path: Path, run_dir: Pat
     (pair,) = summary["paired_comparisons"]
     assert (pair["method"], pair["n_seeds"]) == ("ours", 3)
     assert pair["mean_diff"] == pytest.approx(0.2)
+
+
+def test_the_plan_names_the_baselines(tmp_path: Path, run_dir: Path) -> None:
+    """Not the alphabet, which made the proposed method the baseline."""
+    _plan(run_dir, {"name": "Weak Rule"}, "paper_we_did_not_run", "strong_rule")
+    _refined(
+        run_dir,
+        _seed_lines(
+            a_proposed=[0.80, 0.83, 0.81], strong_rule=[0.7, 0.74, 0.7], weak_rule=[0.5, 0.51, 0.55]
+        ),
+    )
+
+    pairs = _summary(run_dir, _config(tmp_path))["paired_comparisons"]
+
+    assert [(p["method"], p["baseline"]) for p in pairs] == [
+        ("a_proposed", "weak_rule"),
+        ("strong_rule", "weak_rule"),
+        ("a_proposed", "strong_rule"),
+    ]
+
+
+def test_unknown_baseline_gives_no_test(tmp_path: Path, run_dir: Path) -> None:
+    _refined(run_dir, SEEDS)
+
+    assert "paired_comparisons" not in _summary(run_dir, _config(tmp_path))
+
+
+def test_a_constant_difference_is_not_reported_as_no_difference(
+    tmp_path: Path, run_dir: Path
+) -> None:
+    _plan(run_dir, "base")
+    _refined(run_dir, _seed_lines(base=[0.25, 0.25, 0.25], ours=[0.5, 0.5, 0.5]))
+
+    assert "paired_comparisons" not in _summary(run_dir, _config(tmp_path))
+
+
+def test_printed_statistics_are_recomputed(tmp_path: Path, run_dir: Path) -> None:
+    printed = "PAIRED: ours vs base mean_diff=0.4 std_diff=0.01 t_stat=69.3 p_value=0.0002"
+    regime = "PAIRED: ours vs base regime=hard mean_diff=0.1 std_diff=0.1 t_stat=1.7 p_value=0.23"
+    seeds = _seed_lines(base=[0.5, 0.6, 0.55], ours=[0.56, 0.59, 0.62])
+    _refined(run_dir, f"{seeds}\n{printed}\n{regime}")
+
+    ours, untouched = _summary(run_dir, _config(tmp_path))["paired_comparisons"]
+
+    assert ours["mean_diff"] == pytest.approx(0.04)
+    assert ours["p_value"] == pytest.approx(0.253, abs=0.001)
+    assert (untouched["regime"], untouched["p_value"]) == ("hard", 0.23)
+
+
+def test_a_condition_that_scored_zero_carries_no_test(tmp_path: Path, run_dir: Path) -> None:
+    _plan(run_dir, "base")
+    printed = "PAIRED: dead vs base mean_diff=-0.3 std_diff=0.3 t_stat=-9.0 p_value=0.001"
+    lines = _seed_lines(base=[0.5, 0.6, 0.55], dead=[0.0, 0.7, 0.0], ours=[0.6, 0.0, 0.7])
+    _refined(run_dir, f"{lines}\n{printed}")
+    llm = FakeLLM("analysis")
+
+    stage_dir = _run(run_dir, _config(tmp_path), 14, llm)
+
+    summary = json.loads((stage_dir / "experiment_summary.json").read_text(encoding="utf-8"))
+    (warning,) = summary["empty_result_warnings"]
+    assert "'dead'" in warning and "2 of 3" in warning
+    assert [p["method"] for p in summary["paired_comparisons"]] == ["ours"]
+    assert warning in llm.prompts[0]
+
+
+def test_zero_is_a_good_error(tmp_path: Path, run_dir: Path) -> None:
+    lines = "\n".join(f"condition={c} seed={s} loss: 0.0" for c in "ab" for s in range(3))
+    _refined(run_dir, lines)
+    cfg = _config(tmp_path, metric_key="loss", metric_direction="minimize")
+
+    assert "empty_result_warnings" not in _summary(run_dir, cfg)
+
+
+def test_half_the_conditions_at_zero_fail_the_quality_gate(run_dir: Path) -> None:
+    from berb.pipeline.iterative import _check_experiment_quality
+
+    summary = {
+        "condition_summaries": {"a": {"metrics": {}}, "b": {"metrics": {}}},
+        "empty_result_warnings": ["EMPTY RESULT: Condition 'a' ..."],
+    }
+    (run_dir / "experiment_summary_best.json").write_text(json.dumps(summary), encoding="utf-8")
+
+    assert _check_experiment_quality(run_dir, 0) == (
+        False,
+        "1 of 2 conditions scored exactly 0",
+    )
 
 
 def test_too_few_seeds_are_disclosed(tmp_path: Path, run_dir: Path) -> None:
