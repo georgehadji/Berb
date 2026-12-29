@@ -409,10 +409,10 @@ def extract_paired_comparisons(stdout: str) -> list[dict[str, object]]:
     """
     results: list[dict[str, object]] = []
     pattern = re.compile(
-        r"^PAIRED:\s+(\S+)\s+vs\s+(\S+)\s*(.*?)mean_diff=([+-]?\d+\.?\d*)"
-        r".*?std_diff=([+-]?\d+\.?\d*)"
-        r".*?t_stat=([+-]?\d+\.?\d*)"
-        r".*?p_value=([+-]?\d+\.?\d*)"
+        rf"^PAIRED:\s+(\S+)\s+vs\s+(\S+)\s*(.*?)mean_diff=({_FLOAT_RE})"
+        rf".*?std_diff=({_FLOAT_RE})"
+        rf".*?t_stat=({_FLOAT_RE})"
+        rf".*?p_value=({_FLOAT_RE})"
     )
     for line in stdout.splitlines():
         m = pattern.match(line.strip())

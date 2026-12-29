@@ -72,6 +72,19 @@ def _is_archived_stage_path(path: Path) -> bool:
     return False
 
 
+def _is_from_dropped_hypothesis(run_dir: Path, path: Path) -> bool:
+    """True if *path* was archived by the last PIVOT, or before it.
+
+    Its results belong to a hypothesis the run gave up, unlike a REFINE's archives.
+    """
+    try:
+        history = json.loads((run_dir / "decision_history.json").read_text(encoding="utf-8"))
+        last_pivot = max((h["attempt"] for h in history if h["decision"] == "pivot"), default=0)
+    except (OSError, ValueError, KeyError, TypeError):
+        return False
+    return _is_archived_stage_path(path) and _stage_rank(path)[2] <= last_pivot
+
+
 def _find_prior_file(run_dir: Path, filename: str) -> Path | None:
     """Locate a prior stage artifact file by filename.
 
