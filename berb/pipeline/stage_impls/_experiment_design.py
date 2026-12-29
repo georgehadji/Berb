@@ -90,15 +90,13 @@ def _trim_plan_to_condition_budget(
     if time_budget_sec > 7200:
         max_conditions = 20
 
+    def _first(section: Any, n: int) -> Any:
+        # A {name: spec} section stays one: the names are its keys.
+        return dict(list(section.items())[:n]) if isinstance(section, dict) else section[:n]
+
     baselines = plan.get("baselines", [])
-    if isinstance(baselines, dict):
-        baselines = list(baselines.values())
     proposed = plan.get("proposed_methods", [])
-    if isinstance(proposed, dict):
-        proposed = list(proposed.values())
     ablations = plan.get("ablations", [])
-    if isinstance(ablations, dict):
-        ablations = list(ablations.values())
     total = len(baselines) + len(proposed) + len(ablations)
 
     required_baseline_count = min(required_baseline_count, len(baselines))
@@ -130,11 +128,11 @@ def _trim_plan_to_condition_budget(
     ablation_budget = max(0, remaining - baseline_budget)
 
     if len(proposed) > proposed_count:
-        plan["proposed_methods"] = proposed[:proposed_count]
+        plan["proposed_methods"] = _first(proposed, proposed_count)
         logger.info("Stage 9: Trimmed proposed methods %d → %d", len(proposed), proposed_count)
 
     if len(baselines) > baseline_budget:
-        plan["baselines"] = baselines[:baseline_budget]
+        plan["baselines"] = _first(baselines, baseline_budget)
         logger.info(
             "Stage 9: Trimmed baselines %d → %d (kept all %d benchmark-required)",
             len(baselines),
@@ -142,7 +140,7 @@ def _trim_plan_to_condition_budget(
             required_baseline_count,
         )
     if len(ablations) > ablation_budget:
-        plan["ablations"] = ablations[:ablation_budget]
+        plan["ablations"] = _first(ablations, ablation_budget)
         logger.info("Stage 9: Trimmed ablations %d → %d", len(ablations), ablation_budget)
 
     return plan
@@ -312,9 +310,16 @@ def _execute_experiment_design(
         except Exception:  # noqa: BLE001
             pass
         # Improvement A: Compute hardware profile + per-condition budget
-        _hw_profile_str = (
-            "- GPU: NVIDIA RTX 6000 Ada (49140 MB VRAM)\n- GPU count: 1\n- CPU: shared server"
+        # Stage 1 describes this computer, which is not where a remote run executes.
+        _hw_profile = (
+            _load_hardware_profile(run_dir) or {}
+            if config.experiment.mode in ("sandbox", "docker")
+            else {}
         )
+        _vram = f" ({_hw_profile['vram_mb']} MB VRAM)" if _hw_profile.get("vram_mb") else ""
+        _hw_profile_str = f"- GPU: {_hw_profile.get('gpu_name', 'unknown')}{_vram}"
+        if _hw_profile.get("warning"):
+            _hw_profile_str += f"\n- {_hw_profile['warning']}"
         _per_condition_sec = int(config.experiment.time_budget_sec * 0.7 / 6)
         _tier1 = "CIFAR-10, CIFAR-100, MNIST, FashionMNIST, STL-10, SVHN"
 
@@ -524,7 +529,9 @@ def _execute_experiment_design(
             _ba = BenchmarkOrchestrator(
                 llm,
                 config=_ba_cfg,
-                gpu_memory_mb=(_hw.get("gpu_memory_mb", 49000) if _hw else 49000),
+                gpu_memory_mb=(
+                    (_hw or {}).get("vram_mb") or (0 if _hw and not _hw.get("has_gpu") else 49000)
+                ),
                 time_budget_sec=config.experiment.time_budget_sec,
                 network_policy=(
                     config.experiment.docker.network_policy

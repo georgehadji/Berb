@@ -153,6 +153,11 @@ class TestBuildNoveltyQueries:
         # "Short" is < 10 chars → excluded
         assert not any("Short" in q for q in queries)
 
+    @pytest.mark.parametrize("sep", [": ", "\n\n**", "\n### "])
+    def test_stage_8_headings_give_queries(self, sep: str) -> None:
+        text = f"## Hypothesis 1{sep}Block-sparse masks cut memory\n\nWe expect a hypothesis test."
+        assert "Block-sparse masks cut memory" in _build_novelty_queries("Topic", text)
+
     def test_empty_hypotheses(self) -> None:
         queries = _build_novelty_queries("Topic", "")
         assert len(queries) >= 1
