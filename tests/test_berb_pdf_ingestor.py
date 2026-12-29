@@ -12,6 +12,7 @@ external file dependencies.
 from __future__ import annotations
 
 import json
+import re
 import tempfile
 from pathlib import Path
 
@@ -300,3 +301,19 @@ def test_ingest_pdfs_string_paths(minimal_pdf: Path) -> None:
     results = ingest_pdfs([str(minimal_pdf)])
     assert len(results) == 1
     assert results[0]["source"] == "upload"
+
+
+@pytest.mark.parametrize(
+    ("author", "surname"), [("Jonas M\u00fcller", "muller"), ("Sinead O'Brien", "obrien")]
+)
+def test_cite_key_uses_plain_letters(monkeypatch, author: str, surname: str) -> None:
+    """The export turns only a-z keys into citations."""
+    from berb.literature import pdf_ingestor
+
+    monkeypatch.setattr(pdf_ingestor, "_compute_paper_id", lambda _: "id")
+    monkeypatch.setattr(
+        pdf_ingestor, "extract_metadata", lambda _: {"title": "Attention", "author": author}
+    )
+    monkeypatch.setattr(pdf_ingestor, "extract_text_from_pdf", lambda _: "")
+    key = str(pdf_ingestor.pdf_to_paper("mine.pdf")["cite_key"])
+    assert re.fullmatch(rf"{surname}\d{{4}}attention", key)

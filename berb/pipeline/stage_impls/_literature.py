@@ -573,6 +573,7 @@ def _execute_literature_collect(
         logger.debug("Seminal paper injection skipped", exc_info=True)
 
     # --- Fallback: LLM-generated candidates ---
+    from_model = not candidates
     if not candidates and llm is not None:
         plan_text = _read_prior_artifact(run_dir, "search_plan.yaml") or ""
         _pm = prompts or PromptManager()
@@ -671,10 +672,21 @@ def _execute_literature_collect(
             for idx in range(max(20, config.research.daily_paper_count or 20))
         ]
 
-    # One key, one paper: a derived key such as zhang2024sparse can fit several papers.
+    # One paper, one key: rounds, uploads and seed papers can bring a paper twice, and
+    # a derived key such as zhang2024sparse can fit several papers.
+    seen_papers: set[str] = set()
     used_keys: set[str] = set()
     without_entry: list[dict[str, Any]] = []
-    for c in candidates:
+    found, candidates = candidates, []
+    for c in found:
+        ids = {
+            re.sub(r"[\W_]+", "", str(c.get("title") or "").lower()),
+            str(c.get("doi") or "").lower().strip(),
+        } - {""}
+        if ids & seen_papers:
+            continue
+        seen_papers |= ids
+        candidates.append(c)
         entry = c.pop("_bibtex", "")
         key = base = str(c.get("cite_key") or "")
         n = 1
@@ -695,8 +707,9 @@ def _execute_literature_collect(
     _drop_targeted_merge(run_dir)
 
     # BUG-50 fix: Generate BibTeX for the candidates no search returned: uploads,
-    # seed papers and LLM fallback rows. The writer cites only what is in the bib.
-    if without_entry:
+    # seed papers and LLM fallback rows. The writer cites only what is in the bib, so
+    # rows a model made up stay out of it once a real paper was found.
+    if without_entry and not (from_model and bibtex_entries):
         for c in without_entry:
             if c.get("is_placeholder"):
                 continue
@@ -728,7 +741,10 @@ def _execute_literature_collect(
                         _names.append(_a)
                     elif isinstance(_a, dict):
                         _names.append(_a.get("name", ""))
-                _author_str = " and ".join(n for n in _names if n)
+                # The seed library writes "Ba et al."; BibTeX's word for it is "others".
+                _author_str = " and ".join(
+                    re.sub(r"\s+et al\.?$", " and others", n) for n in _names if n
+                )
             _url = str(c.get("url") or "")
             bibtex_entries.append(
                 f"@article{{{_ck},\n"
@@ -738,6 +754,8 @@ def _execute_literature_collect(
                 + (f"  doi={{{c['doi']}}},\n" if c.get("doi") else "")
                 # An upload's url is a path on this computer.
                 + (f"  url={{{_url}}},\n" if _url.startswith("http") else "")
+                # Tells verify_citations not to look for it in the public indexes.
+                + ("  source={upload},\n" if c.get("is_uploaded") else "")
                 + "}"
             )
         logger.info(
@@ -786,6 +804,28 @@ def _execute_literature_collect(
 _SCREEN_PROMPT_CHARS = 320_000
 # Reranked candidates the screening model sees.
 _SCREEN_RERANK_TOP = 100
+
+
+_CARD_IDS = ("cite_key", "title")
+
+
+def _cards_from_abstracts(
+    rows: list[dict[str, Any]], cards: list[dict[str, Any]]
+) -> list[dict[str, Any]]:
+    """A card with the paper's own abstract for each of *rows* that *cards* leave out."""
+    if len({str(card.get("title")).lower().strip() for card in cards}) >= len(rows):
+        return []  # one card each, even if the model reworded a title
+    covered = {str(card.get(k) or "").lower().strip() for card in cards for k in _CARD_IDS}
+    return [
+        {
+            "title": row.get("title") or "Untitled",
+            "cite_key": row.get("cite_key", ""),
+            "findings": str(row.get("abstract") or "")[:2_000],
+            "citation": row.get("url", ""),
+        }
+        for row in rows
+        if not covered & ({str(row.get(k) or "").lower().strip() for k in _CARD_IDS} - {""})
+    ]
 
 
 def _screening_candidates(rows: list[dict[str, Any]]) -> str:
@@ -1105,9 +1145,7 @@ def _execute_knowledge_extract(
     cards_dir.mkdir(parents=True, exist_ok=True)
     for old_card in cards_dir.glob("*.md"):  # left by an earlier attempt
         old_card.unlink()
-    all_cards: list[dict[str, Any]] = []
-    # Papers no model summarised: their card carries the abstract, not made-up text.
-    unread = [] if llm is not None else list(rows)
+    all_cards: list[dict[str, Any]] = [] if llm is not None else _cards_from_abstracts(rows, [])
 
     # P0 2026-04-06: Process in batches of 5 with fast model
     BATCH_SIZE = 5
@@ -1171,6 +1209,7 @@ def _execute_knowledge_extract(
                     batch_shortlist + "\n\n--- Web Search Context ---\n" + web_context[:2_000]
                 )
 
+            batch_cards: list[dict[str, Any]] = []
             try:
                 sp = _pm.for_stage(
                     "knowledge_extract",
@@ -1187,8 +1226,11 @@ def _execute_knowledge_extract(
                 )
                 payload = _safe_json_loads(resp.content, {})
                 if isinstance(payload, dict) and isinstance(payload.get("cards"), list):
-                    batch_cards = [item for item in payload["cards"] if isinstance(item, dict)]
-                    all_cards.extend(batch_cards)
+                    batch_cards = [
+                        item
+                        for item in payload["cards"]
+                        if isinstance(item, dict) and str(item.get("title") or "").strip()
+                    ]
                     logger.info(
                         "Stage 6: Batch %d extracted %d cards",
                         batch_num,
@@ -1196,22 +1238,11 @@ def _execute_knowledge_extract(
                     )
                 else:
                     logger.warning("Stage 6: Batch %d returned no cards", batch_num)
-                    unread.extend(batch_rows)
             except Exception as e:
-                logger.error("Stage 6: Batch %d failed: %s", batch_num, e)
-                unread.extend(batch_rows)
                 # Continue with next batch instead of failing entirely
-                continue
-
-    all_cards.extend(
-        {
-            "title": paper.get("title") or "Untitled",
-            "cite_key": paper.get("cite_key", ""),
-            "findings": str(paper.get("abstract") or "")[:2_000],
-            "citation": paper.get("url", ""),
-        }
-        for paper in unread
-    )
+                logger.error("Stage 6: Batch %d failed: %s", batch_num, e)
+            # In shortlist order: stage 7 reads only the first cards.
+            all_cards += batch_cards + _cards_from_abstracts(batch_rows, batch_cards)
 
     # Deduplicate cards by title
     seen_titles = set()

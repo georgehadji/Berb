@@ -20,6 +20,7 @@ import re
 from datetime import UTC
 from pathlib import Path
 
+from berb.literature.models import Author
 from berb.utils.sanitize import wrap_untrusted
 
 logger = logging.getLogger(__name__)
@@ -340,7 +341,7 @@ def pdf_to_paper(path: Path | str, llm: object | None = None) -> dict[str, objec
                 authors_list.append({"name": name_part})
 
     # Compute a simple citation key from first author + first title word
-    _surname = authors_list[0]["name"].split()[-1].lower() if authors_list else "upload"
+    _surname = Author(authors_list[0]["name"]).last_name() if authors_list else "upload"
     _title_word = re.sub(r"[^a-zA-Z]", "", title.split()[0]).lower() if title else "paper"
     cite_key = f"{_surname}{datetime.now(UTC).year}{_title_word}"
 

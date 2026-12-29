@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import re
+from dataclasses import replace
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
@@ -127,6 +128,7 @@ def test_uploaded_and_foundational_papers_can_be_cited(tmp_path, monkeypatch) ->
         "year": 0,
         "url": str(pdf),
         "source": "upload",
+        "is_uploaded": True,
     }
     monkeypatch.setattr("berb.literature.pdf_ingestor.ingest_pdfs", lambda *a, **k: [upload])
     rows, keys, bib = _collect(
@@ -135,6 +137,70 @@ def test_uploaded_and_foundational_papers_can_be_cited(tmp_path, monkeypatch) ->
     assert any(r["source"] == "seminal_library" for r in rows)  # the topic matches one
     assert {r["cite_key"] for r in rows} == set(keys)
     assert str(tmp_path) not in bib
+    assert "source={upload}" in bib.split("{rossi2026my,")[1].split("\n@")[0]
+
+
+def test_one_paper_found_under_two_spellings_is_one_reference(tmp_path, monkeypatch) -> None:
+    papers = [
+        _paper("BERT: Pre-training of Deep Transformers"),
+        _paper("BERT Pre-training of deep transformers"),
+        _paper("\u039c\u03b5\u03bb\u03ad\u03c4\u03b7 \u03b3\u03bb\u03ce\u03c3\u03c3\u03b1\u03c2 2"),
+        _paper("\u0391\u03bd\u03ac\u03bb\u03c5\u03c3\u03b7 \u03bb\u03cc\u03b3\u03bf\u03c5 2"),
+    ]
+    rows, keys, _ = _collect(tmp_path, monkeypatch, papers)
+    titles = [r["title"] for r in rows if r["source"] != "seminal_library"]
+    assert titles == [papers[0].title, papers[2].title, papers[3].title]
+    assert {r["cite_key"] for r in rows} == set(keys)
+
+
+def test_same_doi_under_two_titles_is_one_reference(tmp_path, monkeypatch) -> None:
+    papers = [
+        Paper(paper_id=t, title=t, authors=(Author("Wei Zhang"),), year=2024, doi=doi)
+        for t, doi in (("Sparse nets", "10.1/AB"), ("Sparse nets (extended)", "10.1/ab"))
+    ]
+    rows, _, _ = _collect(tmp_path, monkeypatch, papers)
+    assert [r["title"] for r in rows if r["source"] != "seminal_library"] == ["Sparse nets"]
+
+
+def test_foundational_paper_authors_are_valid_bibtex(tmp_path, monkeypatch) -> None:
+    seed = {"title": "Layer Normalization", "authors": "Ba et al.", "year": 2016}
+    monkeypatch.setattr(
+        "berb.data.load_seminal_papers", lambda _: [{**seed, "cite_key": "ba2016layer"}]
+    )
+    _, _, bib = _collect(tmp_path, monkeypatch, [_paper("Sparse attention")])
+    assert "author={Ba and others}" in bib
+
+
+@pytest.mark.parametrize("scholar_finds_papers", [True, False])
+def test_papers_a_model_made_up_do_not_join_real_references(
+    tmp_path, monkeypatch, scholar_finds_papers
+) -> None:
+    real = _paper("A real sparse paper")
+    found = SimpleNamespace(title=real.title, to_literature_paper=lambda: real)
+    result = SimpleNamespace(
+        scholar_papers=[found] if scholar_finds_papers else [],
+        web_results=[],
+        crawled_pages=[],
+        to_context_string=lambda **_: "",
+        to_dict=dict,
+    )
+    agent = SimpleNamespace(search_and_extract=lambda *a, **k: result)
+    monkeypatch.setattr("berb.web.agent.WebSearchAgent", lambda **_: agent)
+    monkeypatch.setattr("berb.data.load_seminal_papers", lambda _: [])
+    monkeypatch.setattr("berb.literature.search.search_papers_multi_query", lambda *a, **k: [])
+    made_up = {"title": "Made up", "cite_key": "ghost2023made", "authors": ["A Ghost"]}
+    config = _config(tmp_path)
+    config = replace(config, web_search=replace(config.web_search, enabled=True))
+    run_dir, stage_dir = _stage(tmp_path, 4)
+    rc_executor._execute_literature_collect(
+        stage_dir,
+        run_dir,
+        config,
+        AdapterBundle(),
+        llm=_LLM(lambda _: json.dumps({"candidates": [made_up]})),
+    )
+    bib = (stage_dir / "references.bib").read_text("utf-8")
+    assert ("ghost2023made" in bib) is not scholar_finds_papers
 
 
 # --- Stage 6 ---------------------------------------------------------------
@@ -189,12 +255,53 @@ def test_papers_of_a_failed_batch_keep_their_own_abstract(tmp_path: Path, failin
     )
     assert result.status is StageStatus.DONE
     cards = {c["title"]: c for c in _saved_cards(stage_dir)}
-    assert set(cards) == set(titles)
+    assert list(cards) == titles  # in shortlist order: stage 7 reads 24 files
     assert (cards[titles[7]]["findings"], cards[titles[7]]["cite_key"]) == (
         "Abstract 7.",
         "li2007x",
     )
     assert "Template" not in str(cards)
+
+
+@pytest.mark.parametrize("cards", [[], [{"card_id": "card_1", "problem": "no title"}]])
+def test_unusable_cards_are_replaced_by_the_abstracts(tmp_path: Path, cards) -> None:
+    run_dir, stage_dir = _stage(tmp_path, 6)
+    titles = _shortlist(run_dir, 7)
+    llm = _LLM(lambda _: json.dumps({"cards": cards}))
+    rc_executor._execute_knowledge_extract(
+        stage_dir, run_dir, _config(tmp_path), AdapterBundle(), llm=llm
+    )
+    saved = _saved_cards(stage_dir)
+    assert [(c["title"], c["findings"]) for c in saved] == [
+        (t, f"Abstract {i}.") for i, t in enumerate(titles)
+    ]
+
+
+def test_a_paper_the_model_left_out_keeps_its_place(tmp_path: Path) -> None:
+    def reply(prompt: str) -> str:
+        cards = json.loads(_cards_for(prompt))["cards"]
+        return json.dumps({"cards": [c for c in cards if c["title"] != "Paper number 1"]})
+
+    run_dir, stage_dir = _stage(tmp_path, 6)
+    titles = _shortlist(run_dir, 10)
+    rc_executor._execute_knowledge_extract(
+        stage_dir, run_dir, _config(tmp_path), AdapterBundle(), llm=_LLM(reply)
+    )
+    saved = [c["title"] for c in _saved_cards(stage_dir)]
+    assert sorted(saved[:5]) == titles[:5] and saved[5:] == titles[5:]
+
+
+def test_a_retitled_card_does_not_double_its_paper(tmp_path: Path) -> None:
+    def reply(prompt: str) -> str:
+        cards = json.loads(_cards_for(prompt))["cards"]
+        return json.dumps({"cards": [{**c, "title": f"On {c['title']}"} for c in cards]})
+
+    run_dir, stage_dir = _stage(tmp_path, 6)
+    _shortlist(run_dir, 5)
+    rc_executor._execute_knowledge_extract(
+        stage_dir, run_dir, _config(tmp_path), AdapterBundle(), llm=_LLM(reply)
+    )
+    assert len(_saved_cards(stage_dir)) == 5
 
 
 # --- Stage 7 ---------------------------------------------------------------

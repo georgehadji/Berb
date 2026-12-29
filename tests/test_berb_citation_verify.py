@@ -527,6 +527,22 @@ class TestAnnotatePaperHallucinations:
         assert result == paper
 
 
+def test_numbered_key_does_not_shield_an_invented_citation() -> None:
+    report = VerificationReport(
+        results=[CitationResult("bad2020a2", "T", VerifyStatus.HALLUCINATED, 0.9, "title_search")]
+    )
+    text = "Known [bad2020a2] and [bad2020a2, good2021b2]."
+    assert annotate_paper_hallucinations(text, report) == "Known and [good2021b2]."
+
+
+def test_an_uploaded_paper_is_not_judged_invented() -> None:
+    bib = "@article{rossi2026my,\n  title={My own study},\n  source={upload},\n}\n"
+    with patch("berb.literature.verify.verify_by_openalex") as lookup:
+        report = verify_citations(bib)
+    assert (report.skipped, report.hallucinated) == (1, 0)
+    lookup.assert_not_called()
+
+
 class TestCitationResultSerialization:
     def test_to_dict_basic(self) -> None:
         result = CitationResult(
