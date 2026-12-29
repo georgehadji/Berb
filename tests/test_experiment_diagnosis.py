@@ -111,6 +111,17 @@ class TestGPUOOM:
         assert DeficiencyType.GPU_OOM in types
 
 
+class TestEmptyResults:
+    def test_names_the_conditions_that_scored_zero(self):
+        summary = {
+            "condition_summaries": {"A": {"metrics": {"accuracy": 0.0}}},
+            "best_run": {"metrics": {}},
+            "empty_result_warnings": ["EMPTY RESULT: Condition 'A' scored exactly 0 on accuracy"],
+        }
+        diag = diagnose_experiment(experiment_summary=summary)
+        assert ["A"] in [d.affected_conditions for d in diag.deficiencies if d.severity == "major"]
+
+
 class TestIdenticalConditions:
     def test_detects_from_ablation_warnings(self):
         summary = {

@@ -4,9 +4,14 @@ from __future__ import annotations
 
 import json
 import logging
+import math
 import re
+import statistics
+from collections.abc import Iterable
 from pathlib import Path
 from typing import Any
+
+import yaml
 
 from berb.adapters import AdapterBundle
 from berb.config import RCConfig
@@ -33,6 +38,136 @@ logger = logging.getLogger(__name__)
 
 # A parameter set to zero inside a condition name: "smoothing0.0", "dropout=0".
 _RE_ZERO_PARAM = re.compile(r"([A-Za-z]+)=?0(?:\.0+)?(?![\d.])")
+
+# Metrics on which a working model does not score exactly zero.
+_RE_SCORE_METRIC = re.compile(
+    r"(?:^|_)(?:accuracy|acc|f1|auroc|auc|exact_match|precision|recall)(?:_score)?$", re.IGNORECASE
+)
+
+
+def _empty_conditions(
+    per_seed: dict[tuple[str, str], dict[int, list[float]]],
+    summaries: dict[str, dict[str, Any]],
+    metric_key: str,
+    *,
+    maximize: bool,
+) -> dict[str, str]:
+    """{condition: warning} for those with a score of exactly zero in half their runs or more."""
+    found: dict[str, str] = {}
+    for cond, summary in summaries.items():
+        for metric, value in summary["metrics"].items():
+            if not (_RE_SCORE_METRIC.search(metric) or (maximize and metric == metric_key)):
+                continue
+            seeds = per_seed.get((cond, metric))
+            values = [v for vs in seeds.values() for v in vs] if seeds else [value]
+            zeros = values.count(0.0)
+            if zeros * 2 >= len(values):
+                found[cond] = (
+                    f"EMPTY RESULT: Condition '{cond}' scored exactly 0 on {metric} in "
+                    f"{zeros} of {len(values)} run(s). It probably measured nothing, so no "
+                    f"significance test uses it."
+                )
+                break
+    return found
+
+
+def _planned_baselines(run_dir: Path, conditions: Iterable[str]) -> list[str]:
+    """The conditions that the experiment plan lists as baselines, in plan order."""
+
+    def key(name: object) -> str:
+        return re.sub(r"[\W_]+", "", str(name)).lower()
+
+    try:
+        plan = yaml.safe_load(_read_prior_artifact(run_dir, "exp_plan.yaml") or "")
+    except yaml.YAMLError:
+        logger.warning("exp_plan.yaml is not valid YAML: its baselines are unknown")
+        return []
+    section = plan.get("baselines") if isinstance(plan, dict) else None
+    if not isinstance(section, (list, dict)):
+        return []
+    names = [b.get("name") if isinstance(b, dict) else b for b in section]
+    by_key = {key(c): c for c in conditions}
+    return list(dict.fromkeys(by_key[key(n)] for n in names if key(n) in by_key))
+
+
+def _paired_test(
+    method: str, baseline: str, seed_data: dict[str, dict[int, float]]
+) -> dict[str, object] | None:
+    """Paired t-test over the seeds both conditions ran; None if it cannot be computed."""
+    try:
+        from scipy.stats import t as student_t
+    except ImportError:
+        logger.warning("scipy is not installed: no paired tests computed")
+        return None
+    a, b = seed_data.get(method, {}), seed_data.get(baseline, {})
+    diffs = [a[s] - b[s] for s in sorted(a.keys() & b.keys())]
+    if len(diffs) < 3:
+        return None
+    mean, std = statistics.mean(diffs), statistics.stdev(diffs)
+    if std == 0 and mean != 0:
+        return None  # no variance to test the difference against
+    t = mean / (std / len(diffs) ** 0.5) if std else 0.0
+    return {
+        "method": method,
+        "baseline": baseline,
+        "mean_diff": round(mean, 6),
+        "std_diff": round(std, 6),
+        "t_stat": round(t, 4),
+        "p_value": float(f"{2 * student_t.sf(abs(t), len(diffs) - 1):.3g}"),
+        "n_seeds": len(diffs),
+        "source": "pipeline_computed",
+    }
+
+
+def _verified_comparisons(
+    printed: list[dict[str, Any]],
+    seed_data: dict[str, dict[int, float]],
+    baselines: list[str],
+    *,
+    excluded: set[str],
+) -> list[dict[str, object]]:
+    """The tests to report: ours wherever the per-seed results allow one.
+
+    The experiment's own code printed *printed*. A line stays as it is only if it
+    cannot be recomputed, for instance because it covers a single regime.
+    """
+    result: list[dict[str, object]] = []
+    done: set[frozenset[str]] = set()
+    for pair in printed:
+        method, baseline = pair["method"], pair["baseline"]
+        if excluded & {method, baseline}:
+            continue
+        ours = None if pair.get("regime") else _paired_test(method, baseline, seed_data)
+        if ours is None:
+            result.append(pair)
+            continue
+        if frozenset((method, baseline)) in done:
+            continue
+        done.add(frozenset((method, baseline)))
+        if any(
+            not math.isclose(float(pair[k]), float(str(ours[k])), rel_tol=0.05, abs_tol=1e-3)
+            for k in ("mean_diff", "p_value")
+        ):
+            logger.warning(
+                "The experiment printed mean_diff=%s p=%s for %s vs %s; its per-seed results "
+                "give mean_diff=%s p=%s, which are used instead",
+                pair["mean_diff"],
+                pair["p_value"],
+                method,
+                baseline,
+                ours["mean_diff"],
+                ours["p_value"],
+            )
+        result.append(ours)
+    for baseline in baselines:
+        for method in sorted(seed_data):
+            names = frozenset((method, baseline))
+            if len(names) < 2 or names in done:
+                continue
+            done.add(names)
+            if (ours := _paired_test(method, baseline, seed_data)) is not None:
+                result.append(ours)
+    return result
 
 
 def _identical_by_design(cond1: str, cond2: str, metrics: dict[str, Any]) -> bool:
@@ -393,67 +528,28 @@ def _execute_result_analysis(
     _total_conditions = len(_condition_summaries) if _condition_summaries else None
     _total_metrics = len(_best_metrics) if _best_metrics else None
 
-    # --- R33: Pipeline-level paired computation as fallback ---
-    # If the experiment code's PAIRED lines are sparse or suspicious (e.g.,
-    # all identical t-stats), compute fresh paired tests from per-seed data.
-    # (_seed_data was built above before condition summary enrichment)
-    if len(_seed_data) >= 2:
-        # Find common seeds across conditions
-        _all_seeds_sets = [set(v.keys()) for v in _seed_data.values()]
-        _common_seeds = set.intersection(*_all_seeds_sets) if _all_seeds_sets else set()
+    # --- Conditions that scored exactly zero: a broken run, not a weak method ---
+    _empty_results = _empty_conditions(
+        _per_seed,
+        _condition_summaries,
+        config.experiment.metric_key,
+        maximize=config.experiment.metric_direction == "maximize",
+    )
+    for _warn in _empty_results.values():
+        logger.warning("%s", _warn)
 
-        if len(_common_seeds) >= 3:
-            _cond_names_sorted = sorted(_seed_data.keys())
-            _pipeline_paired: list[dict[str, object]] = []
-            # Compare each condition against the first baseline (alphabetically)
-            _baseline_cond = _cond_names_sorted[0]
-            for _other_cond in _cond_names_sorted[1:]:
-                _diffs = []
-                for _sid in sorted(_common_seeds):
-                    _diffs.append(_seed_data[_other_cond][_sid] - _seed_data[_baseline_cond][_sid])
-                if _diffs:
-                    import statistics
-
-                    _n = len(_diffs)
-                    _mean_d = statistics.mean(_diffs)
-                    _std_d = statistics.stdev(_diffs) if _n > 1 else 0.0
-                    _t = (_mean_d / (_std_d / (_n**0.5))) if _std_d > 0 else 0.0
-                    _df = _n - 1
-                    # Two-tailed p-value using t-distribution
-                    import math
-
-                    try:
-                        from scipy.stats import t as _t_dist
-
-                        _p = float(2 * _t_dist.sf(abs(_t), _df))
-                    except ImportError:
-                        _p = 2 * (1 - 0.5 * (1 + math.erf(abs(_t) / (2**0.5))))
-                        if _df < 30:
-                            _p = min(1.0, _p * (1 + 2.5 / max(_df, 1)))
-                    _pipeline_paired.append(
-                        {
-                            "method": _other_cond,
-                            "baseline": _baseline_cond,
-                            "mean_diff": round(_mean_d, 6),
-                            "std_diff": round(_std_d, 6),
-                            "t_stat": round(_t, 4),
-                            "p_value": round(_p, 6),
-                            "n_seeds": _n,
-                            "source": "pipeline_computed",
-                        }
-                    )
-
-            # Use pipeline-computed if experiment code's are suspicious
-            _exp_t_stats = {round(p.get("t_stat", 0), 4) for p in _all_paired}
-            _all_identical = len(_exp_t_stats) <= 1 and len(_all_paired) > 1
-            if _pipeline_paired and (_all_identical or len(_all_paired) < len(_pipeline_paired)):
-                logger.info(
-                    "R33: Using %d pipeline-computed paired tests (experiment code had %d, identical=%s)",
-                    len(_pipeline_paired),
-                    len(_all_paired),
-                    _all_identical,
-                )
-                _all_paired = _pipeline_paired
+    # --- R33: Paired tests, recomputed from the per-seed results ---
+    _baselines = _planned_baselines(run_dir, _condition_summaries)
+    if len(_seed_data) >= 2 and not _baselines:
+        logger.warning(
+            "No condition matches a baseline of the plan: only printed tests are checked"
+        )
+    _all_paired = _verified_comparisons(
+        _all_paired,
+        {c: v for c, v in _seed_data.items() if c not in _empty_results},
+        _baselines,
+        excluded=set(_empty_results),
+    )
 
     # --- P8: Detect identical conditions (broken ablations) ---
     _ablation_warnings: list[str] = []
@@ -572,6 +668,8 @@ def _execute_result_analysis(
 
     if _ablation_warnings:
         summary_payload["ablation_warnings"] = _ablation_warnings
+    if _empty_results:
+        summary_payload["empty_result_warnings"] = list(_empty_results.values())
     if _all_paired:
         summary_payload["paired_comparisons"] = _all_paired
     if _condition_summaries:
@@ -618,6 +716,16 @@ def _execute_result_analysis(
         data_context += (
             "\nYou MUST address these in your analysis. Identical conditions "
             "mean the ablation design is broken and the comparison is meaningless.\n"
+        )
+
+    if _empty_results:
+        data_context += "\n\nCRITICAL: CONDITIONS THAT MEASURED NOTHING:\n"
+        data_context += "".join(f"- {_w}\n" for _w in _empty_results.values())
+        data_context += "Draw no conclusion from these conditions, not even a negative one.\n"
+    if _all_paired:
+        data_context += (
+            "\n\n## Paired Tests (use these, not the ones the experiment printed)\n"
+            f"```json\n{json.dumps(_all_paired, indent=1, default=str)}\n```"
         )
 
     if llm is not None:
