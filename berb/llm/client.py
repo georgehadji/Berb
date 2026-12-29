@@ -481,6 +481,13 @@ class LLMClient:
                 reset_timeout=60.0,  # Try again after 60 seconds
                 success_threshold=3,  # Need 3 successes to close
             )
+        self._fallback_breakers: dict[str, CircuitBreaker] = {}
+
+    def _breaker_for(self, model: str) -> CircuitBreaker | None:
+        """One breaker per model: a failing model must not block its fallbacks."""
+        if self._circuit_breaker is None or model == self.config.primary_model:
+            return self._circuit_breaker
+        return self._fallback_breakers.setdefault(model, CircuitBreaker())
 
     def get_rate_limiter_status(self) -> dict[str, Any] | None:
         """Get current rate limiter status (for monitoring)."""
@@ -809,11 +816,12 @@ class LLMClient:
         import http.client
 
         extra = {"effort": effort} if effort else {}
+        breaker = self._breaker_for(model)
         for attempt in range(self.config.max_retries):
             try:
                 # P0 2026-04-02: Wrap call with circuit breaker
-                if self._circuit_breaker:
-                    with self._circuit_breaker:
+                if breaker:
+                    with breaker:
                         return self._raw_call(
                             model,
                             messages,
