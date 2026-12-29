@@ -537,6 +537,7 @@ def _execute_result_analysis(
         "metrics_summary": exp_data["metrics_summary"],
         "total_runs": len(exp_data["runs"]),
         "best_run": exp_data["best_run"],
+        "metric_key": config.experiment.metric_key,
         "latex_table": exp_data["latex_table"],
         "generated": _utcnow_iso(),
     }

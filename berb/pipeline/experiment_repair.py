@@ -445,6 +445,7 @@ def run_repair_loop(
 
         # 6. Build new experiment summary from sandbox results
         new_summary = _build_experiment_summary_from_run(sandbox_result, fixed_code)
+        new_summary["metric_key"] = config.experiment.metric_key
         (repair_dir / "experiment_summary.json").write_text(
             json.dumps(new_summary, indent=2), encoding="utf-8"
         )
