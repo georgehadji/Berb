@@ -195,16 +195,72 @@ It changes the report only, so a wrong verdict cannot damage a run yet.
 
 A verdict should not rewrite hypotheses until its error rate is known.
 
-- [ ] Build about 12 labelled claims: 4 restate a paper in the saved candidates
+- [x] Build about 12 labelled claims: 4 restate a paper in the saved candidates
       (expected `full`), 4 change one criterion (expected `partial`), and 4
       combine unrelated criteria (expected `none`).
-- [ ] Run the judge on them twice with the saved candidates as the pool.
-- [ ] Rerun the saved hypotheses of runs A, A2 and C and read every verdict.
+- [x] Run the judge on them twice with the saved candidates as the pool.
+- [x] Rerun the saved hypotheses of runs A, A2 and C and read every verdict.
 - [ ] Go on to PR 2 only if no `none` or `partial` claim is judged `full`, and
       at least 3 of the 4 restatements are.
 
 This is a paid run. At list prices I estimate $2 to $4, mostly judge calls. It
 needs your approval first.
+
+### Results, 2026-12-29
+
+**Do not start PR 2 yet.** The judge passes the rule above, but it was tested
+with criteria I wrote. With criteria the model wrote, the check called published
+work new. That is fixed for the case found; a wrong `full` is not ruled out.
+
+**Labelled claims: 36 of 36 correct.** Each of the 12 claims was judged three
+times. No `none` or `partial` claim was judged `full`, and all 4 restatements
+were. Two passes ran without the reasoning effort that stage 8 sets; the third
+ran with it, and there OpenAI's fallback model answered some calls because the
+account's credit was low. I wrote the criteria by hand, one condition each, so
+this tests the judge and not the step that writes the criteria.
+
+**Saved hypotheses before the fix, with stage 8's settings and without
+Perplexity:**
+
+| Run | Hypothesis 1 | Hypothesis 2 |
+|---|---|---|
+| A | `partial` | `partial` |
+| A2 | `none` (`partial` in an earlier pass) | `none` |
+| C | `none`, wrong | `none`, wrong |
+
+"How Much Does Label Smoothing Help?" is among run C's candidates, at keyword
+rank 11 and 5. Its abstract reports that smoothing worsens models that are
+already well calibrated and helps the others, fits a threshold between the two
+and tests it on held-out cells. It also reports that temperature scaling matches
+or beats smoothing. Those are the main findings of hypotheses 1 and 2.
+
+The reranker put that paper in the top 14, so the judge read it. It met no
+criterion because the claim prompt wrote bad ones:
+
+1. Each joined several conditions, which no single sentence of an abstract
+   proves. Splitting them was not enough: run C stayed `none`.
+2. The finding named the hypothesis's own metric, "posterior error", while the
+   paper reports calibration error.
+
+The prompt now asks for one condition per criterion and a finding worded without
+the setting or the metric. Both hypotheses of run C are then `partial` and cite
+the paper, with verified quotes for 3 of 4 and 1 of 3 criteria. This used the
+saved candidates, without a new search.
+
+**Not tested after the fix:** three of the four labelled `partial` claims with
+criteria written by the model (the fourth was correctly `partial`), the `full`
+and `none` claims, and runs A and A2. The approved budget ran out.
+
+**New weakness:** some criteria are now too general, for example "trains
+classification models using label smoothing". Unrelated papers meet them, so
+`partial` says less than it did.
+
+- [x] Ask for one condition per criterion, with the finding worded on its own.
+- [ ] Judge all 12 labelled claims with criteria written by the model. Go on to
+      PR 2 only if no `none` or `partial` claim is `full`.
+
+Semantic Scholar and OpenAlex refused most searches during these runs, so the
+new papers came mainly from arXiv.
 
 ## PR 2: use the result
 
