@@ -11,12 +11,15 @@ import json
 import logging
 import os
 import re
+from collections.abc import Callable
 from pathlib import Path
 from typing import Any
 
 from berb.adapters import AdapterBundle
 from berb.config import RCConfig
 from berb.llm.client import LLMClient
+from berb.llm.registry import resolve, routes_by_stage
+from berb.llm.rerank import try_rerank
 from berb.pipeline._helpers import (
     StageResult,
     _default_hypotheses,
@@ -35,6 +38,95 @@ from berb.reasoning.base import create_context
 from berb.reasoning.multi_perspective import MultiPerspectiveMethod
 
 logger = logging.getLogger(__name__)
+
+
+# "## Hypothesis 1", "## Hypothesis 1: title" or "## H1: title".
+_HYPOTHESIS_HEADING = re.compile(r"^##[ \t]+H(?:ypothesis[ \t]*)?\d+\b[ \t]*[:.)-]?", re.MULTILINE)
+
+
+def _split_hypotheses(hypotheses_md: str) -> list[str]:
+    """The text of each hypothesis, without its number, verbatim from the document."""
+    body = hypotheses_md.split("\n\n---\n\n## Perspective Scores")[0]
+    parts = _HYPOTHESIS_HEADING.split(body)
+    # What comes before the first heading is an introduction, unless there is no heading.
+    texts = (part.strip() for part in parts[1:] or parts)
+    return [text for text in texts if len(text) > 20]
+
+
+def _novelty_judge(llm: LLMClient, config: RCConfig) -> Callable[[str], str]:
+    """Asks the review model: the one that wrote the hypotheses should not judge them."""
+    judge = resolve("review", config) if routes_by_stage(config) else None
+
+    def ask(prompt: str) -> str:
+        messages = [{"role": "user", "content": prompt}]
+        if judge:
+            try:
+                return llm.chat(
+                    messages, model=judge, max_tokens=8192, temperature=0.0, json_mode=True
+                ).content
+            except Exception as exc:  # noqa: BLE001
+                logger.warning("Novelty check: %s failed, using the stage's model: %s", judge, exc)
+        return llm.chat(messages, max_tokens=8192, temperature=0.0, json_mode=True).content
+
+    return ask
+
+
+def _check_novelty(
+    stage_dir: Path, run_dir: Path, config: RCConfig, llm: LLMClient | None, hypotheses_md: str
+) -> tuple[str, ...]:
+    """Write what published work already covers of each hypothesis.
+
+    Returns the names of the files written; none if the check crashed, because it
+    must never fail the stage.
+    """
+    # The search module is resolved at call time: tests replace its functions.
+    from berb.literature import novelty
+    from berb.literature.models import Paper
+    from berb.literature.search import _dicts_to_papers, search_papers_multi_query
+
+    def rank(claim: str, papers: list[Paper]) -> list[Paper]:
+        documents = [f"{p.title}. {p.abstract}"[:2000] for p in papers]
+        order = try_rerank(getattr(llm, "config", None), claim, documents)
+        return papers if order is None else [papers[i] for i in order]
+
+    try:
+        web = config.perplexity.enabled
+        web_key = os.environ.get(config.perplexity.api_key_env, "") if web else ""
+        topic = config.research.topic
+        report = novelty.check_novelty(
+            topic,
+            _split_hypotheses(hypotheses_md),
+            _dicts_to_papers(
+                _parse_jsonl_rows(_read_prior_artifact(run_dir, "candidates.jsonl") or "")
+            ),
+            ask=None if llm is None else _novelty_judge(llm, config),
+            search=lambda queries: search_papers_multi_query(
+                queries,
+                limit_per_query=15,
+                s2_api_key=config.llm.s2_api_key,
+                perplexity_top_up=web,
+                perplexity_api_key=web_key,
+            ),
+            rank=rank,
+            web_check=(
+                (lambda claims: novelty.find_web_overlaps(topic, claims, api_key=web_key))
+                if web
+                else None
+            ),
+        )
+        (stage_dir / "novelty_report.json").write_text(
+            json.dumps(report.to_dict(), indent=2, ensure_ascii=False), encoding="utf-8"
+        )
+        (stage_dir / "closest_work.md").write_text(report.to_markdown(), encoding="utf-8")
+    except Exception:  # noqa: BLE001
+        logger.warning("Novelty check failed (non-blocking)", exc_info=True)
+        return ()
+    logger.info(
+        "Novelty check: published overlap per hypothesis: %s (%d papers found)",
+        ", ".join(v.overlap.value for v in report.verdicts) or "none checked",
+        report.papers_found,
+    )
+    return ("novelty_report.json", "closest_work.md")
 
 
 def _repair_hypothesis(
@@ -380,14 +472,9 @@ def _execute_hypothesis_gen(
     if llm is not None and hypotheses_md.strip():
         try:
             # Split hypotheses markdown into individual statements
-            _h_raw = hypotheses_md.split("## Hypothesis")
-            _h_texts = []
-            for _h in _h_raw:
-                # The whole hypothesis: a cut one looks underspecified to the
-                # critic, and its repair would be glued onto the uncut rest.
-                _h = _h.split("\n\n---\n\n## Perspective Scores")[0].strip()
-                if _h and len(_h) > 20:
-                    _h_texts.append(_h)
+            # The whole hypothesis: a cut one looks underspecified to the
+            # critic, and its repair would be glued onto the uncut rest.
+            _h_texts = _split_hypotheses(hypotheses_md)
 
             if _h_texts:
                 from berb.reasoning.socratic import CriticUnavailableError
@@ -451,10 +538,7 @@ def _execute_hypothesis_gen(
                         # came from splitting it), so a targeted replace is
                         # safe; count=1 avoids touching a second occurrence
                         # if the same truncated text recurs elsewhere.
-                        _number = re.match(r"\d+\s*\n+", _ht)
-                        hypotheses_md = hypotheses_md.replace(
-                            _ht, (_number[0] if _number else "") + _current_text, 1
-                        )
+                        hypotheses_md = hypotheses_md.replace(_ht, _current_text, 1)
                         _record["repaired"] = True
                         _record["repaired_text"] = _current_text[:200]
 
@@ -525,34 +609,7 @@ def _execute_hypothesis_gen(
         encoding="utf-8",
     )
 
-    # --- Novelty check (non-blocking) ---
-    novelty_artifacts: tuple[str, ...] = ()
-    try:
-        from berb.literature.novelty import check_novelty
-
-        candidates_text = _read_prior_artifact(run_dir, "candidates.jsonl") or ""
-        papers_seen = _parse_jsonl_rows(candidates_text) if candidates_text else []
-        novelty_report = check_novelty(
-            topic=config.research.topic,
-            hypotheses_text=hypotheses_md,
-            papers_already_seen=papers_seen,
-            s2_api_key=getattr(config.llm, "s2_api_key", ""),
-            perplexity_check=config.perplexity.enabled,
-            perplexity_api_key=os.environ.get(config.perplexity.api_key_env, ""),
-        )
-        (stage_dir / "novelty_report.json").write_text(
-            json.dumps(novelty_report, indent=2, ensure_ascii=False),
-            encoding="utf-8",
-        )
-        novelty_artifacts = ("novelty_report.json",)
-        logger.info(
-            "Novelty check: score=%.3f  assessment=%s  recommendation=%s",
-            novelty_report["novelty_score"],
-            novelty_report["assessment"],
-            novelty_report["recommendation"],
-        )
-    except Exception:  # noqa: BLE001
-        logger.warning("Novelty check failed (non-blocking)", exc_info=True)
+    novelty_artifacts = _check_novelty(stage_dir, run_dir, config, llm, hypotheses_md)
 
     return StageResult(
         stage=Stage.HYPOTHESIS_GEN,

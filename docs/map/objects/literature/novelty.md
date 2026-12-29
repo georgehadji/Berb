@@ -3,34 +3,51 @@ type: object
 cluster: literature
 universe: live
 status: verified
-verified: 2026-12-26 at 017fba8
+verified: 2026-12-29 at b1ddcd2
 entity: berb/literature/novelty.py
 ---
 
 # Novelty check
 
-`berb/literature/novelty.py`, `check_novelty` scores how much the generated hypotheses overlap existing work. It is called at the end of stage 8 (`berb/pipeline/stage_impls/_synthesis.py`, `_execute_hypothesis_gen`) and writes `novelty_report.json`.
+`berb/literature/novelty.py`, `check_novelty` answers one question per hypothesis: has a published paper already done this? Stage 8 calls it last (`berb/pipeline/stage_impls/_synthesis.py`, `_check_novelty`) and writes `novelty_report.json` for programs and `closest_work.md` for people.
+
+This card was checked with uncommitted edits to `berb/literature/novelty.py`, `berb/pipeline/stage_impls/_synthesis.py` and `berb/llm/rerank.py`.
 
 ## Why this shape
 
-Non-blocking: the stage wraps it in `try/except` and only logs. The report advises (`proceed`, `differentiate`, `abort`, or `proceed_with_caution`), but nothing in `berb/` reads `novelty_report.json` or its recommendation. It is written, logged, and named in the output of `berb literature`. Even `abort` changes nothing.
+- The model reads, the code decides. A model copies the sentence that proves each criterion. `_verified_quotes` drops a quote that is not in the title or abstract, and `_overlap` derives the verdict from the quotes that remain.
+- Whole hypotheses have up to several hundred words, so matching them against abstracts found nothing. The check compares one-sentence claims instead.
+- Non-blocking: a crash is logged and stage 8 still succeeds. No stage reads the result yet.
 
 ## Shape
 
-- Searches again through [[search-cascade]] (15 results per query, at most 5 queries) using queries built from the topic and hypotheses, then keyword-scores titles and abstracts against a threshold of 0.25. It also scores the already collected `candidates.jsonl` rows.
-- `search_coverage` is `insufficient` (nothing retrieved and nothing seen), `partial` (fewer than 5) or `full`. Insufficient coverage with no hits gives the assessment `insufficient_data` instead of a misleading perfect score.
-- Optional Perplexity grounding, only if `perplexity.enabled`: if it says "not novel" with confidence 0.6 or more, a `proceed` is downgraded to `differentiate`.
+1. One model call reduces every hypothesis to a `Claim`: one sentence, 2 to 4 criteria, 2 short queries.
+2. At most 6 queries go through [[search-cascade]] (15 results each). The papers join those already in `candidates.jsonl`.
+3. Per claim, the papers are ordered by `berb/llm/rerank.py`, `try_rerank`, or by keywords when OpenRouter is not in use or the call fails. The first 40 are judged in one model call.
+4. The judge is the `review` model when `models.by_stage` is on, else the model of stage 8. If the review model fails, the stage's model is asked once.
+
+| Verdict | Meaning |
+|---|---|
+| `full` | One paper has a verified quote for every criterion. |
+| `partial` | A paper has some of them, or the web search names an overlap. |
+| `none` | The search found papers, they were judged, and none meets a criterion. |
+| `unknown` | Not checked: no model, no search result, or a failed or unreadable reply. Never treat it as novel. |
+
+Perplexity (`find_web_overlaps`) runs only if `perplexity.enabled`. Its reasons have no quote to check, so it can never give `full`.
 
 ## Connected to
 
 - **joins:** [[search-cascade]], [[literature-stages]] (candidates input), stage 8.
-- **looks-like-but-is-not:** the claim checks in `berb/integrity/`; this is topic-level overlap, not claim verification.
+- **shares:** `_split_hypotheses` with the falsification critic of stage 8, `try_rerank` with stage 5, and `berb/integrity/anchors.py`, `normalize_text`, with the citation anchors.
+- **looks-like-but-is-not:** `novelty_score` in `berb/trends/`, `berb/presets/` and the export stage. Those are unrelated numbers.
 
 ## If you change this
 
-- **Hits:** `tests/test_berb_novelty.py`; the log line in `_execute_hypothesis_gen`, which reads `novelty_score`, `assessment` and `recommendation`.
+- **Hits:** `tests/test_berb_novelty.py`. The check makes one model call plus one per hypothesis at the end of stage 8, which matters to tests that script the replies.
+- **Hits:** `_split_hypotheses`: the critic replaces the text it returns inside `hypotheses.md`, so the text must stay verbatim.
 - **Does not hit:** stage success; a failure here never fails stage 8.
 
 ## See
 
 - Source: `berb/literature/novelty.py`
+- Plan and what comes next: `tasks/novelty_check_plan.md`
