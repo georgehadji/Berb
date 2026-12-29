@@ -697,8 +697,8 @@ def _execute_quality_gate(
             _rb_text = _root_best.read_text(encoding="utf-8")
             _rb_data = _safe_json_loads(_rb_text, {})
             if isinstance(_rb_data, dict):
-                _rb_rich = len(_rb_data.get("condition_summaries", {}))
-                if _rb_rich > _best_richness:
+                # BUG-222: the paper reports the promoted attempt, not the richest one
+                if _rb_data.get("condition_summaries") or _rb_data.get("metrics_summary"):
                     _exp_summary = _rb_data
                     _exp_summary_text = _rb_text
         except OSError:
@@ -1117,6 +1117,8 @@ def _execute_quality_gate(
             error=f"Quality gate failed: {_fail_reason}. Paper needs revision before export.",
         )
 
+    # Left by an earlier attempt, it would mark this paper as degraded at export
+    (run_dir / "degradation_signal.json").unlink(missing_ok=True)
     logger.info(
         "Quality gate PASSED: score %.1f >= threshold %.1f",
         score,

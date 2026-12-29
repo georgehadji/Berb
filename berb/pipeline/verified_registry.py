@@ -261,6 +261,9 @@ class VerifiedRegistry:
         # --- 1. Extract condition-level and per-seed metrics ---
         best_run = experiment_summary.get("best_run", {})
         metrics = best_run.get("metrics", {})
+        primary = experiment_summary.get("metric_key")
+        seeded = [m for m in map(_PER_SEED_PATTERN.match, metrics) if m]
+        has_primary = {m[1] for m in seeded if m[3] == primary}
 
         # Parse per-seed structure: "CondName/seed/metric_key" → value
         for key, value in metrics.items():
@@ -273,7 +276,8 @@ class VerifiedRegistry:
             reg.add_value(value, f"best_run.metrics.{key}")
 
             m = _PER_SEED_PATTERN.match(key)
-            if m:
+            # The primary metric stands for its condition; if unknown, the last one printed
+            if m and (m[3] == primary or m[1] not in has_primary):
                 cond_name, seed_str, _metric_name = m.group(1), m.group(2), m.group(3)
                 seed_idx = int(seed_str)
                 if cond_name not in reg.conditions:
@@ -349,6 +353,13 @@ class VerifiedRegistry:
                             reg.add_value(abs(rel), f"|rel_improve({a.name},{b.name})|")
 
         reg._add_seed_statistics()
+
+        # The paper may also state the spread and differences of the other metrics
+        for other in {m[3] for m in seeded if m[1] in has_primary} - {primary}:
+            own = {k: v for k, v in metrics.items() if k.endswith(f"/{other}")}
+            sub = cls.from_experiment({"metric_key": other, "best_run": {"metrics": own}})
+            sub.conditions = {}
+            _merge_into(reg, sub)
 
         # --- 7. Enrich from refinement_log (best iteration only) ---
         if refinement_log:
