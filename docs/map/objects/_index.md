@@ -29,7 +29,7 @@ One line per noun: name, owner, universe, status. The clusters `pipeline-core`, 
 - [literature-stages](literature/literature-stages.md): stages 3 to 6. `berb/pipeline/stage_impls/_literature.py`. live, verified
 - [citation-verify](literature/citation-verify.md): BibTeX verification at stages 17, 22, 23. `berb/literature/verify.py`. live, verified
 - [advisory-screens](literature/advisory-screens.md): retraction and paper-mill screens. `berb/literature/retraction.py`, `berb/literature/paper_mill.py`. live, verified
-- [novelty](literature/novelty.md): hypothesis novelty check, whose output nothing reads. `berb/literature/novelty.py`. live, verified
+- [novelty](literature/novelty.md): checks each hypothesis against published work; no stage reads its output. `berb/literature/novelty.py`. live, verified
 - [pdf-ingestor](literature/pdf-ingestor.md): uploaded PDFs to candidate rows. `berb/literature/pdf_ingestor.py`. live, verified
 - [public-api](literature/public-api.md): `berb.literature.__all__`, and which exported modules are actually wired. `berb/literature/__init__.py`. live by contract, verified
 - targeted citations: stage 16 looks up missing papers, behind `writing.targeted_citations.enabled`. `berb/literature/targeted.py`. live, stub
