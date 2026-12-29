@@ -95,7 +95,9 @@ def _build_domain_narrative(llm: LLMClient, run_dir: Path, topic: str) -> str:
     if not rows:
         return ""
     rows.sort(key=lambda r: r.get("year") or 0)
-    lines = [f"- ({r.get('year', '?')}) {r['title']}" for r in rows[:60]]
+    if len(rows) > 60:  # evenly over the years: the first 60 would stop at the oldest papers
+        rows = [rows[i * (len(rows) - 1) // 59] for i in range(60)]
+    lines = [f"- ({r.get('year', '?')}) {r['title']}" for r in rows]
     prompt = (
         f"Below is a chronologically-sorted list of papers retrieved for "
         f"the research topic: {topic!r}.\n\n"

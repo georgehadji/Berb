@@ -807,6 +807,21 @@ def verify_citations(
             report.results.append(result)
             continue
 
+        # The user's own PDF may be unpublished: no index is evidence against it.
+        if entry.get("source") == "upload":
+            report.skipped += 1
+            report.results.append(
+                CitationResult(
+                    cite_key=key,
+                    title=title,
+                    status=VerifyStatus.SKIPPED,
+                    confidence=0.0,
+                    method="skipped",
+                    details="Uploaded by the user",
+                )
+            )
+            continue
+
         # Check cache first
         cached = _read_cache(title, doi, arxiv_id)
         if cached is not None:
@@ -1020,7 +1035,7 @@ def annotate_paper_hallucinations(
     result = re.sub(r"\\cite\{([^}]+)\}", _replace_latex, result)
 
     # Handle [key1, key2] and [key1; key2] format (Markdown multi-key)
-    _CITE_KEY_PAT = r"[a-zA-Z]+\d{4}[a-zA-Z]*"
+    _CITE_KEY_PAT = r"[a-zA-Z]+\d{4}[a-zA-Z0-9_-]*"
 
     def _replace_markdown_multi(m: re.Match[str]) -> str:
         keys = [k.strip() for k in re.split(r"[,;]\s*", m.group(1))]
