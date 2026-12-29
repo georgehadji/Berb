@@ -192,9 +192,9 @@ Derived from `goal.md` for topic: {config.research.topic}
 """
     (stage_dir / "problem_tree.md").write_text(body, encoding="utf-8")
 
-    # IMP-35: Topic/title quality pre-evaluation + auto-refinement
+    # IMP-35: Topic/title quality pre-evaluation
     # Quick LLM check: is the topic well-scoped for a conference paper?
-    # If score < 5, automatically optimize the topic
+    # If score < 5, tell the user the suggested topic; the run keeps theirs.
     if llm is not None:
         try:
             _eval_resp = llm.chat(
@@ -220,22 +220,12 @@ Derived from `goal.md` for topic: {config.research.topic}
             if isinstance(_eval_data, dict):
                 overall = _eval_data.get("overall", 10)
                 if isinstance(overall, (int, float)) and overall < 5:
-                    _suggestion = _eval_data.get("suggestion", "").strip()
-                    if _suggestion:
-                        logger.warning(
-                            "IMP-35: Topic quality score %s/10 — auto-optimizing to: %s",
-                            overall,
-                            _suggestion,
-                        )
-                        # Auto-refine: update config with improved topic
-                        _original_topic = config.research.topic
-                        config.research.topic = _suggestion
-                        # Re-write goal.md with optimized topic
-                        _goal_path = run_dir / "goal.md"
-                        if _goal_path.exists():
-                            _goal_content = _goal_path.read_text(encoding="utf-8")
-                            _goal_content = _goal_content.replace(_original_topic, _suggestion)
-                            _goal_path.write_text(_goal_content, encoding="utf-8")
+                    logger.warning(
+                        "IMP-35: Topic quality score %s/10 — the run continues with your "
+                        "topic. Suggested instead: %s",
+                        overall,
+                        _eval_data.get("suggestion") or "(none)",
+                    )
                 else:
                     logger.info("IMP-35: Topic quality score %s/10", overall)
                 (stage_dir / "topic_evaluation.json").write_text(

@@ -399,10 +399,15 @@ def _remove_citations_from_text(text: str, keys_to_remove: set[str]) -> str:
 
     text = re.sub(r"\\cite\{([^}]+)\}", _filter_cite, text)
 
-    # Markdown: [key]
-    for key in keys_to_remove:
-        text = re.sub(rf"\[{re.escape(key)}\]", "", text)
-    return text
+    # Markdown: [key], [a, b] or [a; b]
+    def _filter_group(m: re.Match[str]) -> str:
+        keys = [k.strip() for k in re.split(r"[,;]", m.group(1))]
+        kept = [k for k in keys if k not in keys_to_remove]
+        if len(kept) == len(keys):
+            return m.group(0)
+        return f"[{('; ' if ';' in m.group(1) else ', ').join(kept)}]" if kept else ""
+
+    return re.sub(r"\[([^\[\]]+)\]", _filter_group, text)
 
 
 # ---------------------------------------------------------------------------

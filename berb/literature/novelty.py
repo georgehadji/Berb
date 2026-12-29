@@ -427,7 +427,7 @@ def check_novelty(
                 recommendation = "differentiate"
 
     # Count hypotheses
-    hyp_count = len(re.findall(r"^##\s+H\d+", hypotheses_text, re.MULTILINE))
+    hyp_count = len(_HYPOTHESIS_HEADING.findall(hypotheses_text))
     if hyp_count == 0:
         hyp_count = len(re.findall(r"hypothesis", hypotheses_text, re.IGNORECASE))
     hyp_count = max(1, hyp_count)
@@ -449,13 +449,17 @@ def check_novelty(
     }
 
 
+# "## H1: title", "## Hypothesis 1: title", or the title on the next line that has text.
+_HYPOTHESIS_HEADING = re.compile(r"^##\s+H(?:ypothesis\s+)?\d+[:.\s]*(?!##\s)(.+)", re.MULTILINE)
+
+
 def _build_novelty_queries(topic: str, hypotheses_text: str) -> list[str]:
     """Build targeted search queries from topic and hypotheses."""
     queries = [topic]
 
-    # Extract hypothesis titles (## H1, ## H2, etc.)
-    for match in re.finditer(r"^##\s+H\d+[:\s]*(.+)", hypotheses_text, re.MULTILINE):
-        hyp_title = match.group(1).strip()
+    # Extract hypothesis titles
+    for match in _HYPOTHESIS_HEADING.finditer(hypotheses_text):
+        hyp_title = match.group(1).strip("*# \t")
         if hyp_title and len(hyp_title) > 10:
             queries.append(hyp_title[:200])
 
