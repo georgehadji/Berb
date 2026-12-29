@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import logging
 import urllib.request
 from typing import TYPE_CHECKING
 
@@ -10,6 +11,8 @@ from berb.llm.registry import RERANK_MODEL
 
 if TYPE_CHECKING:
     from berb.llm.client import LLMConfig
+
+logger = logging.getLogger(__name__)
 
 
 def rerank(config: LLMConfig, query: str, documents: list[str]) -> list[int]:
@@ -47,3 +50,16 @@ def rerank(config: LLMConfig, query: str, documents: list[str]) -> list[int]:
         reported_cost=_usage_cost(usage),
     )
     return order
+
+
+def try_rerank(config: LLMConfig | None, query: str, documents: list[str]) -> list[int] | None:
+    """:func:`rerank`, or None when OpenRouter is not in use or the call fails."""
+    if config is None or not documents:
+        return None
+    if "openrouter.ai" not in str(getattr(config, "base_url", "")):
+        return None
+    try:
+        return rerank(config, query, documents)
+    except Exception as exc:  # noqa: BLE001
+        logger.warning("Rerank failed, keeping the given order: %s", exc)
+        return None

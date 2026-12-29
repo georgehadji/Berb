@@ -104,7 +104,7 @@ class Anchor:
         )
 
 
-def _normalize_value(value: str) -> str:
+def normalize_text(value: str) -> str:
     """NFKC + casefold + whitespace-collapse — used both to derive the
     anchor id and to compare a quote against stored source text, so
     "Foo  bar" and "foo bar" hash/match identically."""
@@ -136,7 +136,7 @@ def make_anchor(cite_key: str, kind: str, value: str) -> Anchor | None:
     stripped = value.strip()
     if not stripped or len(stripped) > MAX_ANCHOR_VALUE_CHARS:
         return None
-    anchor_id = _derive_anchor_id(cite_key, kind_enum, _normalize_value(stripped))
+    anchor_id = _derive_anchor_id(cite_key, kind_enum, normalize_text(stripped))
     return Anchor(anchor_id=anchor_id, cite_key=cite_key, kind=kind_enum, value=stripped)
 
 
@@ -255,7 +255,7 @@ def verify_anchors(
             )
             continue
 
-        if _normalize_value(anchor.value) not in _normalize_value(source_text):
+        if normalize_text(anchor.value) not in normalize_text(source_text):
             findings.append(
                 Finding(
                     check=CheckId.ANCHOR_QUOTE_MISMATCH,

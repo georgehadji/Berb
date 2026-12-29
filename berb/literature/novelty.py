@@ -1,20 +1,11 @@
-"""Novelty checker — detects similar existing work before paper generation.
+"""Novelty check: has someone already done what a hypothesis proposes?
 
-Searches real academic APIs (Semantic Scholar + arXiv) for papers that may
-overlap with the proposed research hypotheses.  Produces a structured report
-with similarity scores and a go/differentiate/abort recommendation.
+Each hypothesis is reduced to one claim and the criteria a paper must meet to
+have done it already. A model reads the closest papers and copies the sentence
+that proves each criterion; the code checks the quotes and derives the verdict.
 
-Usage
------
-::
-
-    from berb.literature.novelty import check_novelty
-
-    report = check_novelty(
-        topic="Adaptive learning rate schedules",
-        hypotheses_text=hypotheses_md,
-    )
-    print(report["novelty_score"])  # 0.72
+Searching with short queries and grading papers per core criterion follow the
+``paper-navigator`` skill of EvoSkills (Apache-2.0); no text or code is copied.
 """
 
 from __future__ import annotations
@@ -23,14 +14,129 @@ import json
 import logging
 import os
 import re
+from collections.abc import Callable, Mapping, Sequence
+from dataclasses import dataclass, field
 from datetime import UTC, datetime
-from difflib import SequenceMatcher
+from enum import StrEnum
 from typing import Any
+
+from berb.integrity.anchors import normalize_text
+from berb.literature.models import Paper
+from berb.literature.search import _deduplicate
+from berb.utils.sanitize import wrap_untrusted
 
 logger = logging.getLogger(__name__)
 
+_MAX_QUERIES = 6
+# Papers the model reads per claim. Keyword order put a known overlap at 21 and 33.
+_JUDGED_PAPERS = 40
+_ABSTRACT_CHARS = 2000
+# A shorter "quote" is found in almost any abstract.
+_MIN_QUOTE_CHARS = 20
+
+
+class Overlap(StrEnum):
+    """How much of a claim published work already covers."""
+
+    FULL = "full"
+    PARTIAL = "partial"
+    NONE = "none"
+    UNKNOWN = "unknown"  # not checked; never report it as novel
+
+
+_MEANING = {
+    Overlap.FULL: "A published paper already covers every part of this claim.",
+    Overlap.PARTIAL: "Published papers cover part of this claim.",
+    Overlap.NONE: "None of the papers found covers any part of this claim.",
+    Overlap.UNKNOWN: "Not checked. Do not describe this claim as novel.",
+}
+
+
+@dataclass(frozen=True)
+class Claim:
+    """What one hypothesis asserts, and what a paper must show to have done it."""
+
+    text: str
+    criteria: tuple[str, ...] = ()
+    queries: tuple[str, ...] = ()
+
+
+@dataclass(frozen=True)
+class Match:
+    """A paper that covers part of a claim."""
+
+    paper: Paper
+    quotes: Mapping[int, str] = field(default_factory=dict)
+    """Criterion number, from 1, to the sentence of the paper that proves it."""
+    note: str = ""
+    """The web search's reason. It has no quote that could be checked."""
+
+
+@dataclass(frozen=True)
+class NoveltyVerdict:
+    """The outcome for one hypothesis, with the closest papers first."""
+
+    claim: Claim
+    overlap: Overlap
+    matches: tuple[Match, ...] = ()
+
+
+@dataclass(frozen=True)
+class NoveltyReport:
+    """The verdicts in hypothesis order, and what they are based on."""
+
+    topic: str
+    verdicts: tuple[NoveltyVerdict, ...]
+    queries: tuple[str, ...] = ()
+    papers_found: int = 0
+
+    def to_dict(self) -> dict[str, Any]:
+        """Return the report as JSON-ready data."""
+        return {
+            "topic": self.topic,
+            "generated": datetime.now(UTC).isoformat(timespec="seconds"),
+            "queries": list(self.queries),
+            "papers_found": self.papers_found,
+            "hypotheses": [
+                {
+                    "claim": v.claim.text,
+                    "criteria": list(v.claim.criteria),
+                    "overlap": v.overlap.value,
+                    "matches": [
+                        {
+                            "paper": m.paper.to_dict(),
+                            "quotes": {str(n): q for n, q in m.quotes.items()},
+                            "note": m.note,
+                        }
+                        for m in v.matches
+                    ],
+                }
+                for v in self.verdicts
+            ],
+        }
+
+    def to_markdown(self) -> str:
+        """Return the closest work per hypothesis for a person to read."""
+        lines = ["# Closest prior work"]
+        for number, verdict in enumerate(self.verdicts, 1):
+            lines += [
+                f"\n## Hypothesis {number}: {verdict.overlap.value}",
+                f"\n{_MEANING[verdict.overlap]}",
+                f"\nClaim: {verdict.claim.text}\n",
+                *(f"{n}. {c}" for n, c in enumerate(verdict.claim.criteria, 1)),
+            ]
+            for match in verdict.matches:
+                paper = match.paper
+                source = ", ".join(str(x) for x in (paper.year, paper.venue, paper.url) if x)
+                lines.append(f"\n- **{paper.title}**" + (f" ({source})" if source else ""))
+                lines += [f'  - Criterion {n}: "{q}"' for n, q in sorted(match.quotes.items())]
+                if match.note:
+                    lines.append(f"  - Web search: {match.note}")
+        return "\n".join(lines) + "\n"
+
+
 # ---------------------------------------------------------------------------
-# Stop words for keyword extraction (overlap with executor's but standalone)
+# Keyword ranking: the order used when no reranker is available
 # ---------------------------------------------------------------------------
 
 _STOP_WORDS = frozenset(
@@ -126,11 +232,6 @@ _STOP_WORDS = frozenset(
 )
 
 
-# ---------------------------------------------------------------------------
-# Keyword extraction
-# ---------------------------------------------------------------------------
-
-
 def _extract_keywords(text: str) -> list[str]:
     """Extract meaningful keywords from text (lowercased, 3+ chars, no stops)."""
     tokens = re.findall(r"[a-zA-Z][a-zA-Z0-9_-]+", text.lower())
@@ -143,70 +244,78 @@ def _extract_keywords(text: str) -> list[str]:
     return result
 
 
-# ---------------------------------------------------------------------------
-# Similarity metrics
-# ---------------------------------------------------------------------------
+def _keyword_coverage(keywords: list[str], paper: Paper) -> float:
+    """Share of the claim's *keywords* that the paper's title and abstract contain.
 
-
-def _jaccard_keywords(keywords_a: list[str], keywords_b: list[str]) -> float:
-    """Jaccard similarity between two keyword lists."""
-    set_a = set(keywords_a)
-    set_b = set(keywords_b)
-    if not set_a or not set_b:
+    Not divided by the length of the paper's text: that favours a paper whose
+    abstract is missing, which can never yield a quote.
+    """
+    wanted = set(keywords)
+    if not wanted:
         return 0.0
-    return len(set_a & set_b) / len(set_a | set_b)
-
-
-def _title_similarity(title_a: str, title_b: str) -> float:
-    """Sequence-based similarity between two titles (0-1)."""
-    return SequenceMatcher(None, title_a.lower(), title_b.lower()).ratio()
-
-
-def _compute_similarity(
-    hypothesis_keywords: list[str],
-    paper_title: str,
-    paper_abstract: str,
-    hypothesis_title: str = "",
-) -> float:
-    """Combined similarity score between hypotheses keywords and a paper."""
-    paper_keywords = _extract_keywords(f"{paper_title} {paper_abstract}")
-    kw_sim = _jaccard_keywords(hypothesis_keywords, paper_keywords)
-    # Blend keyword overlap with title similarity when available
-    if hypothesis_title and paper_title:
-        t_sim = _title_similarity(hypothesis_title, paper_title)
-        return round(0.7 * kw_sim + 0.3 * t_sim, 4)
-    return round(kw_sim, 4)
+    return len(wanted & set(_extract_keywords(f"{paper.title} {paper.abstract}"))) / len(wanted)
 
 
 # ---------------------------------------------------------------------------
-# Perplexity-backed novelty grounding
+# Model calls
 # ---------------------------------------------------------------------------
-#
-# The keyword/title-similarity scoring above only catches overlap with
-# papers already retrieved via search.py's academic cascade. It can't
-# answer "has this exact idea been published" the way a reasoning model
-# with live search access can — sonar-reasoning-pro is asked to search
-# AND reason about conceptual overlap, not just retrieve candidates for
-# local scoring. This supplements _assess_novelty()'s score; it never
-# replaces it, and it degrades to a no-op without an API key.
 
-_NOVELTY_PROMPT_TEMPLATE = """Research topic: {topic}
+_CLAIM_PROMPT = """Research topic: {topic}
 
-Proposed hypotheses:
+Reduce each hypothesis below to its single most important claim, so that we can
+check whether someone has already published it.
+
 {hypotheses}
 
-Search for existing published work that overlaps with these hypotheses —
-not just similar topics, but the same specific idea or approach.
-
-Return ONLY a JSON object in this exact shape, nothing else:
-{{"likely_novel": true/false, "confidence": 0.0-1.0, \
-"overlapping_work": [{{"title": "...", "why": "..."}}], "reasoning": "..."}}
+Return ONLY this JSON object, with one entry per hypothesis:
+{{"claims": [{{"hypothesis": 1, "claim": "...", "criteria": ["...", "..."], \
+"queries": ["...", "..."]}}]}}
 
 Rules:
-- "likely_novel": false only if you found work that does substantially
-  the same thing, not just a related topic.
-- "overlapping_work" should only list papers you actually found via search.
-- Keep "reasoning" to 1-2 sentences."""
+- "claim": one sentence naming the method, the setting and the expected finding.
+- "criteria": 2 to 4 conditions. A paper that meets all of them has already done
+  this. Each is one specific condition. Leave out what every paper on the topic
+  shares. At least one is the comparison or finding itself.
+- "queries": 2 literature searches of 3 to 6 words, from different angles, using
+  the terms a paper's title would use."""
+
+_JUDGE_PROMPT = """Decide which of the papers below have already done this work.
+
+Claim: {claim}
+
+Criteria:
+{criteria}
+
+{papers}
+
+Return ONLY this JSON object:
+{{"papers": [{{"paper": 1, "quotes": {{"2": "..."}}}}]}}
+
+Rules:
+- "paper" is the number in square brackets. "quotes" maps the number of each
+  criterion the paper meets to the sentence that proves it.
+- Copy each quote word for word from that paper's title or abstract. Quotes are
+  checked, and a changed quote is discarded.
+- A related topic does not meet a criterion. If the text does not say it, leave
+  the criterion out.
+- List only papers that meet at least one criterion: at most 10, those that meet
+  the most criteria first. Return an empty list if there are none."""
+
+_WEB_PROMPT = """Research topic: {topic}
+
+Proposed claims:
+{claims}
+
+Search for published work that has already done what a claim proposes: the same
+idea tested in the same way, not just a similar topic.
+
+Return ONLY this JSON object, nothing else:
+{{"overlaps": [{{"claim": 1, "title": "...", "url": "...", "why": "..."}}]}}
+
+Rules:
+- List only papers you actually found, with the number of the claim they cover.
+- "why": one or two sentences on what the paper did.
+- Return an empty list if you found none."""
 
 
 def _extract_json_object(text: str) -> dict[str, Any] | None:
@@ -224,42 +333,132 @@ def _extract_json_object(text: str) -> dict[str, Any] | None:
     return result if isinstance(result, dict) else None
 
 
-def _check_perplexity_novelty(
-    topic: str,
-    hypotheses_text: str,
-    *,
-    api_key: str = "",
-) -> dict[str, Any] | None:
-    """Ask Perplexity Sonar (search + reasoning) whether this has been done.
+def _ask_json(ask: Callable[[str], str], prompt: str) -> dict[str, Any]:
+    """The model's JSON object, or an empty one if the call or the reply failed."""
+    try:
+        payload = _extract_json_object(ask(prompt))
+    except Exception as exc:  # noqa: BLE001
+        logger.warning("Novelty check: model call failed: %s", exc)
+        return {}
+    if payload is None:
+        logger.warning("Novelty check: the model's reply was not a JSON object")
+    return payload or {}
 
-    Returns None if no API key is configured or the check fails for any
-    reason — this is a supplementary signal, never a blocker.
+
+def _number(value: object, top: int) -> int:
+    """*value* as a number from 1 to *top*, else 0."""
+    text = str(value)
+    return int(text) if text.isdecimal() and 0 < int(text) <= top else 0
+
+
+def _entries(payload: Mapping[str, Any], key: str) -> list[dict[str, Any]]:
+    entries = payload.get(key)
+    return [e for e in entries if isinstance(e, dict)] if isinstance(entries, list) else []
+
+
+def _strings(value: object) -> tuple[str, ...]:
+    if not isinstance(value, list):
+        return ()
+    return tuple(v.strip() for v in value if isinstance(v, str) and v.strip())
+
+
+def _unread_claims(hypotheses: Sequence[str]) -> list[Claim]:
+    """Stand-ins without criteria: nothing can be judged against them."""
+    return [Claim(" ".join(h.split())[:300]) for h in hypotheses]
+
+
+def _extract_claims(
+    topic: str, hypotheses: Sequence[str], ask: Callable[[str], str]
+) -> list[Claim]:
+    """One claim per hypothesis; it has no criteria if the model gave none."""
+    claims = _unread_claims(hypotheses)
+    listing = "\n\n".join(f"### Hypothesis {n}\n{h}" for n, h in enumerate(hypotheses, 1))
+    payload = _ask_json(ask, _CLAIM_PROMPT.format(topic=topic, hypotheses=listing))
+    for entry in _entries(payload, "claims"):
+        number = _number(entry.get("hypothesis"), len(claims))
+        text = str(entry.get("claim") or "").strip()
+        if number and text:
+            claims[number - 1] = Claim(
+                text, _strings(entry.get("criteria")), _strings(entry.get("queries"))
+            )
+    return claims
+
+
+def _verified_quotes(quotes: object, paper: Paper, criteria: int) -> dict[int, str]:
+    """The *quotes* that really occur in the paper's title or abstract."""
+    if not isinstance(quotes, dict):
+        return {}
+    source = normalize_text(f"{paper.title}. {paper.abstract}")
+    verified: dict[int, str] = {}
+    for key, quote in quotes.items():
+        number = _number(key, criteria)
+        text = normalize_text(str(quote)).strip(" .\"'\u201c\u201d")
+        if number and len(text) >= _MIN_QUOTE_CHARS and text in source:
+            verified[number] = str(quote).strip()
+    return verified
+
+
+def _judge(
+    claim: Claim, papers: Sequence[Paper], ask: Callable[[str], str]
+) -> tuple[Match, ...] | None:
+    """The papers that meet a criterion, best first; None if nothing was judged."""
+    listing = "\n\n".join(
+        f"[{n}] {p.title}\n{p.abstract[:_ABSTRACT_CHARS] or '(no abstract)'}"
+        for n, p in enumerate(papers, 1)
+    )
+    payload = _ask_json(
+        ask,
+        _JUDGE_PROMPT.format(
+            claim=claim.text,
+            criteria="\n".join(f"{n}. {c}" for n, c in enumerate(claim.criteria, 1)),
+            papers=wrap_untrusted(listing, "paper titles and abstracts"),
+        ),
+    )
+    if not isinstance(payload.get("papers"), list):
+        return None
+    matches: list[Match] = []
+    for entry in _entries(payload, "papers"):
+        number = _number(entry.get("paper"), len(papers))
+        if not number:
+            continue
+        paper = papers[number - 1]
+        quotes = _verified_quotes(entry.get("quotes"), paper, len(claim.criteria))
+        if quotes:
+            matches.append(Match(paper, quotes))
+    return tuple(sorted(matches, key=lambda m: -len(m.quotes)))
+
+
+def find_web_overlaps(
+    topic: str, claims: Sequence[Claim], *, api_key: str = ""
+) -> dict[int, tuple[Match, ...]]:
+    """Ask Perplexity for papers that already did a claim, by claim index.
+
+    It searches full texts, which the abstracts cannot replace. Empty without
+    an API key or when the search fails.
     """
     key = api_key or os.environ.get("PERPLEXITY_API_KEY", "")
     if not key:
-        return None
+        return {}
+    from berb.llm.deep_query_client import DeepQueryClient
 
-    try:
-        from berb.llm.deep_query_client import DeepQueryClient
-
+    def ask(prompt: str) -> str:
         client = DeepQueryClient(api_key=key)
-        prompt = _NOVELTY_PROMPT_TEMPLATE.format(topic=topic, hypotheses=hypotheses_text[:6000])
-        result = client.search(prompt, model="reasoning", max_tokens=2000, temperature=0.1)
-    except RuntimeError as exc:
-        logger.warning("Perplexity novelty check failed: %s", exc)
-        return None
+        return client.search(prompt, model="reasoning", max_tokens=2000, temperature=0.1).content
 
-    payload = _extract_json_object(result.content)
-    if not payload or "likely_novel" not in payload:
-        logger.warning("Perplexity novelty check returned unparseable content")
-        return None
-
-    return {
-        "likely_novel": bool(payload.get("likely_novel", True)),
-        "confidence": float(payload.get("confidence", 0.5)),
-        "overlapping_work": payload.get("overlapping_work", []),
-        "reasoning": str(payload.get("reasoning", "")),
-    }
+    listing = "\n".join(f"{n}. {c.text}" for n, c in enumerate(claims, 1))
+    overlaps: dict[int, tuple[Match, ...]] = {}
+    for entry in _entries(
+        _ask_json(ask, _WEB_PROMPT.format(topic=topic, claims=listing)), "overlaps"
+    ):
+        number = _number(entry.get("claim"), len(claims))
+        title = str(entry.get("title") or "").strip()
+        if number and title:
+            paper = Paper(
+                paper_id="", title=title, url=str(entry.get("url") or ""), source="perplexity"
+            )
+            match = Match(paper, note=str(entry.get("why") or "").strip())
+            overlaps[number - 1] = (*overlaps.get(number - 1, ()), match)
+    return overlaps
 
 
 # ---------------------------------------------------------------------------
@@ -267,250 +466,81 @@ def _check_perplexity_novelty(
 # ---------------------------------------------------------------------------
 
 
-def check_novelty(
-    topic: str,
-    hypotheses_text: str,
-    *,
-    papers_already_seen: list[dict[str, Any]] | None = None,
-    max_search_results: int = 30,
-    similarity_threshold: float = 0.25,
-    s2_api_key: str = "",
-    perplexity_check: bool = True,
-    perplexity_api_key: str = "",
-) -> dict[str, Any]:
-    """Check whether the proposed research has significant overlap with existing work.
-
-    Parameters
-    ----------
-    topic:
-        Research topic string.
-    hypotheses_text:
-        Full text of generated hypotheses (markdown).
-    papers_already_seen:
-        Papers already collected by the pipeline (from candidates.jsonl).
-        If provided, these are checked for overlap too.
-    max_search_results:
-        Max papers to retrieve from academic APIs.
-    similarity_threshold:
-        Minimum similarity to flag a paper as potentially overlapping.
-    s2_api_key:
-        Optional Semantic Scholar API key.
-    perplexity_check:
-        Whether to also run the Perplexity search+reasoning grounding
-        check. No-ops if PERPLEXITY_API_KEY isn't configured either way.
-    perplexity_api_key:
-        Optional Perplexity API key (falls back to PERPLEXITY_API_KEY env).
-
-    Returns
-    -------
-    dict with keys: topic, hypotheses_checked, similar_papers_found,
-    novelty_score, assessment, similar_papers, recommendation, generated,
-    perplexity_check (None if not run).
-    """
-    # Extract keywords from topic + hypotheses
-    combined_text = f"{topic}\n{hypotheses_text}"
-    hyp_keywords = _extract_keywords(combined_text)
-
-    # --- Search for similar existing work ---
-    similar_papers: list[dict[str, Any]] = []
-    total_papers_retrieved = 0  # Track total API results (even below threshold)
-
-    # Build search queries from hypotheses
-    queries = _build_novelty_queries(topic, hypotheses_text)
-
-    # Try real API search
-    try:
-        from berb.literature.search import search_papers_multi_query
-
-        found = search_papers_multi_query(
-            queries,
-            limit_per_query=min(15, max_search_results),
-            s2_api_key=s2_api_key,
-            perplexity_top_up=perplexity_check,
-            perplexity_api_key=perplexity_api_key,
-        )
-        total_papers_retrieved = len(found)
-        for paper in found[:max_search_results]:
-            sim = _compute_similarity(hyp_keywords, paper.title, paper.abstract)
-            if sim >= similarity_threshold:
-                similar_papers.append(
-                    {
-                        "title": paper.title,
-                        "paper_id": paper.paper_id,
-                        "year": paper.year,
-                        "venue": paper.venue,
-                        "citation_count": paper.citation_count,
-                        "similarity": sim,
-                        "url": paper.url,
-                        "cite_key": paper.cite_key,
-                    }
-                )
-        logger.info(
-            "Novelty search: %d papers found, %d above threshold %.2f",
-            len(found),
-            len(similar_papers),
-            similarity_threshold,
-        )
-    except Exception:  # noqa: BLE001
-        logger.warning("Real novelty search failed, checking pipeline papers only", exc_info=True)
-
-    # Also check papers already collected by the pipeline
-    if papers_already_seen:
-        for p in papers_already_seen:
-            if not isinstance(p, dict):
-                continue
-            title = str(p.get("title", ""))
-            abstract = str(p.get("abstract", ""))
-            sim = _compute_similarity(hyp_keywords, title, abstract)
-            if sim >= similarity_threshold:
-                # Avoid duplicates
-                existing_titles = {sp["title"].lower() for sp in similar_papers}
-                if title.lower() not in existing_titles:
-                    similar_papers.append(
-                        {
-                            "title": title,
-                            "paper_id": str(p.get("paper_id", "")),
-                            "year": p.get("year", 0),
-                            "venue": str(p.get("venue", "")),
-                            "citation_count": p.get("citation_count", 0),
-                            "similarity": sim,
-                            "url": str(p.get("url", "")),
-                            "cite_key": str(p.get("cite_key", "")),
-                        }
-                    )
-
-    # Sort by similarity descending
-    similar_papers.sort(key=lambda x: x["similarity"], reverse=True)
-
-    # --- Compute novelty score ---
-    novelty_score, assessment = _assess_novelty(similar_papers, similarity_threshold)
-
-    # --- Determine search coverage quality ---
-    # If API returned very few papers or none at all, the novelty score is unreliable.
-    if total_papers_retrieved == 0 and not papers_already_seen:
-        search_coverage = "insufficient"
-    elif total_papers_retrieved < 5:
-        search_coverage = "partial"
-    else:
-        search_coverage = "full"
-
-    # When search coverage is insufficient, flag the assessment as unreliable
-    # instead of reporting a misleading perfect novelty score.
-    if search_coverage == "insufficient" and not similar_papers:
-        assessment = "insufficient_data"
-        recommendation = "proceed_with_caution"
-    elif assessment == "critical":
-        recommendation = "abort"
-    elif assessment == "low":
-        recommendation = "differentiate"
-    else:
-        recommendation = "proceed"
-
-    # --- Perplexity grounding check (supplements, doesn't replace, the
-    # keyword-based score above — catches conceptual overlap that keyword
-    # matching against retrieved candidates alone would miss) ---
-    pplx_result: dict[str, Any] | None = None
-    if perplexity_check:
-        pplx_result = _check_perplexity_novelty(topic, hypotheses_text, api_key=perplexity_api_key)
-        if pplx_result and not pplx_result["likely_novel"] and pplx_result["confidence"] >= 0.6:
-            # Perplexity found the same idea already published with
-            # reasonable confidence — don't let a locally-computed "high"
-            # novelty score wave this through unexamined.
-            logger.warning(
-                "Perplexity flagged likely overlap (confidence=%.2f) despite "
-                "local novelty_score=%.3f: %s",
-                pplx_result["confidence"],
-                novelty_score,
-                pplx_result["reasoning"],
-            )
-            if recommendation == "proceed":
-                recommendation = "differentiate"
-
-    # Count hypotheses
-    hyp_count = len(_HYPOTHESIS_HEADING.findall(hypotheses_text))
-    if hyp_count == 0:
-        hyp_count = len(re.findall(r"hypothesis", hypotheses_text, re.IGNORECASE))
-    hyp_count = max(1, hyp_count)
-
-    return {
-        "topic": topic,
-        "hypotheses_checked": hyp_count,
-        "search_queries": queries,
-        "similar_papers_found": len(similar_papers),
-        "novelty_score": novelty_score,
-        "assessment": assessment,
-        "similar_papers": similar_papers[:20],  # cap output size
-        "recommendation": recommendation,
-        "similarity_threshold": similarity_threshold,
-        "search_coverage": search_coverage,
-        "total_papers_retrieved": total_papers_retrieved,
-        "perplexity_check": pplx_result,
-        "generated": datetime.now(UTC).isoformat(timespec="seconds"),
-    }
+def _overlap(
+    claim: Claim, judged: tuple[Match, ...] | None, web: tuple[Match, ...], *, searched: bool
+) -> Overlap:
+    """The verdict. Only one paper with a quote for every criterion makes it full."""
+    if any(len(m.quotes) == len(claim.criteria) for m in judged or ()):
+        return Overlap.FULL
+    if judged or web:
+        return Overlap.PARTIAL
+    # Papers collected for the topic alone cannot show that a claim is new.
+    return Overlap.NONE if searched and judged is not None else Overlap.UNKNOWN
 
 
-# "## H1: title", "## Hypothesis 1: title", or the title on the next line that has text.
-_HYPOTHESIS_HEADING = re.compile(r"^##\s+H(?:ypothesis\s+)?\d+[:.\s]*(?!##\s)(.+)", re.MULTILINE)
-
-
-def _build_novelty_queries(topic: str, hypotheses_text: str) -> list[str]:
-    """Build targeted search queries from topic and hypotheses."""
-    queries = [topic]
-
-    # Extract hypothesis titles
-    for match in _HYPOTHESIS_HEADING.finditer(hypotheses_text):
-        hyp_title = match.group(1).strip("*# \t")
-        if hyp_title and len(hyp_title) > 10:
-            queries.append(hyp_title[:200])
-
-    # Extract key phrases from the hypotheses
-    keywords = _extract_keywords(hypotheses_text)[:10]
-    if keywords:
-        # Build a query from top keywords
-        kw_query = " ".join(keywords[:5])
-        if kw_query not in queries:
-            queries.append(kw_query)
-
-    return queries[:5]  # Cap at 5 queries
-
-
-def _assess_novelty(
-    similar_papers: list[dict[str, Any]],
-    threshold: float,
-) -> tuple[float, str]:
-    """Compute overall novelty score and assessment.
-
-    Returns (score, assessment) where score is 0-1 (higher = more novel)
-    and assessment is 'high' | 'moderate' | 'low' | 'critical'.
-    """
-    if not similar_papers:
-        return 1.0, "high"
-
-    # Take top-5 most similar
-    top = similar_papers[:5]
-    max_sim = max(p["similarity"] for p in top)
-    sum(p["similarity"] for p in top) / len(top)
-
-    # High-citation papers with high similarity are more concerning
-    high_cite_overlap = sum(
-        1 for p in top if p["similarity"] >= 0.4 and p.get("citation_count", 0) >= 50
+def _pool(papers: Sequence[Paper]) -> list[Paper]:
+    """*papers* without duplicates, preferring the copy that has an abstract."""
+    pool = _deduplicate([p for p in papers if p.abstract])
+    titles = {normalize_text(p.title) for p in pool}
+    return pool + _deduplicate(
+        [p for p in papers if not p.abstract and normalize_text(p.title) not in titles]
     )
 
-    # Novelty score: inverse of max similarity, adjusted
-    raw_score = 1.0 - max_sim
-    if high_cite_overlap >= 2:
-        raw_score *= 0.7  # penalty for multiple high-impact overlaps
 
-    novelty_score = round(max(0.0, min(1.0, raw_score)), 3)
+def check_novelty(
+    topic: str,
+    hypotheses: Sequence[str],
+    seen: Sequence[Paper],
+    *,
+    ask: Callable[[str], str] | None,
+    search: Callable[[list[str]], list[Paper]],
+    rank: Callable[[str, list[Paper]], list[Paper]] = lambda _claim, papers: papers,
+    web_check: Callable[[Sequence[Claim]], Mapping[int, tuple[Match, ...]]] | None = None,
+) -> NoveltyReport:
+    """Check each hypothesis against published work.
 
-    # Assessment thresholds
-    if novelty_score >= 0.7:
-        assessment = "high"
-    elif novelty_score >= 0.45:
-        assessment = "moderate"
-    elif novelty_score >= 0.25:
-        assessment = "low"
-    else:
-        assessment = "critical"
+    Args:
+        topic: Research topic.
+        hypotheses: The text of each hypothesis.
+        seen: Papers the run has already collected.
+        ask: Sends a prompt to a model and returns its reply. None checks nothing.
+        search: Finds papers for a list of queries.
+        rank: Orders papers by relevance to a claim. It gets them in keyword order.
+        web_check: Finds overlaps by web search, by claim index.
 
-    return novelty_score, assessment
+    Returns:
+        One verdict per hypothesis. A failed call gives ``unknown``.
+    """
+    if ask is None:
+        return NoveltyReport(
+            topic, tuple(NoveltyVerdict(c, Overlap.UNKNOWN) for c in _unread_claims(hypotheses))
+        )
+
+    claims = _extract_claims(topic, hypotheses, ask)
+    # One query per claim before any claim gets its second.
+    queries = [c.queries[i] for i in range(2) for c in claims if i < len(c.queries)][:_MAX_QUERIES]
+    found: list[Paper] = []
+    if queries:
+        try:
+            found = search(queries)
+        except Exception:  # noqa: BLE001
+            logger.warning("Novelty check: literature search failed", exc_info=True)
+    pool = _pool([*seen, *found])
+    web = web_check(claims) if web_check else {}
+
+    verdicts: list[NoveltyVerdict] = []
+    for index, claim in enumerate(claims):
+        judged: tuple[Match, ...] | None = None
+        # One criterion is too little to call a claim covered.
+        if len(claim.criteria) > 1 and pool:
+            keywords = _extract_keywords(claim.text)
+            by_keyword = sorted(
+                pool,
+                key=lambda p, kw=keywords: _keyword_coverage(kw, p),
+                reverse=True,
+            )
+            judged = _judge(claim, rank(claim.text, by_keyword)[:_JUDGED_PAPERS], ask)
+        from_web = web.get(index, ())
+        overlap = _overlap(claim, judged, from_web, searched=bool(found))
+        verdicts.append(NoveltyVerdict(claim, overlap, (*(judged or ()), *from_web)))
+    return NoveltyReport(topic, tuple(verdicts), tuple(queries), len(found))

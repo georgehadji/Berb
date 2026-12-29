@@ -42,7 +42,7 @@ Berb automates the research workflow from topic to paper:
 
 1. **Scope** — decomposes a research topic into tractable sub-problems.
 2. **Discover** — searches arXiv, OpenAlex, and Semantic Scholar.
-3. **Synthesize** — extracts knowledge, scores novelty, and generates hypotheses.
+3. **Synthesize** — extracts knowledge, generates hypotheses, and checks them against published work.
 4. **Design** — produces reproducible experiment code and execution plans.
 5. **Execute** — runs experiments in sandbox, Docker, SSH remote, or Colab environments.
 6. **Write** — drafts a structured academic paper with figures, citations, and revisions.
@@ -423,7 +423,7 @@ Stage definitions live in `berb/pipeline/stages.py`; implementations are in `ber
 |--------|---------------|-------|
 | `berb/pipeline/` | Stage definitions, orchestration, checkpointing, execution | yes |
 | `berb/llm/` | Provider clients, model routing, cascading fallbacks, cost tracking, retry logic | yes |
-| `berb/literature/` | arXiv, OpenAlex, Semantic Scholar, novelty scoring, PDF ingestion, Zotero | yes |
+| `berb/literature/` | arXiv, OpenAlex, Semantic Scholar, novelty check, PDF ingestion, Zotero | yes |
 | `berb/experiment/` | Sandboxed code execution, Docker/SSH/Colab backends, tree search | yes |
 | `berb/agents/` | Benchmark agent, code-search agent, figure critique agent | yes |
 | `berb/review/` | Multi-reviewer ensemble and automated revision | yes |

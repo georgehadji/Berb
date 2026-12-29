@@ -1040,7 +1040,7 @@ def cmd_literature(args: argparse.Namespace) -> int:
     print("  - stage-05/: shortlist.jsonl")
     print("  - stage-06/: cards/")
     print("  - stage-07/: synthesis.md")
-    print("  - stage-08/: hypotheses.md, novelty_report.json")
+    print("  - stage-08/: hypotheses.md, novelty_report.json, closest_work.md")
 
     return 0 if failed == 0 else 1
 
