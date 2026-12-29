@@ -8,11 +8,10 @@ from pathlib import Path
 import pytest
 
 from berb.pipeline.paper_verifier import (
-    _prints_as,
     experiment_code_numbers,
     verify_paper,
 )
-from berb.pipeline.verified_registry import VerifiedRegistry
+from berb.pipeline.verified_registry import VerifiedRegistry, prints_as
 
 ARTIFACTS = Path(__file__).resolve().parent.parent / "artifacts"
 
@@ -222,12 +221,47 @@ class TestSeedStatistics:
         )
 
     def test_scientific_notation_is_matched_at_its_own_precision(self) -> None:
-        assert _prints_as(0.00031, "3e-4")
-        assert not _prints_as(0.0042, "3e-4")
+        assert prints_as(0.00031, "3e-4")
+        assert not prints_as(0.0042, "3e-4")
 
     def test_wrong_statistics_are_still_caught(self) -> None:
         bad = self._bad(r"b vs a & $-0.0846$ & [$-0.1382$, $-0.0409$] & 0.004 & 0.033 \\")
         assert bad == [-0.1382, -0.0409, 0.033]
+
+
+class TestTablePrecision:
+    REG = _make_registry(conditions={"a": {0: 0.2828}, "b": {0: 0.0884}})
+
+    def _bad(self, caption: str, header: str, *rows: str) -> list[float]:
+        tex = (
+            "\\section{Results}\n\\begin{table}\n\\caption{" + caption + "}\n"
+            "\\begin{tabular}{lll}\n"
+            + "\n".join([header, *rows])
+            + "\n\\end{tabular}\n\\end{table}\n"
+        )
+        found = verify_paper(tex, self.REG).unverified_numbers
+        return [u.value for u in found if u.in_table]
+
+    def test_a_close_number_is_not_the_measured_one(self) -> None:
+        rows = [r"a & 0.2828 & 0.283 \\", r"b & 0.0884 & 8.84 \\"]
+        assert self._bad("Scores", r"M & Error & Rounded \\", *rows) == []
+        rows = [r"a & 0.2830 & 0.2851 \\"]
+        assert self._bad("Scores", r"M & Error & Other \\", *rows) == [0.2830, 0.2851]
+
+    def test_the_word_configuration_does_not_exempt_results(self) -> None:
+        rows = [r"a & 0.4170 & 0.2828 \\", r"b & 0.0884 & 0.0884 \\"]
+        header = r"Configuration & Seed 0 & Mean \\"
+        assert self._bad("Error per seed", header, *rows) == [0.4170]
+        assert self._bad("Error for each configuration", header, *rows) == [0.4170]
+
+    def test_settings_tables_are_exempt(self) -> None:
+        rows = [r"Learning rate & 0.0417 \\", r"Decay & 0.0123 \\"]
+        assert self._bad("Model configuration", r"Name & Value \\", *rows) == []
+        rows = [r"Rate & 0.0417 & 0.0419 \\", r"Decay & 0.0123 & 0.0125 \\"]
+        assert self._bad("Hyperparameters per dataset", r"Name & A & B \\", *rows) == []
+
+    def test_scientific_notation_in_text(self) -> None:
+        assert not self.REG.matches_as_written("3e-4")
 
 
 class TestFabricatedConditions:

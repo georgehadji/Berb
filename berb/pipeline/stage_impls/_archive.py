@@ -25,8 +25,10 @@ from berb.pipeline._helpers import (
     _utcnow_iso,
 )
 from berb.pipeline.contracts import StageContract
+from berb.pipeline.paper_verifier import holm_p_values
 from berb.pipeline.registry import register_stage
 from berb.pipeline.stages import Stage, StageStatus
+from berb.pipeline.verified_registry import VerifiedRegistry, is_settings_table
 from berb.prompts import PromptManager
 
 logger = logging.getLogger(__name__)
@@ -126,8 +128,8 @@ def _sanitize_fabricated_data(
 
     Loads experiment_summary.json as ground truth, extracts all verified
     metric values, then scans markdown tables in Results/Experiment sections.
-    Numbers not matching any verified value (within 1% relative tolerance)
-    are replaced with ``---``.
+    Numbers that are not a verified value at their printed precision are
+    replaced with ``---``.
 
     Returns (sanitized_paper, sanitization_report).
     """
@@ -216,6 +218,12 @@ def _sanitize_fabricated_data(
             "numbers_replaced": 0,
         }
         return paper, report
+
+    # Same rule for table cells as the check on the exported LaTeX.
+    registry = VerifiedRegistry.from_run_dir(run_dir, best_only=True)
+    for known in verified_values:
+        registry.add_value(known, "experiment summary")
+    table_holm: list[float] = []
 
     def _is_verified(num: float) -> bool:
         """Check if num matches any verified value within 1% relative tolerance.
@@ -345,7 +353,7 @@ def _sanitize_fabricated_data(
         if val == int(val) and abs(val) <= 20:
             numbers_kept += 1
             return m.group(0)
-        if _is_verified(val):
+        if registry.matches_as_printed(num_str, table_holm):
             numbers_kept += 1
             return m.group(0)
         numbers_replaced += 1
@@ -353,9 +361,10 @@ def _sanitize_fabricated_data(
         return "---"
 
     def _sanitize_table(match: _re_san.Match[str]) -> str:
-        nonlocal numbers_replaced, numbers_kept, tables_processed
+        nonlocal numbers_replaced, numbers_kept, tables_processed, table_holm
         table_text = match.group(0)
         lines = table_text.split("\n")
+        table_holm = holm_p_values(lines, registry)
 
         # Check if this looks like a results/experiment table
         # (heuristic: has a separator row with dashes)
@@ -432,7 +441,8 @@ def _sanitize_fabricated_data(
             "top5",
         }
         _header_lower = lines[0].lower() if lines else ""
-        _is_hp_table = any(kw in _header_lower for kw in _HP_TABLE_KW)
+        _cells = [ln.strip().strip("|").split("|") for ln in lines[2:] if ln.strip()]
+        _is_hp_table = is_settings_table(_header_lower, _cells, _HP_TABLE_KW)
         _is_result_table = any(kw in _header_lower for kw in _RESULT_TABLE_KW)
         # BUG-224: Statistical analysis tables (t-tests, p-values) contain
         # derived values that are never in experiment_summary.json.
@@ -502,7 +512,10 @@ def _sanitize_fabricated_data(
             _hdr_cells = lines[0].split("|")
             for _ci, _hc in enumerate(_hdr_cells):
                 _hc_low = _hc.strip().lower()
-                if any(kw in _hc_low for kw in _HP_COL_KW):
+                # "Seed" lists seeds, but "Seed 0" holds that seed's results.
+                if any(kw in _hc_low for kw in _HP_COL_KW) and not _re_san.match(
+                    r"seed\s*\d", _hc_low
+                ):
                     _hp_cols.add(_ci)
 
         tables_processed += 1
@@ -585,8 +598,9 @@ def _sanitize_fabricated_data(
     }
 
     def _sanitize_latex_table(match: _re_san.Match[str]) -> str:
-        nonlocal tables_processed
+        nonlocal tables_processed, table_holm
         block = match.group(0)
+        table_holm = holm_p_values(block.split("\\\\"), registry)
 
         # Heuristic: look at the first ~300 chars (column spec + header row)
         # to decide HP vs result table.  Also check preceding \caption if
@@ -594,7 +608,8 @@ def _sanitize_fabricated_data(
         # backwards a bit in the full text for the caption.
         _start = match.start()
         _context = sanitized[max(0, _start - 300) : _start + 300].lower()
-        _is_hp = any(kw in _context for kw in _LTX_HP_KW)
+        _rows = [row.split("&") for row in block.split("\\\\")[1:] if "&" in row]
+        _is_hp = is_settings_table(_context, _rows, _LTX_HP_KW)
         _is_res = any(kw in _context for kw in _LTX_RESULT_KW)
         # BUG-224: Statistical test tables — derived values not in experiment data
         _is_stat = any(kw in _context for kw in _LTX_STAT_KW)
@@ -625,8 +640,10 @@ def _sanitize_fabricated_data(
             ):
                 if "midrule" in _stripped or "hline" in _stripped:
                     _seen_midrule = True
-                result_parts.append(part)
-                continue
+                # The first data row follows \midrule without a row separator.
+                if r"\midrule" not in part or "&" not in part:
+                    result_parts.append(part)
+                    continue
 
             # Column spec line (contains \begin{tabular}{...})
             if r"\begin{tabular}" in part:

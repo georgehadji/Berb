@@ -13,10 +13,9 @@ import logging
 import math
 import re
 from dataclasses import dataclass, field
-from decimal import Decimal
 from pathlib import Path
 
-from berb.pipeline.verified_registry import VerifiedRegistry
+from berb.pipeline.verified_registry import VerifiedRegistry, is_settings_table, prints_as
 
 logger = logging.getLogger(__name__)
 
@@ -244,7 +243,7 @@ def verify_paper(
     # 4. Extract and verify numbers
     lines = tex_text.split("\n")
     holm = {
-        start: _holm_p_values(lines[start : end + 1], registry) for start, end, _ in table_ranges
+        start: holm_p_values(lines[start : end + 1], registry) for start, end, _ in table_ranges
     }
     for line_idx, line in enumerate(lines):
         line_num = line_idx + 1
@@ -288,7 +287,7 @@ def verify_paper(
                 continue
 
             table_holm = next((holm[s] for s, e, _ in table_ranges if s <= line_idx <= e), [])
-            if any(_prints_as(v, num_str) for v in (*registry.seed_statistics, *table_holm)):
+            if any(prints_as(v, num_str) for v in (*registry.seed_statistics, *table_holm)):
                 result.total_numbers_verified += 1
                 continue
 
@@ -315,7 +314,12 @@ def verify_paper(
                 )
 
             # Check against registry
-            if registry.is_verified(value, tolerance=tolerance):
+            # Tables: 1% around every known value covers most numbers one could invent.
+            if (
+                registry.matches_as_printed(num_str)
+                if in_table
+                else registry.is_verified(value, tolerance=tolerance)
+            ):
                 result.total_numbers_verified += 1
                 continue
 
@@ -435,12 +439,7 @@ def _is_strict_section(section_lower: str, strict_set: set[str]) -> bool:
 _CONFIDENCE_LEVEL_RE = re.compile(r"\s*\\?%[\s-]*(?:confidence|CI\b|bootstrap)")
 
 
-def _prints_as(value: float, text: str) -> bool:
-    """True when *text* is *value* rounded to the decimals it is written with."""
-    return abs(float(text) - value) <= 0.5 * 10.0 ** int(Decimal(text).as_tuple().exponent) + 1e-12
-
-
-def _holm_p_values(rows: list[str], registry: VerifiedRegistry) -> list[float]:
+def holm_p_values(rows: list[str], registry: VerifiedRegistry) -> list[float]:
     """Holm-adjusted p-values for the paired tests a table lists.
 
     The correction depends on which comparisons were made together, so the family is
@@ -452,7 +451,7 @@ def _holm_p_values(rows: list[str], registry: VerifiedRegistry) -> list[float]:
         tests = [
             p
             for diff, p in registry.paired_tests
-            if any(_prints_as(diff, t) for t in texts) and any(_prints_as(p, t) for t in texts)
+            if any(prints_as(diff, t) for t in texts) and any(prints_as(p, t) for t in texts)
         ]
         family += tests[:1]
     adjusted: list[float] = []
@@ -513,19 +512,9 @@ def _find_table_ranges(tex_text: str) -> list[tuple[int, int, bool]]:
     """Find line ranges of table environments.
 
     Returns ``(start_line, end_line, is_results_table)`` tuples.
-    Hyperparameter / configuration tables (detected by ``\\caption`` keywords)
-    are marked ``is_results_table=False`` so the verifier skips strict checks
-    on their numeric content (BUG-192).
+    Settings tables (see ``is_settings_table``) are marked ``is_results_table=False``
+    so the verifier skips strict checks on their numeric content (BUG-192).
     """
-    _HP_CAPTION_KW = {
-        "hyperparameter",
-        "hyper-parameter",
-        "configuration",
-        "config",
-        "setting",
-        "training detail",
-        "implementation detail",
-    }
     ranges: list[tuple[int, int, bool]] = []
     lines = tex_text.split("\n")
     in_table = False
@@ -535,9 +524,10 @@ def _find_table_ranges(tex_text: str) -> list[tuple[int, int, bool]]:
             in_table = True
             start = i
         elif r"\end{table" in line and in_table:
-            # Scan table block for \caption to determine type
-            table_block = "\n".join(lines[start : i + 1]).lower()
-            is_hp = any(kw in table_block for kw in _HP_CAPTION_KW)
+            table_block = "\n".join(lines[start : i + 1])
+            caption = re.search(r"\\caption\{(.*)", table_block)
+            rows = [ln.split("&") for ln in lines[start : i + 1] if re.search(r"(?<!\\)&", ln)]
+            is_hp = is_settings_table(caption[1] if caption else table_block, rows[1:])
             ranges.append((start, i, not is_hp))
             in_table = False
     return ranges
