@@ -1101,6 +1101,7 @@ def _execute_export_publish(
         # --- Phase 1 anti-fabrication: verify paper against VerifiedRegistry ---
         _vresult = None  # BUG-DA8-04: Initialize before try to avoid fragile dir() check
         _unsupported: list[Any] = []
+        _code_numbers: set[float] = set()
         try:
             from berb.pipeline.experiment_repair import _load_experiment_code
             from berb.pipeline.paper_verifier import experiment_code_numbers
@@ -1234,7 +1235,7 @@ def _execute_export_publish(
                 # BUG-R49-02: Exempt protocol/setup sections from strict mode
                 if _uv_is_strict and any(kw in _uv_section_lower for kw in _STRICT_EXEMPT_KW):
                     _uv_is_strict = False
-                if _uv_is_strict or _uv.in_table:
+                if (_uv_is_strict or _uv.in_table) and _uv.value not in _code_numbers:
                     _lines = _sanitized_tex.split("\n")
                     if 0 < _uv.line_number <= len(_lines):
                         _orig_line = _lines[_uv.line_number - 1]
