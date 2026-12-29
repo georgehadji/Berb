@@ -898,7 +898,7 @@ def _build_experiment_summary_from_run(
             if cond_name not in condition_summaries:
                 condition_summaries[cond_name] = {"metrics": {}, "seeds": {}}
             condition_summaries[cond_name]["metrics"][metric_name] = value
-            condition_summaries[cond_name]["seeds"].setdefault("0", {})[metric_name] = value
+            condition_summaries[cond_name]["seeds"].setdefault("all", {})[metric_name] = value
         elif len(parts) == 1:
             # Top-level metric like "primary_metric"
             pass
@@ -906,6 +906,8 @@ def _build_experiment_summary_from_run(
     # Compute per-condition mean metrics
     for _cond_name, cdata in condition_summaries.items():
         seeds = cdata.get("seeds", {})
+        if len(seeds) > 1:
+            seeds.pop("all", None)  # repeats a value the seeds already hold
         if seeds:
             cdata["n_seeds"] = len(seeds)
             # Average each metric across seeds
