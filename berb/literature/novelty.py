@@ -274,8 +274,12 @@ Return ONLY this JSON object, with one entry per hypothesis:
 Rules:
 - "claim": one sentence naming the method, the setting and the expected finding.
 - "criteria": 2 to 4 conditions. A paper that meets all of them has already done
-  this. Each is one specific condition. Leave out what every paper on the topic
-  shares. At least one is the comparison or finding itself.
+  this. Leave out what every paper on the topic shares.
+- Each criterion is one condition that a single sentence of an abstract could
+  prove. Do not list several datasets, metrics, baselines or settings in one.
+- Give the main finding or comparison its own criterion. Word it without the
+  setting or the metric, so that a paper that found the same thing in another
+  setting, or measured it another way, meets it.
 - "queries": 2 literature searches of 3 to 6 words, from different angles, using
   the terms a paper's title would use."""
 
