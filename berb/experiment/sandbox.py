@@ -2,11 +2,13 @@
 
 from __future__ import annotations
 
+import contextlib
 import logging
 import math
 import os
 import re
 import shutil
+import signal
 import subprocess
 import sys
 import threading
@@ -512,6 +514,49 @@ class SandboxProtocol(Protocol):
     ) -> SandboxResult: ...
 
 
+def _kill_process_tree(proc: subprocess.Popen[str]) -> None:
+    if sys.platform == "win32":
+        subprocess.run(
+            ["taskkill", "/F", "/T", "/PID", str(proc.pid)], capture_output=True, check=False
+        )
+    else:
+        with contextlib.suppress(ProcessLookupError):
+            os.killpg(proc.pid, signal.SIGKILL)
+    proc.kill()
+
+
+def _run_with_timeout(
+    command: list[str], *, timeout_sec: int, cwd: Path, env: dict[str, str]
+) -> subprocess.CompletedProcess[str]:
+    """``subprocess.run`` that also stops the experiment's worker processes.
+
+    ``subprocess.run`` kills only the direct child on timeout. Workers (joblib,
+    DataLoader) keep running, and on Windows it then waits for them, because
+    they hold the output pipes.
+    """
+    proc = subprocess.Popen(
+        command,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.PIPE,
+        text=True,
+        encoding="utf-8",
+        errors="replace",
+        cwd=cwd,
+        env=env,
+        start_new_session=True,  # POSIX: gives killpg a group of its own
+    )
+    try:
+        stdout, stderr = proc.communicate(timeout=timeout_sec)
+    except subprocess.TimeoutExpired:
+        _kill_process_tree(proc)
+        stdout, stderr = proc.communicate(timeout=30)
+        raise subprocess.TimeoutExpired(command, timeout_sec, stdout, stderr) from None
+    except BaseException:
+        _kill_process_tree(proc)
+        raise
+    return subprocess.CompletedProcess(command, proc.returncode, stdout, stderr)
+
+
 class ExperimentSandbox:
     def __init__(self, config: SandboxConfig, workdir: Path) -> None:
         self.config: SandboxConfig = config
@@ -550,16 +595,8 @@ class ExperimentSandbox:
         result: SandboxResult
         try:
             env = safe_subprocess_env()
-            completed = subprocess.run(
-                command,
-                capture_output=True,
-                text=True,
-                encoding="utf-8",
-                errors="replace",
-                timeout=timeout_sec,
-                cwd=self.workdir,
-                env=env,
-                check=False,
+            completed = _run_with_timeout(
+                command, timeout_sec=timeout_sec, cwd=self.workdir, env=env
             )
             result = self._result_from_completed(completed, elapsed_sec=time.monotonic() - start)
         except subprocess.TimeoutExpired as exc:
@@ -669,16 +706,8 @@ class ExperimentSandbox:
         result: SandboxResult
         try:
             env = safe_subprocess_env()
-            completed = subprocess.run(
-                command,
-                capture_output=True,
-                text=True,
-                encoding="utf-8",
-                errors="replace",
-                timeout=timeout_sec,
-                cwd=sandbox_project,
-                env=env,
-                check=False,
+            completed = _run_with_timeout(
+                command, timeout_sec=timeout_sec, cwd=sandbox_project, env=env
             )
             result = self._result_from_completed(completed, elapsed_sec=time.monotonic() - start)
         except subprocess.TimeoutExpired as exc:
@@ -749,9 +778,7 @@ class ExperimentSandbox:
         timeout_sec: int,
         elapsed_sec: float,
     ) -> SandboxResult:
-        # subprocess.run() kills the child process and waits for it before raising
-        # TimeoutExpired, so no additional process cleanup is needed here.
-        # (TimeoutExpired from subprocess.run does not carry a .process attribute.)
+        # _run_with_timeout() has already killed the experiment and its workers.
         stdout = _to_text(exc.stdout)
         stderr = _to_text(exc.stderr)
         metrics = parse_metrics(stdout)

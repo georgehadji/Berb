@@ -18,9 +18,9 @@ import tempfile
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
-from urllib.request import Request, urlopen
+from urllib.request import Request
 
-from berb.web._ssrf import check_url_ssrf
+from berb.web._ssrf import check_url_ssrf, urlopen
 
 try:
     import fitz  # PyMuPDF
@@ -31,6 +31,9 @@ except ImportError:
     HAS_FITZ = False
 
 logger = logging.getLogger(__name__)
+
+# Same limit as an uploaded file (server/routes/uploads.py).
+_MAX_PDF_BYTES = 100 * 1024 * 1024
 
 
 @dataclass
@@ -141,7 +144,9 @@ class PDFExtractor:
         try:
             req = Request(url, headers={"User-Agent": "Berb/0.5 (Academic Research Bot)"})
             resp = urlopen(req, timeout=30)  # noqa: S310
-            data = resp.read()
+            data = resp.read(_MAX_PDF_BYTES + 1)
+            if len(data) > _MAX_PDF_BYTES:
+                raise ValueError(f"PDF is larger than {_MAX_PDF_BYTES} bytes")
 
             with tempfile.NamedTemporaryFile(suffix=".pdf", delete=False) as f:
                 f.write(data)

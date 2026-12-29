@@ -839,3 +839,93 @@ class TestTokenAuthMiddleware:
             # A successful handshake is the assertion — the server accepted
             # the connection instead of closing it with code 4401.
             ws.close()
+
+
+# ---------------------------------------------------------------------------
+# Requests from other websites, and requests the run would ignore
+# ---------------------------------------------------------------------------
+
+
+class TestServerRequestChecks:
+    @pytest.fixture
+    def client(self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
+        pytest.importorskip("fastapi")
+        pytest.importorskip("httpx")
+        from starlette.testclient import TestClient
+
+        from berb.config import RCConfig
+        from berb.server.app import create_app
+
+        monkeypatch.chdir(tmp_path)
+        data = _minimal_config_data(server={"cors_origins": ["https://ui.example"]})
+        app = create_app(RCConfig.from_dict(data, check_paths=False))
+        return TestClient(app, base_url="http://127.0.0.1:8080")
+
+    @pytest.mark.parametrize("origin", ["https://evil.example", "null", "http://[bad"])
+    def test_other_websites_are_refused(self, client, origin: str) -> None:
+        from starlette.websockets import WebSocketDisconnect
+
+        headers = {"Origin": origin}
+        upload = {"files": ("a.pdf", b"%PDF-1.4", "application/pdf")}
+        assert client.post("/api/pipeline/stop", headers=headers).status_code == 403
+        assert client.post("/api/uploads", files=upload, headers=headers).status_code == 403
+        assert not Path("uploads").exists()
+        for path in ("/ws/events", "/ws/chat"):
+            with pytest.raises(WebSocketDisconnect) as caught:
+                with client.websocket_connect(path, headers=headers):
+                    pass
+            assert caught.value.code == 4403
+
+    @pytest.mark.parametrize(
+        "headers",
+        [
+            {},
+            {"Origin": "http://127.0.0.1:8080"},
+            {"Origin": "http://localhost:3000"},
+            {"Origin": "https://ui.example"},
+            {"Origin": "https://berb.example", "Host": "berb.example"},
+        ],
+    )
+    def test_own_pages_and_scripts_are_allowed(self, client, headers: dict) -> None:
+        assert client.get("/api/health", headers=headers).status_code == 200
+        with client.websocket_connect("/ws/events", headers=headers):
+            pass
+
+    @pytest.mark.parametrize(
+        "body",
+        [
+            {"config_overrides": {"llm": {"primary_model": "cheap"}}},
+            {"uploaded_file_paths": ["uploads/a.pdf", "uploads/data.csv"]},
+        ],
+    )
+    def test_start_refuses_what_the_run_would_ignore(self, client, body: dict) -> None:
+        response = client.post("/api/pipeline/start", json={"topic": "t", **body})
+        assert response.status_code == 400
+        assert not Path("artifacts").exists()
+
+    def test_cli_skips_non_pdf_uploads_with_a_warning(self, tmp_path: Path, capsys) -> None:
+        import argparse
+
+        from berb.cli import _resolve_upload_args
+
+        for name in ("a.pdf", "b.csv"):
+            (tmp_path / name).write_text("x")
+        found = _resolve_upload_args(argparse.Namespace(upload=[], upload_dir=str(tmp_path)))
+        assert [p.name for p in found] == ["a.pdf"]
+        assert "b.csv" in capsys.readouterr().err
+
+    async def test_dashboard_scan_does_not_run_on_the_event_loop(self) -> None:
+        import threading
+
+        from berb.dashboard.broadcaster import DashboardBroadcaster
+        from berb.server.websocket.manager import ConnectionManager
+
+        threads: list[int] = []
+
+        class Collector:
+            def collect_all(self) -> list:
+                threads.append(threading.get_ident())
+                return []
+
+        await DashboardBroadcaster(ConnectionManager(), Collector()).tick()
+        assert threads and threads[0] != threading.get_ident()

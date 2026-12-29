@@ -198,8 +198,7 @@ berb serve --host 127.0.0.1 --port 8000
 # Start the dashboard
 berb dashboard --host 127.0.0.1 --port 8000
 
-# MCP server and tools
-berb mcp --start
+# MCP tool list (there is no MCP server transport yet)
 berb mcp
 
 # Multi-project management
@@ -430,7 +429,7 @@ Stage definitions live in `berb/pipeline/stages.py`; implementations are in `ber
 | `berb/review/` | Multi-reviewer ensemble and automated revision | yes |
 | `berb/writing/` | Paper drafting, citation engine, style polishers, anti-AI editing | yes |
 | `berb/integrity/` | Claim manifests, evidence tracking, finding reproduction | partial |
-| `berb/mcp/` | MCP server interface and tool registry | yes |
+| `berb/mcp/` | MCP tool registry | partial — no server transport yet; three of the six tools are not implemented |
 | `berb/memory/` | Shared memory coordination across stages | **no** — no caller |
 | `berb/research/` | Idea scoring, gap analysis, open-ended discovery | **no** — no caller |
 | `berb/vision/` | VLM-based figure generation | **no** — critique runs via `agents/figure_agent/` |

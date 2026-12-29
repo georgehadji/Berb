@@ -41,7 +41,7 @@ class PipelineStartRequest(BaseModel):
     auto_approve: bool | None = None
     """None defers to ``project.mode`` (only ``full-auto`` approves gates)."""
     uploaded_file_paths: list[str] = []
-    """Path(s) to uploaded PDFs/data files to include in the pipeline."""
+    """Path(s) to uploaded PDFs to include in the pipeline."""
 
 
 class PipelineStartResponse(BaseModel):
@@ -71,6 +71,18 @@ async def start_pipeline(req: PipelineStartRequest) -> PipelineStartResponse:
 
     if _active_run and _active_run.get("status") in ("running", "stopping"):
         raise HTTPException(status_code=409, detail="A pipeline is already running")
+
+    # Refuse what the run would ignore, before it costs anything.
+    if req.config_overrides:
+        raise HTTPException(
+            status_code=400,
+            detail="config_overrides is not supported; edit the server's config file instead",
+        )
+    not_pdf = [p for p in req.uploaded_file_paths if Path(p).suffix.lower() != ".pdf"]
+    if not_pdf:
+        raise HTTPException(
+            status_code=400, detail=f"Only PDF files can be included in a run: {not_pdf}"
+        )
 
     state = _get_app_state()
     config = state["config"]

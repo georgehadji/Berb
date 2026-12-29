@@ -27,7 +27,8 @@ class DashboardBroadcaster:
 
     async def tick(self) -> None:
         """Collect current state and broadcast changes."""
-        snapshots = self._collector.collect_all()
+        # Reads every run directory; on the event loop it would stall all requests.
+        snapshots = await asyncio.to_thread(self._collector.collect_all)
         current: dict[str, dict[str, Any]] = {}
 
         for snap in snapshots:
