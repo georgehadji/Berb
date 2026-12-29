@@ -330,6 +330,7 @@ def diagnose_experiment(
 
     # 9. Identical conditions
     _check_identical_conditions(diag, experiment_summary)
+    _check_empty_results(diag, experiment_summary)
 
     # 10. Insufficient seeds
     _check_insufficient_seeds(diag, experiment_summary)
@@ -678,6 +679,26 @@ def _check_identical_conditions(diag: ExperimentDiagnosis, summary: dict) -> Non
                 suggested_fix=(
                     "Check that each ablation condition actually modifies the model/training. "
                     "The condition parameter must affect the forward pass, not just be logged."
+                ),
+            )
+        )
+
+
+def _check_empty_results(diag: ExperimentDiagnosis, summary: dict) -> None:
+    """Report conditions that stage 14 found to have scored exactly zero."""
+    warnings = summary.get("empty_result_warnings", [])
+    if warnings:
+        diag.deficiencies.append(
+            Deficiency(
+                type=DeficiencyType.HYPERPARAMETER_ISSUE,
+                severity="major",
+                description=f"{len(warnings)} condition(s) scored exactly 0: {warnings[0]}",
+                affected_conditions=[
+                    m.group(1) for w in warnings if (m := re.search(r"Condition '([^']+)'", w))
+                ],
+                suggested_fix=(
+                    "Check that the predictions are not empty, that labels and predictions use "
+                    "the same format, and that the evaluation set is not empty."
                 ),
             )
         )
