@@ -105,7 +105,18 @@ def _find_prior_file(run_dir: Path, filename: str) -> Path | None:
     return found
 
 
-# Stage 16 (PR6 targeted citations) writes merged copies of stage 4's files.
+def _read_beside_hypotheses(run_dir: Path, filename: str) -> str:
+    """*filename* from the directory of the current hypotheses, or "".
+
+    A plain artifact search would fall back to the report on hypotheses that a
+    PIVOT has dropped.
+    """
+    hypotheses = _find_prior_file(run_dir, "hypotheses.md")
+    path = hypotheses.with_name(filename) if hypotheses else None
+    return path.read_text(encoding="utf-8") if path and path.is_file() else ""
+
+
+# Stage 16 writes merged copies of stage 4's files.
 TARGETED_MERGE_FILES = ("candidates.jsonl", "references.bib", "targeted_citations.json")
 
 

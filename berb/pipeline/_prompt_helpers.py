@@ -14,8 +14,8 @@ from pathlib import Path
 
 from berb.config import RCConfig
 from berb.llm.client import LLMClient, LLMResponse
-from berb.pipeline._io_helpers import _read_prior_artifact
-from berb.utils.sanitize import wrap_untrusted  # noqa: F401  (re-exported)
+from berb.pipeline._io_helpers import _read_beside_hypotheses, _read_prior_artifact
+from berb.utils.sanitize import wrap_untrusted
 
 logger = logging.getLogger(__name__)
 
@@ -26,6 +26,13 @@ logger = logging.getLogger(__name__)
 # (outline, paper draft, analysis, ...), so capping here bounds the leak
 # for all of them at once rather than chasing each writer.
 _EXPERIMENT_DATA_CHAR_LIMIT = 50_000
+
+_CLOSEST_WORK_RULES = """The heading of each hypothesis says how much of it these papers cover:
+- full: a paper has already done this. Present the work as a replication or extension of it.
+- partial: a quote proves one criterion, not the whole claim. Say what is new beyond these papers.
+- none: no paper found covers any part. Only then may you call the claim new, as far as was found.
+- unknown: not checked. Do not call the claim new.
+Do not claim to be the first unless the heading says none."""
 
 
 def _build_fallback_queries(topic: str) -> list[str]:
@@ -217,6 +224,7 @@ def _build_context_preamble(
     include_analysis: bool = False,
     include_decision: bool = False,
     include_experiment_data: bool = False,
+    include_closest_work: bool = False,
 ) -> str:
     """Build a markdown context preamble from prior stage artifacts.
 
@@ -241,6 +249,14 @@ def _build_context_preamble(
         content = _read_prior_artifact(run_dir, fname)
         if content:
             lines.append(f"\n### {label}\n{content}")
+
+    if include_closest_work:
+        closest = _read_beside_hypotheses(run_dir, "closest_work.md")
+        if closest:
+            lines.append(
+                "\n### Closest Published Work\n"
+                f"{wrap_untrusted(closest, 'closest published work')}\n\n{_CLOSEST_WORK_RULES}"
+            )
 
     if include_experiment_data:
         exp_summary = _read_prior_artifact(run_dir, "experiment_summary.json")
