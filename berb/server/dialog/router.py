@@ -102,9 +102,7 @@ async def _handle_config(text: str, session: ChatSession) -> str:
     return (
         "You can modify the configuration through:\n"
         "1. Edit `config.yaml` directly\n"
-        "2. Use the wizard: `berb wizard`\n"
-        "3. Pass overrides when starting: "
-        '`POST /api/pipeline/start {"config_overrides": {...}}`\n\n'
+        "2. Use the wizard: `berb wizard`\n\n"
         "What setting would you like to change?"
     )
 

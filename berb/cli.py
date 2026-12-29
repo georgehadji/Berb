@@ -194,8 +194,7 @@ def _resolve_config_or_exit(args: argparse.Namespace) -> Path | None:
 def _resolve_upload_args(args: argparse.Namespace) -> list[Path]:
     """Resolve ``--upload`` and ``--upload-dir`` CLI args to existing file paths.
 
-    Checks each path for existence and filters to only existing files.
-    Non-PDF files are included (the pipeline handles filtering).
+    Skips missing files and non-PDF files, which the pipeline cannot ingest.
     """
     uploaded: list[Path] = []
     raw_paths: list[str] = []
@@ -211,10 +210,12 @@ def _resolve_upload_args(args: argparse.Namespace) -> list[Path]:
 
     for p in raw_paths:
         resolved = Path(p).resolve()
-        if resolved.exists():
-            uploaded.append(resolved)
-        else:
+        if not resolved.exists():
             print(f"Warning: uploaded file not found, skipping: {p}", file=sys.stderr)
+        elif resolved.suffix.lower() != ".pdf":
+            print(f"Warning: only PDF files can be included, skipping: {p}", file=sys.stderr)
+        else:
+            uploaded.append(resolved)
 
     return uploaded
 
@@ -541,16 +542,10 @@ def cmd_project(args: argparse.Namespace) -> int:
 
 def cmd_mcp(args: argparse.Namespace) -> int:
     """C3: MCP integration commands."""
-    import asyncio
-
     start = cast(bool, args.start)
     if start:
-        from berb.mcp.server import BerbMCPServer
-
-        server = BerbMCPServer()
-        print("Starting MCP server...")
-        asyncio.run(server.start())
-        return 0
+        print("The MCP server has no transport yet, so it cannot be started.", file=sys.stderr)
+        return 1
     else:
         from berb.mcp.tools import list_tool_names
 

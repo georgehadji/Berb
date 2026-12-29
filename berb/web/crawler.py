@@ -19,11 +19,14 @@ import re
 import time
 from dataclasses import dataclass, field
 from typing import Any
-from urllib.request import Request, urlopen
+from urllib.request import Request
 
-from berb.web._ssrf import check_url_ssrf
+from berb.web._ssrf import check_url_ssrf, urlopen
 
 logger = logging.getLogger(__name__)
+
+# 100x the default max_content_length; the rest of a larger page is not read.
+_MAX_HTML_BYTES = 5 * 1024 * 1024
 
 
 @dataclass
@@ -253,14 +256,14 @@ class WebCrawler:
         req = Request(url, headers={"User-Agent": self.user_agent})
         resp = urlopen(req, timeout=self.timeout)  # noqa: S310
         content_type = resp.headers.get("Content-Type", "")
-        raw = resp.read()
+        raw = resp.read(_MAX_HTML_BYTES)
 
         encoding = "utf-8"
         if "charset=" in content_type:
             encoding = content_type.split("charset=")[-1].split(";")[0].strip()
         html = raw.decode(encoding, errors="replace")
 
-        title_match = re.search(r"<title[^>]*>(.*?)</title>", html, re.DOTALL | re.IGNORECASE)
+        title_match = re.search(r"<title[^<>]*>([^<]*)", html, re.IGNORECASE)
         title = title_match.group(1).strip() if title_match else ""
 
         markdown = self._html_to_markdown(html)
@@ -278,26 +281,39 @@ class WebCrawler:
 
     @staticmethod
     def _html_to_markdown(html: str) -> str:
-        """Best-effort HTML → Markdown conversion via regex."""
+        """Best-effort HTML → Markdown conversion via regex.
+
+        Closing tags may be missing (HTML allows it for ``<p>`` and ``<li>``), so
+        no pattern may search ahead for one: that is quadratic in the page size.
+        """
+        # No tag can start after the last ">", and with one ahead "[^>]*>" stops early.
+        end = html.rfind(">") + 1
         text = re.sub(
-            r"<(script|style|noscript)[^>]*>.*?</\1>",
+            r"<(script|style|noscript)\b[^>]*>.*?(?:</\1>|\Z)",
             "",
-            html,
+            html[:end],
             flags=re.DOTALL | re.IGNORECASE,
         )
-        text = re.sub(r"<h1[^>]*>(.*?)</h1>", r"\n# \1\n", text, flags=re.DOTALL | re.IGNORECASE)
-        text = re.sub(r"<h2[^>]*>(.*?)</h2>", r"\n## \1\n", text, flags=re.DOTALL | re.IGNORECASE)
-        text = re.sub(r"<h3[^>]*>(.*?)</h3>", r"\n### \1\n", text, flags=re.DOTALL | re.IGNORECASE)
-        text = re.sub(r"<li[^>]*>(.*?)</li>", r"\n- \1", text, flags=re.DOTALL | re.IGNORECASE)
-        text = re.sub(r"<p[^>]*>(.*?)</p>", r"\n\1\n", text, flags=re.DOTALL | re.IGNORECASE)
+        text += html[end:]
+        for tag, before, after in (
+            ("h1", "\n# ", "\n"),
+            ("h2", "\n## ", "\n"),
+            ("h3", "\n### ", "\n"),
+            ("li", "\n- ", ""),
+            ("p", "\n", "\n"),
+        ):
+            text = re.sub(rf"<{tag}\b[^<>]*>", before, text, flags=re.IGNORECASE)
+            text = re.sub(rf"</{tag}>", after, text, flags=re.IGNORECASE)
         text = re.sub(r"<br\s*/?>", "\n", text, flags=re.IGNORECASE)
         text = re.sub(
-            r"<a[^>]*href=[\"']([^\"']*)[\"'][^>]*>(.*?)</a>",
+            r"<a\b(?=[^<>]*>)(?>[^<>]*?(?<![\w-])href=[\"']([^\"'<>]*)[\"'][^<>]*>)"
+            r"((?:(?!<a\b).)*?)</a>",
             r"[\2](\1)",
             text,
             flags=re.DOTALL | re.IGNORECASE,
         )
-        text = re.sub(r"<[^>]+>", "", text)
+        end = text.rfind(">") + 1
+        text = re.sub(r"<[^>]+>", "", text[:end]) + text[end:]
         import html as _html
 
         text = _html.unescape(text)

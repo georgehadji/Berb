@@ -77,8 +77,14 @@ class TestMCPServer:
     def test_handle_run_pipeline(self) -> None:
         server = BerbMCPServer()
         result = asyncio.run(server.handle_tool_call("run_pipeline", {"topic": "GNN"}))
-        assert result["success"] is True
-        assert "GNN" in result["message"]
+        assert result["success"] is False
+        assert "not implemented" in result["error"]
+
+    def test_cli_start_reports_that_there_is_no_server(self, capsys) -> None:
+        from berb.cli import main
+
+        assert main(["mcp", "--start"]) == 1
+        assert "cannot be started" in capsys.readouterr().err
 
     def test_handle_get_status_missing_run(self) -> None:
         server = BerbMCPServer()
@@ -92,14 +98,14 @@ class TestMCPServer:
         result = asyncio.run(
             server.handle_tool_call("search_literature", {"query": "transformers"})
         )
-        assert result["success"] is True
+        assert result["success"] is False
 
     def test_handle_review_paper(self) -> None:
         server = BerbMCPServer()
         result = asyncio.run(
             server.handle_tool_call("review_paper", {"paper_path": "/tmp/paper.md"})
         )
-        assert result["success"] is True
+        assert result["success"] is False
 
     def test_start_stop(self) -> None:
         server = BerbMCPServer()

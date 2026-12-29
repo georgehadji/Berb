@@ -56,13 +56,7 @@ class BerbMCPServer:
 
     async def _handle_run_pipeline(self, args: dict[str, Any]) -> dict[str, Any]:
         """Start a pipeline run."""
-        topic = args["topic"]
-        # In production, this would invoke the full pipeline asynchronously
-        return {
-            "success": True,
-            "message": f"Pipeline started for topic: {topic}",
-            "run_id": f"mcp-stub-{topic[:20]}",
-        }
+        return {"success": False, "error": "run_pipeline is not implemented; use `berb run`"}
 
     async def _handle_get_status(self, args: dict[str, Any]) -> dict[str, Any]:
         """Get pipeline status."""
@@ -98,20 +92,11 @@ class BerbMCPServer:
 
     async def _handle_search_literature(self, args: dict[str, Any]) -> dict[str, Any]:
         """Search literature (stub — real implementation would use literature/ module)."""
-        return {
-            "success": True,
-            "query": args["query"],
-            "results": [],
-            "message": "Literature search stub",
-        }
+        return {"success": False, "error": "search_literature is not implemented"}
 
     async def _handle_review_paper(self, args: dict[str, Any]) -> dict[str, Any]:
         """Review paper (stub)."""
-        return {
-            "success": True,
-            "paper_path": args["paper_path"],
-            "review": "Stub review — not yet implemented",
-        }
+        return {"success": False, "error": "review_paper is not implemented"}
 
     async def _handle_get_paper(self, args: dict[str, Any]) -> dict[str, Any]:
         """Get generated paper."""
