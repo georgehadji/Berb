@@ -208,9 +208,8 @@ needs your approval first.
 
 ### Results, 2026-12-29
 
-**Do not start PR 2 yet.** The judge passes the rule above, but it was tested
-with criteria I wrote. With criteria the model wrote, the check called published
-work new. That is fixed for the case found; a wrong `full` is not ruled out.
+**No new claim was judged `full`, but the last test is incomplete.** Low credit
+stopped 2 of its 12 claims, and a fallback model judged most of the others.
 
 **Labelled claims: 36 of 36 correct.** Each of the 12 claims was judged three
 times. No `none` or `partial` claim was judged `full`, and all 4 restatements
@@ -247,40 +246,56 @@ the setting or the metric. Both hypotheses of run C are then `partial` and cite
 the paper, with verified quotes for 3 of 4 and 1 of 3 criteria. This used the
 saved candidates, without a new search.
 
-**Not tested after the fix:** three of the four labelled `partial` claims with
-criteria written by the model (the fourth was correctly `partial`), the `full`
-and `none` claims, and runs A and A2. The approved budget ran out.
+**Labelled claims after the fix, with criteria written by the model:**
 
-**New weakness:** some criteria are now too general, for example "trains
-classification models using label smoothing". Unrelated papers meet them, so
-`partial` says less than it did.
+| Expected | Verdicts |
+|---|---|
+| 4 `full` | 4 `full` |
+| 4 `partial` | 4 `partial` |
+| 4 `none` | 1 `none`, 1 `partial` (wrong), 2 not judged |
+
+OpenRouter refused calls for low credit. The two claims not judged are the one on
+the time of day and the one on spiking networks. OpenAI's fallback model judged 9
+of the other 10, and the usual review model judged 1, so this says little about
+the usual judge.
+
+**Known weakness:** some criteria are too general. The wrong `partial` comes from
+"applies label smoothing during training", which many papers meet. Treat
+`partial` as "read these papers", not as proof of overlap.
+
+**Not repeated after the fix:** runs A and A2.
 
 - [x] Ask for one condition per criterion, with the finding worded on its own.
 - [ ] Judge all 12 labelled claims with criteria written by the model. Go on to
-      PR 2 only if no `none` or `partial` claim is `full`.
+      PR 2 only if no `none` or `partial` claim is `full`. (10 of 12 judged,
+      none of them wrongly `full`.)
 
 Semantic Scholar and OpenAlex refused most searches during these runs, so the
 new papers came mainly from arXiv.
 
 ## PR 2: use the result
 
-- [ ] **Stage 8, revise once.** For `full`, call `_repair_hypothesis` with the
-      overlapping paper and the criteria it covers, then check that hypothesis
-      again with new queries. Give `_repair_hypothesis` a parameter for the
-      reason, because its prompt now speaks only of a falsification critic.
-- [ ] **Stage 9, baselines.** Add `include_closest_work` to
+- [x] **Stage 8, revise once.** For `full`, rewrite the hypothesis with the
+      overlapping paper and the criteria it covers, then check it again with new
+      queries. `_repair_hypothesis` and the new `_differentiate_hypothesis` share
+      one helper, `_revise_hypothesis`, which takes the reason. The rewrite is
+      kept only if the second check gives `partial` or `none`.
+- [x] The novelty step runs before the critic, so the critic judges the text
+      that stage 9 reads.
+- [x] **Stage 9, baselines.** Add `include_closest_work` to
       `_build_context_preamble`, wrapped as untrusted. Ask for the closest
       method as a baseline where it can be run.
-- [ ] **Stages 16 and 17, framing.** Use the same flag. The paper must compare
+- [x] **Stages 16 and 17, framing.** Use the same flag. The paper must compare
       itself with the closest work and must not claim to be first when the
       verdict is `full`, `partial` or `unknown`.
-- [ ] **Bibliography.** The writer can cite only papers in `references.bib`, and
+- [x] **Bibliography.** The writer can cite only papers in `references.bib`, and
       search results from stage 8 are not there. Merge them at stage 16 with
       `merge_candidates` and `merge_bibtex`, skipping papers already listed.
       This must also work when `writing.targeted_citations` is off, which is the
       default. Do not write merged copies in `stage-08`: they would hide a rerun
-      of stage 4.
-- [ ] Tests: one revision at most; a revised text reaches `hypotheses.md` and
+      of stage 4. Only papers with a verified quote are merged, at most 5 per
+      hypothesis: a result of the web search may not exist.
+- [x] Tests: one revision at most; a revised text reaches `hypotheses.md` and
       the critic; a failed revision keeps the original; stages 9, 16 and 17
       receive the closest work; its citation key survives to the export; a rerun
       of stage 4 is not hidden.
@@ -289,10 +304,10 @@ new papers came mainly from arXiv.
 
 ## Documentation, with each PR
 
-- [ ] `docs/map/objects/literature/novelty.md` and the "act on the novelty
+- [x] `docs/map/objects/literature/novelty.md` and the "act on the novelty
       result" row in `docs/map/effects/CONTEXT.md`. Both say that nothing reads
       the report.
-- [ ] The `berb/literature/` row in `CLAUDE.md`, if the wording needs it.
+- [x] The `berb/literature/` row in `CLAUDE.md`, if the wording needs it. It does not.
 
 ## Checks for each PR
 

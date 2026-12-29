@@ -12,8 +12,9 @@ import logging
 import os
 import re
 from collections.abc import Callable
+from functools import partial
 from pathlib import Path
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 from berb.adapters import AdapterBundle
 from berb.config import RCConfig
@@ -36,6 +37,10 @@ from berb.pipeline.stages import Stage, StageStatus
 from berb.prompts import PromptManager
 from berb.reasoning.base import create_context
 from berb.reasoning.multi_perspective import MultiPerspectiveMethod
+from berb.utils.sanitize import wrap_untrusted
+
+if TYPE_CHECKING:
+    from berb.literature.novelty import NoveltyVerdict
 
 logger = logging.getLogger(__name__)
 
@@ -71,14 +76,21 @@ def _novelty_judge(llm: LLMClient, config: RCConfig) -> Callable[[str], str]:
     return ask
 
 
+_NOVELTY_FILES = ("novelty_report.json", "closest_work.md")
+
+
 def _check_novelty(
     stage_dir: Path, run_dir: Path, config: RCConfig, llm: LLMClient | None, hypotheses_md: str
-) -> tuple[str, ...]:
-    """Write what published work already covers of each hypothesis.
+) -> tuple[str, tuple[str, ...]]:
+    """Write what published work covers of each hypothesis, and revise covered ones once.
 
-    Returns the names of the files written; none if the check crashed, because it
+    Returns the hypotheses document and the names of the files written. If the
+    check crashes, the document is unchanged and there are no files, because it
     must never fail the stage.
     """
+    # Later stages read these files: an earlier run's must not outlive its hypotheses.
+    for name in _NOVELTY_FILES:
+        (stage_dir / name).unlink(missing_ok=True)
     # The search module is resolved at call time: tests replace its functions.
     from berb.literature import novelty
     from berb.literature.models import Paper
@@ -93,12 +105,12 @@ def _check_novelty(
         web = config.perplexity.enabled
         web_key = os.environ.get(config.perplexity.api_key_env, "") if web else ""
         topic = config.research.topic
-        report = novelty.check_novelty(
+        seen = _dicts_to_papers(
+            _parse_jsonl_rows(_read_prior_artifact(run_dir, "candidates.jsonl") or "")
+        )
+        check = partial(
+            novelty.check_novelty,
             topic,
-            _split_hypotheses(hypotheses_md),
-            _dicts_to_papers(
-                _parse_jsonl_rows(_read_prior_artifact(run_dir, "candidates.jsonl") or "")
-            ),
             ask=None if llm is None else _novelty_judge(llm, config),
             search=lambda queries: search_papers_multi_query(
                 queries,
@@ -114,19 +126,31 @@ def _check_novelty(
                 else None
             ),
         )
+        texts = _split_hypotheses(hypotheses_md)
+        report = check(texts, seen)
+        revised_md = hypotheses_md
+        if llm is not None:
+            report, revised = novelty.revise_covered(
+                report,
+                texts,
+                revise=partial(_differentiate_hypothesis, llm),
+                check=lambda new, found: check(new, [*seen, *found]),
+            )
+            for old, new in zip(texts, revised, strict=True):
+                revised_md = revised_md.replace(old, new, 1)
         (stage_dir / "novelty_report.json").write_text(
             json.dumps(report.to_dict(), indent=2, ensure_ascii=False), encoding="utf-8"
         )
         (stage_dir / "closest_work.md").write_text(report.to_markdown(), encoding="utf-8")
     except Exception:  # noqa: BLE001
         logger.warning("Novelty check failed (non-blocking)", exc_info=True)
-        return ()
+        return hypotheses_md, ()
     logger.info(
         "Novelty check: published overlap per hypothesis: %s (%d papers found)",
         ", ".join(v.overlap.value for v in report.verdicts) or "none checked",
         report.papers_found,
     )
-    return ("novelty_report.json", "closest_work.md")
+    return revised_md, _NOVELTY_FILES
 
 
 def _repair_hypothesis(
@@ -146,23 +170,55 @@ def _repair_hypothesis(
     issue_lines = "\n".join(
         f"- [{i.get('action', 'issue')}] {i.get('question', '')}" for i in hard_issues
     )
-    prompt = (
+    return _revise_hypothesis(
+        llm,
+        hypothesis_text,
         "A falsification critic raised the following hard issues with this "
         "research hypothesis. Revise the hypothesis to directly address "
         "each issue — narrow overclaimed scope, add missing preconditions, "
         "or make the claim falsifiable/testable as needed. Keep the "
         "revision concise and preserve the hypothesis's core intent where "
-        "the criticism allows it. Return ONLY the revised hypothesis text, "
-        "no preamble or explanation.\n\n"
-        f"Original hypothesis:\n{hypothesis_text}\n\n"
-        f"Critic issues:\n{issue_lines}"
+        "the criticism allows it.",
+        f"Critic issues:\n{issue_lines}",
+    )
+
+
+def _differentiate_hypothesis(llm: LLMClient, hypothesis_text: str, verdict: NoveltyVerdict) -> str:
+    """Revise a hypothesis that a published paper already covers."""
+    papers = "\n\n".join(
+        "\n".join(
+            [
+                m.paper.title,
+                *(f'- {verdict.claim.criteria[n - 1]}: "{q}"' for n, q in m.quotes.items()),
+            ]
+        )
+        for m in verdict.matches
+        if len(m.quotes) == len(verdict.claim.criteria)
+    )
+    return _revise_hypothesis(
+        llm,
+        hypothesis_text,
+        "Published work already covers this research hypothesis. Revise it so that "
+        "its main claim is one the papers below do not test: for example another "
+        "mechanism, condition or comparison. Rewording the same claim is not enough. "
+        "Stay on the topic, and keep the hypothesis falsifiable and testable with "
+        "similar means.",
+        wrap_untrusted(papers, "papers that cover the hypothesis"),
+    )
+
+
+def _revise_hypothesis(llm: LLMClient, hypothesis_text: str, task: str, reasons: str) -> str:
+    """*hypothesis_text* revised as *task* says, or unchanged if the call failed."""
+    prompt = (
+        f"{task} Return ONLY the revised hypothesis text, no preamble or explanation.\n\n"
+        f"Original hypothesis:\n{hypothesis_text}\n\n{reasons}"
     )
     try:
         resp = llm.chat([{"role": "user", "content": prompt}], max_tokens=8192)
         revised = resp.content.strip()
         return revised if revised else hypothesis_text
     except Exception:  # noqa: BLE001
-        logger.debug("E1: Hypothesis repair failed, keeping prior text", exc_info=True)
+        logger.debug("Hypothesis revision failed, keeping prior text", exc_info=True)
         return hypothesis_text
 
 
@@ -455,6 +511,10 @@ def _execute_hypothesis_gen(
     else:
         hypotheses_md = _default_hypotheses(config.research.topic)
 
+    # Before the critic, so that it judges the text stage 9 will read.
+    hypotheses_md, novelty_artifacts = _check_novelty(
+        stage_dir, run_dir, config, llm, hypotheses_md
+    )
     (stage_dir / "hypotheses.md").write_text(hypotheses_md, encoding="utf-8")
 
     # --- E1: Falsification gate (non-blocking — results recorded for stage 9) ---
@@ -608,8 +668,6 @@ def _execute_hypothesis_gen(
         json.dumps(_hypothesis_state, indent=2, ensure_ascii=False),
         encoding="utf-8",
     )
-
-    novelty_artifacts = _check_novelty(stage_dir, run_dir, config, llm, hypotheses_md)
 
     return StageResult(
         stage=Stage.HYPOTHESIS_GEN,

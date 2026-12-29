@@ -3,21 +3,22 @@ type: object
 cluster: literature
 universe: live
 status: verified
-verified: 2026-12-29 at b1ddcd2
+verified: 2026-12-29 at 4561a1f
 entity: berb/literature/novelty.py
 ---
 
 # Novelty check
 
-`berb/literature/novelty.py`, `check_novelty` answers one question per hypothesis: has a published paper already done this? Stage 8 calls it last (`berb/pipeline/stage_impls/_synthesis.py`, `_check_novelty`) and writes `novelty_report.json` for programs and `closest_work.md` for people.
+`berb/literature/novelty.py`, `check_novelty` answers one question per hypothesis: has a published paper already done this? Stage 8 calls it before the falsification critic (`berb/pipeline/stage_impls/_synthesis.py`, `_check_novelty`) and writes `novelty_report.json` for programs and `closest_work.md` for people.
 
-This card was checked with uncommitted edits to `berb/literature/novelty.py`, `berb/pipeline/stage_impls/_synthesis.py` and `berb/llm/rerank.py`.
+This card was checked with uncommitted edits to `berb/literature/novelty.py`, `berb/pipeline/_io_helpers.py`, `berb/pipeline/_prompt_helpers.py` and the stage files named below.
 
 ## Why this shape
 
 - The model reads, the code decides. A model copies the sentence that proves each criterion. `_verified_quotes` drops a quote that is not in the title or abstract, and `_overlap` derives the verdict from the quotes that remain.
 - Whole hypotheses have up to several hundred words, so matching them against abstracts found nothing. The check compares one-sentence claims instead.
-- Non-blocking: a crash is logged and stage 8 still succeeds. No stage reads the result yet.
+- Non-blocking: a crash is logged and stage 8 still succeeds.
+- Only `full` triggers a rewrite, because `partial` can rest on one criterion that many papers meet.
 
 ## Shape
 
@@ -35,6 +36,13 @@ This card was checked with uncommitted edits to `berb/literature/novelty.py`, `b
 
 Perplexity (`find_web_overlaps`) runs only if `perplexity.enabled`. Its reasons have no quote to check, so it can never give `full`.
 
+## Who uses the result
+
+- **Stage 8** rewrites a `full` hypothesis once (`revise_covered`) and checks the new text against the same papers plus a new search. It keeps the rewrite only if that check gives `partial` or `none`; otherwise the original stays `full`.
+- **Stages 9, 16 and 17** get `closest_work.md` in their prompt (`_build_context_preamble`, `include_closest_work`), wrapped as untrusted, with rules for each verdict. Stage 9 is also asked to use the closest method as a baseline.
+- **Stage 16** adds the quoted papers to its own copies of `candidates.jsonl` and `references.bib` (`berb/pipeline/stage_impls/_paper_writing.py`, `_merge_closest_work`), at most `CLOSEST_PAPERS` per hypothesis. A paper that only the web search named is not added, because nothing confirms that it exists.
+- The files are read from the directory of the current `hypotheses.md` (`_read_beside_hypotheses`), so a report on hypotheses that a PIVOT dropped is not used.
+
 ## Connected to
 
 - **joins:** [[search-cascade]], [[literature-stages]] (candidates input), stage 8.
@@ -43,8 +51,8 @@ Perplexity (`find_web_overlaps`) runs only if `perplexity.enabled`. Its reasons 
 
 ## If you change this
 
-- **Hits:** `tests/test_berb_novelty.py`. The check makes one model call plus one per hypothesis at the end of stage 8, which matters to tests that script the replies.
-- **Hits:** `_split_hypotheses`: the critic replaces the text it returns inside `hypotheses.md`, so the text must stay verbatim.
+- **Hits:** `tests/test_berb_novelty.py`. The check makes one model call plus one per hypothesis before the critic of stage 8, and up to three more per rewrite, which matters to tests that script the replies.
+- **Hits:** `_split_hypotheses`: the critic replaces the text it returns inside `hypotheses.md`, so the text must stay verbatim. The rewrite of a covered hypothesis relies on the same thing.
 - **Does not hit:** stage success; a failure here never fails stage 8.
 
 ## See

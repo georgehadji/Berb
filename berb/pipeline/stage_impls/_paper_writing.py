@@ -28,7 +28,8 @@ from berb.integrity.findings import Finding
 from berb.integrity.revision_guard import bracket_cite_keys
 from berb.literature import targeted as _tc
 from berb.literature.models import Paper
-from berb.literature.search import _normalise_title, search_papers
+from berb.literature.novelty import CLOSEST_PAPERS
+from berb.literature.search import _dicts_to_papers, _normalise_title, search_papers
 from berb.literature.verify import parse_bibtex_entries
 from berb.llm.client import LLMClient
 from berb.pipeline._domain import _detect_domain
@@ -47,6 +48,7 @@ from berb.pipeline._io_helpers import (
     TARGETED_MERGE_FILES,
     _find_prior_file,
     _is_archived_stage_path,
+    _read_beside_hypotheses,
     _stage_rank,
 )
 from berb.pipeline.contracts import StageContract
@@ -88,6 +90,7 @@ def _execute_paper_outline(
         include_analysis=True,
         include_decision=True,
         include_experiment_data=True,
+        include_closest_work=True,
     )
 
     # A --from-stage re-run must not leave an earlier merge: it would shadow
@@ -95,6 +98,7 @@ def _execute_paper_outline(
     for _stale in TARGETED_MERGE_FILES:
         (stage_dir / _stale).unlink(missing_ok=True)
     plan_result: tuple[_pp.PaperPlan, tuple[Finding, ...]] | None = None
+    closest_artifacts = _merge_closest_work(stage_dir, run_dir)
     targeted_artifacts: list[str] = []
     if llm is not None:
         _pm = prompts or PromptManager()
@@ -137,6 +141,7 @@ def _execute_paper_outline(
                         exc_info=True,
                     )
                     targeted, targeted_artifacts = _unmerged_targeted(stage_dir, targeted)
+                    closest_artifacts = _merge_closest_work(stage_dir, run_dir)
                 plan_result = (_with_cite_keys(plan_result[0], targeted), plan_result[1])
         if plan_result is not None:
             outline = plan_result[0].render_markdown()
@@ -167,7 +172,7 @@ def _execute_paper_outline(
     else:
         outline = _default_paper_outline(config.research.topic)
     (stage_dir / "outline.md").write_text(outline, encoding="utf-8")
-    artifacts = ["outline.md", *targeted_artifacts]
+    artifacts = ["outline.md", *dict.fromkeys([*targeted_artifacts, *closest_artifacts])]
     # A --from-stage re-run must not leave an earlier plan for stage 17 to read.
     for _stale in ("outline.json", "outline_findings.json"):
         (stage_dir / _stale).unlink(missing_ok=True)
@@ -193,14 +198,72 @@ def _execute_paper_outline(
     )
 
 
-def _pre_outline_text(run_dir: Path, name: str) -> str:
-    """Newest copy of *name* from a stage before 16.
+def _pre_draft_text(run_dir: Path, name: str) -> str:
+    """Newest copy of *name* up to stage 16, whose start removes its earlier merge.
 
-    A re-run must merge into stage 4's set, never into its own earlier merge
-    or into a later stage's copy (``_read_prior_artifact`` would find both).
+    ``_read_prior_artifact`` would also find a later stage's copy, or an archive
+    of stage 16.
     """
-    paths = [p for p in run_dir.glob(f"stage-*/{name}") if 0 <= _stage_rank(p)[0] < 16]
+    paths = [
+        p
+        for p in run_dir.glob(f"stage-*/{name}")
+        if 0 <= _stage_rank(p)[0] < 16 or p.parent.name == "stage-16"
+    ]
     return max(paths, key=_stage_rank).read_text(encoding="utf-8") if paths else ""
+
+
+def _known_papers(run_dir: Path) -> dict[str, str]:
+    """Citation key by normalised title, for every paper the draft can cite."""
+    known: dict[str, str] = {}
+    for row in _jsonl_rows(_pre_draft_text(run_dir, "candidates.jsonl")):
+        if row.get("title") and row.get("cite_key"):
+            known[_normalise_title(str(row["title"]))] = str(row["cite_key"])
+    for entry in parse_bibtex_entries(_pre_draft_text(run_dir, "references.bib")):
+        if entry.get("title") and entry.get("key"):
+            known.setdefault(_normalise_title(entry["title"]), entry["key"])
+    return known
+
+
+def _write_merged(stage_dir: Path, run_dir: Path, papers: Sequence[Paper]) -> list[str]:
+    """Add *papers* to the set the draft can cite. Returns the files written."""
+    for name, merge in (
+        ("candidates.jsonl", _tc.merge_candidates),
+        ("references.bib", _tc.merge_bibtex),
+    ):
+        merged = merge(_pre_draft_text(run_dir, name), papers)
+        (stage_dir / name).write_text(merged, encoding="utf-8")
+    return ["candidates.jsonl", "references.bib"]
+
+
+def _merge_closest_work(stage_dir: Path, run_dir: Path) -> list[str]:
+    """Make the papers closest to the hypotheses citable: stage 8 may have found them itself."""
+    try:
+        report = json.loads(_read_beside_hypotheses(run_dir, "novelty_report.json") or "{}")
+        # A paper without a quote comes from a web search, and may not exist.
+        papers = _dicts_to_papers(
+            [
+                match["paper"]
+                for hypothesis in report.get("hypotheses", [])
+                for match in [m for m in hypothesis["matches"] if m["quotes"]][:CLOSEST_PAPERS]
+            ]
+        )
+        known = _known_papers(run_dir)
+        new: list[Paper] = []
+        for paper in papers:
+            title = _normalise_title(paper.title)
+            if title in known:
+                continue
+            if paper.cite_key in known.values():
+                logger.warning("Stage 16: %r not citable, its key is taken", paper.title)
+                continue
+            known[title] = paper.cite_key
+            new.append(paper)
+        return _write_merged(stage_dir, run_dir, new) if new else []
+    except Exception:  # noqa: BLE001 - optional; the draft can cite stage 4's papers
+        logger.warning("Stage 16: merging the closest work failed", exc_info=True)
+        for name in ("candidates.jsonl", "references.bib"):  # no half-written merge
+            (stage_dir / name).unlink(missing_ok=True)
+        return []
 
 
 def _resolve_citation_hints(
@@ -214,13 +277,6 @@ def _resolve_citation_hints(
     hints = [h for s in plan.sections for h in s.citation_hints]
     if not hints:
         return ()
-    existing: dict[str, str] = {}
-    for row in _jsonl_rows(_pre_outline_text(run_dir, "candidates.jsonl")):
-        if row.get("title") and row.get("cite_key"):
-            existing[_normalise_title(str(row["title"]))] = str(row["cite_key"])
-    for entry in parse_bibtex_entries(_pre_outline_text(run_dir, "references.bib")):
-        if entry.get("title") and entry.get("key"):
-            existing.setdefault(_normalise_title(entry["title"]), entry["key"])
 
     def propose_titles(batch: Sequence[_pp.CitationHint]) -> list[str | None]:
         from berb.utils.json_parse import parse_llm_json
@@ -263,7 +319,7 @@ def _resolve_citation_hints(
         hints,
         propose_titles=propose_titles,
         search=search,
-        existing=existing,
+        existing=_known_papers(run_dir),
         max_hints=config.writing.targeted_citations.max_hints,
     )
     logger.info(
@@ -304,15 +360,7 @@ def _write_targeted(
     papers = [r.paper for r in results if r.paper is not None]
     if not papers:
         return ["targeted_citations.json"]
-    (stage_dir / "candidates.jsonl").write_text(
-        _tc.merge_candidates(_pre_outline_text(run_dir, "candidates.jsonl"), papers),
-        encoding="utf-8",
-    )
-    (stage_dir / "references.bib").write_text(
-        _tc.merge_bibtex(_pre_outline_text(run_dir, "references.bib"), papers),
-        encoding="utf-8",
-    )
-    return ["targeted_citations.json", "candidates.jsonl", "references.bib"]
+    return ["targeted_citations.json", *_write_merged(stage_dir, run_dir, papers)]
 
 
 def _unmerged_targeted(
@@ -1970,6 +2018,7 @@ def _execute_paper_draft(
         include_hypotheses=True,
         include_analysis=True,
         include_experiment_data=True,  # WS-5.1: inject real experiment data
+        include_closest_work=True,
     )
 
     # BUG-222: Read PROMOTED BEST experiment_summary for the paper prompt.

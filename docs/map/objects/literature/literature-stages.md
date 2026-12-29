@@ -46,7 +46,7 @@ It reads the shortlist in batches of 5, skips a batch that fails, removes duplic
 ## Connected to
 
 - **owns:** the candidate ladder and the `real_search` flag.
-- **joins:** [[search-cascade]], [[pdf-ingestor]], [[advisory-screens]], [[executor]] (output validation), and stage 16, which may look up missing papers and write merged copies of these files (`berb/literature/targeted.py`, `resolve_hints`, behind `writing.targeted_citations.enabled`).
+- **joins:** [[search-cascade]], [[pdf-ingestor]], [[advisory-screens]], [[executor]] (output validation), and stage 16, which writes merged copies of these files: with the papers closest to the hypotheses ([[novelty]]), and with missing papers it looked up (`berb/literature/targeted.py`, `resolve_hints`, behind `writing.targeted_citations.enabled`).
 - **looks-like-but-is-not:** `berb/pipeline/optimization_integration/literature_integration.py` (parked).
 
 ## If you change this

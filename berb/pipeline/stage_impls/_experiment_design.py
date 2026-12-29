@@ -168,7 +168,14 @@ def _execute_experiment_design(
     prompts: PromptManager | None = None,
 ) -> StageResult:
     hypotheses = _read_prior_artifact(run_dir, "hypotheses.md") or ""
-    preamble = _build_context_preamble(config, run_dir, include_goal=True, include_hypotheses=True)
+    preamble = _build_context_preamble(
+        config, run_dir, include_goal=True, include_hypotheses=True, include_closest_work=True
+    )
+    if "### Closest Published Work" in preamble:
+        preamble += (
+            "\nInclude the method of the closest of these papers as a baseline, named after "
+            "it, if it can be run within this experiment's time budget and libraries."
+        )
 
     # P2-03: feed the corpus Berb itself retrieved into the baseline choice.
     # Previously this context preamble loaded only goal.md + hypotheses.md —
