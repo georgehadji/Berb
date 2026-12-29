@@ -4,6 +4,10 @@ subprocess spawns — not left to the caller to remember to validate."""
 
 from __future__ import annotations
 
+import os
+import subprocess
+import sys
+import time
 from pathlib import Path
 from unittest.mock import patch
 
@@ -11,14 +15,14 @@ import pytest
 
 from berb.config import DockerSandboxConfig
 from berb.experiment.docker_sandbox import DockerSandbox
-from berb.experiment.sandbox import ExperimentSandbox, SandboxConfig
+from berb.experiment.sandbox import ExperimentSandbox, SandboxConfig, _run_with_timeout
 
 _MALICIOUS = "import os\nos.system('rm -rf /')"
 _SAFE = "print('hello')"
 
 
 class TestExperimentSandboxGate:
-    @patch("berb.experiment.sandbox.subprocess.run")
+    @patch("berb.experiment.sandbox._run_with_timeout")
     def test_run_rejects_malicious_code_without_spawning(self, mock_run, tmp_path: Path):
         sandbox = ExperimentSandbox(SandboxConfig(), tmp_path / "work")
         result = sandbox.run(_MALICIOUS)
@@ -27,7 +31,7 @@ class TestExperimentSandboxGate:
         assert "security validation" in result.stderr.lower()
         mock_run.assert_not_called()
 
-    @patch("berb.experiment.sandbox.subprocess.run")
+    @patch("berb.experiment.sandbox._run_with_timeout")
     def test_run_allows_safe_code(self, mock_run, tmp_path: Path):
         from subprocess import CompletedProcess
 
@@ -38,7 +42,7 @@ class TestExperimentSandboxGate:
         assert result.returncode == 0
         mock_run.assert_called_once()
 
-    @patch("berb.experiment.sandbox.subprocess.run")
+    @patch("berb.experiment.sandbox._run_with_timeout")
     def test_run_project_rejects_malicious_file_without_spawning(self, mock_run, tmp_path: Path):
         project_dir = tmp_path / "project"
         project_dir.mkdir()
@@ -97,16 +101,14 @@ class TestSubprocessEnvStripping:
 
     def test_spawn_sites_use_the_sanitised_env(self, tmp_path: Path, monkeypatch):
         """The helper is only a control if the sandbox actually passes it."""
-        from subprocess import CompletedProcess
-
         monkeypatch.setenv("MY_SERVICE_API_KEY", "sk-super-secret-value")
         captured: dict[str, dict[str, str]] = {}
 
-        def _fake_run(cmd, **kwargs):
-            captured["env"] = kwargs.get("env") or {}
-            return CompletedProcess(args=[], returncode=0, stdout="ok\n", stderr="")
+        def _fake_popen(cmd, **kwargs):
+            captured["env"] = kwargs["env"]
+            raise OSError("not started")
 
-        with patch("berb.experiment.sandbox.subprocess.run", side_effect=_fake_run):
+        with patch("berb.experiment.sandbox.subprocess.Popen", side_effect=_fake_popen):
             ExperimentSandbox(SandboxConfig(), tmp_path / "work").run(_SAFE)
 
         assert "MY_SERVICE_API_KEY" not in captured["env"]
@@ -117,7 +119,7 @@ class TestRejectedReasonField:
     the typed `rejected_reason` sentinel, not just returncode==-1, so
     callers can distinguish it from a crashed experiment."""
 
-    @patch("berb.experiment.sandbox.subprocess.run")
+    @patch("berb.experiment.sandbox._run_with_timeout")
     def test_experiment_sandbox_run_sets_rejected_reason(self, mock_run, tmp_path: Path):
         sandbox = ExperimentSandbox(SandboxConfig(), tmp_path / "work")
         result = sandbox.run(_MALICIOUS)
@@ -125,7 +127,7 @@ class TestRejectedReasonField:
         assert result.rejected_reason is not None
         assert "security validation" in result.rejected_reason.lower()
 
-    @patch("berb.experiment.sandbox.subprocess.run")
+    @patch("berb.experiment.sandbox._run_with_timeout")
     def test_experiment_sandbox_safe_run_leaves_rejected_reason_none(
         self, mock_run, tmp_path: Path
     ):
@@ -150,7 +152,7 @@ class TestRequirementsTxtGate:
     separate code-execution channel (pip runs arbitrary setup.py, honors
     VCS/URL/editable installs) the .py scan never covers on its own."""
 
-    @patch("berb.experiment.sandbox.subprocess.run")
+    @patch("berb.experiment.sandbox._run_with_timeout")
     def test_experiment_sandbox_rejects_vcs_install(self, mock_run, tmp_path: Path):
         project_dir = tmp_path / "project"
         project_dir.mkdir()
@@ -166,7 +168,7 @@ class TestRequirementsTxtGate:
         assert "requirements.txt" in result.stderr.lower()
         mock_run.assert_not_called()
 
-    @patch("berb.experiment.sandbox.subprocess.run")
+    @patch("berb.experiment.sandbox._run_with_timeout")
     def test_experiment_sandbox_allows_plain_requirements(self, mock_run, tmp_path: Path):
         from subprocess import CompletedProcess
 
@@ -349,3 +351,28 @@ class TestDockerSandboxGate:
         assert result.returncode == -1
         assert "security validation" in result.stderr.lower()
         mock_run.assert_not_called()
+
+
+def test_timeout_stops_worker_processes(tmp_path: Path):
+    """Workers hold the output pipes: the run must end on time and leave none."""
+    beat = tmp_path / "beat"
+    worker = (
+        f"import time\nwhile True:\n    open({str(beat)!r}, 'a').write('x')\n    time.sleep(0.1)"
+    )
+    script = (
+        "import subprocess, sys, time\n"
+        f"p = subprocess.Popen([sys.executable, '-c', {worker!r}])\n"
+        "print('primary_metric: 0.5', flush=True)\n"
+        "time.sleep(20)\n"
+        "p.kill()\n"
+    )
+    start = time.monotonic()
+    with pytest.raises(subprocess.TimeoutExpired) as caught:
+        _run_with_timeout(
+            [sys.executable, "-c", script], timeout_sec=4, cwd=tmp_path, env=dict(os.environ)
+        )
+    assert time.monotonic() - start < 15
+    assert "primary_metric: 0.5" in caught.value.stdout
+    size = beat.stat().st_size
+    time.sleep(0.5)
+    assert beat.stat().st_size == size

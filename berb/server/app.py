@@ -12,7 +12,7 @@ from fastapi.middleware.cors import CORSMiddleware
 from fastapi.staticfiles import StaticFiles
 
 from berb.config import RCConfig
-from berb.server.middleware.auth import TokenAuthMiddleware
+from berb.server.middleware.auth import OriginCheckMiddleware, TokenAuthMiddleware
 from berb.server.websocket.manager import ConnectionManager
 
 logger = logging.getLogger(__name__)
@@ -68,6 +68,9 @@ def create_app(
     # --- Token auth ---
     if config.server.auth_token:
         app.add_middleware(TokenAuthMiddleware, token=config.server.auth_token)
+
+    # --- Cross-site requests ---
+    app.add_middleware(OriginCheckMiddleware, allowed_origins=_origins)
 
     # --- WebSocket manager ---
     event_manager = ConnectionManager()

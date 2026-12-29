@@ -811,3 +811,50 @@ class TestPerformance:
 
         # Should append 100 events in < 0.1 seconds
         assert elapsed < 0.1
+
+
+class TestBreakerPerModel:
+    """An unavailable model must not stop its fallback from being called."""
+
+    @staticmethod
+    def _client(monkeypatch, down: set[str], chain: list[str]):
+        import email.message
+        import io
+        import urllib.error
+
+        from berb.llm.client import LLMConfig, LLMResponse
+
+        client = LLMClient(
+            LLMConfig(
+                base_url="http://llm.test",
+                api_key="k",
+                primary_model=chain[0],
+                fallback_models=chain[1:],
+                retry_base_delay=0.01,
+            )
+        )
+
+        def raw_call(model, *args, **kwargs):
+            if model in down:
+                raise urllib.error.HTTPError(
+                    "http://llm.test", 503, "down", email.message.Message(), io.BytesIO(b"")
+                )
+            return LLMResponse(content="ok", model=model)
+
+        monkeypatch.setattr(client, "_raw_call", raw_call)
+        return client
+
+    def test_parallel_calls_reach_the_fallback(self, monkeypatch):
+        from concurrent.futures import ThreadPoolExecutor
+
+        client = self._client(monkeypatch, {"down"}, ["down", "healthy"])
+        with ThreadPoolExecutor(3) as pool:
+            answers = list(
+                pool.map(lambda _: client.chat([{"role": "user", "content": "x"}]).model, range(6))
+            )
+        assert answers == ["healthy"] * 6
+        assert client.get_circuit_breaker_status()["state"] == "open"
+
+    def test_third_model_is_tried_when_two_are_down(self, monkeypatch):
+        client = self._client(monkeypatch, {"a", "b"}, ["a", "b", "c"])
+        assert client.chat([{"role": "user", "content": "x"}]).model == "c"
