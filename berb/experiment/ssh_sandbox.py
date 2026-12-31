@@ -28,6 +28,8 @@ from berb.experiment.sandbox import (
 
 logger = logging.getLogger(__name__)
 
+_NO_ISOLATION = "WARNING: unshare not permitted, running without network isolation"
+
 
 def _remote_time_limit(timeout_sec: int | None) -> str:
     """Prefix that stops the remote process itself; ending ssh leaves it running."""
@@ -281,6 +283,13 @@ class SshRemoteSandbox:
 
         timed_out = result.timed_out or (result.returncode != 0 and elapsed >= timeout_sec)
 
+        if _NO_ISOLATION in result.stderr:
+            logger.warning(
+                "%s does not allow network isolation: the experiment ran with network access. "
+                "Set experiment.ssh_remote.use_docker to isolate it.",
+                cfg.host,
+            )
+
         # 5. Parse metrics from stdout
         metrics = parse_metrics(result.stdout)
 
@@ -318,7 +327,7 @@ class SshRemoteSandbox:
         # 2. unshare --net — drops network access (Linux only). It needs root, or
         #    a user namespace (-r), and either may be forbidden, so try it first.
         # 3. If neither works, still runs with HOME override but
-        #    logs a warning so the user knows network isolation is missing.
+        #    prints a warning, which _execute() passes on to the user.
         env = f"HOME={rd} {gpu_env}{_remote_time_limit(timeout_sec)}"
         return (
             f"cd {rd} && "
@@ -327,7 +336,7 @@ class SshRemoteSandbox:
             f"elif unshare -r --net true 2>/dev/null; then "
             f"{env}unshare -r --net {py} -u {ep}; "
             f"else "
-            f"echo 'WARNING: unshare not available, running without network isolation' >&2; "
+            f"echo '{_NO_ISOLATION}' >&2; "
             f"{env}{py} -u {ep}; "
             f"fi"
         )
@@ -351,6 +360,8 @@ class SshRemoteSandbox:
             "run",
             "--rm",
             "--init",  # forwards the time limit's signal to Python
+            "--user",  # the owner of the mounted folder, so the experiment can write to it
+            '"$(id -u):$(id -g)"',
             "-v",
             f"{shlex.quote(remote_dir)}:/workspace",
             "-w",
@@ -366,8 +377,9 @@ class SshRemoteSandbox:
             f"--shm-size={cfg.docker_shm_size_mb}m",
         ]
 
-        # Network isolation
-        if cfg.docker_network_policy == "none":
+        # Network isolation. Cutting the network after setup is not supported here;
+        # config validation rejects those policies, and anything but "full" is isolated.
+        if cfg.docker_network_policy != "full":
             parts.extend(["--network", "none"])
 
         # GPU passthrough
@@ -378,9 +390,15 @@ class SshRemoteSandbox:
             # Try to pass all GPUs; fails gracefully if none available
             parts.extend(["--gpus", "all"])
 
-        # The default image's own entrypoint takes a script name, not a command.
-        parts.extend(["--entrypoint", "python3", shlex.quote(cfg.docker_image)])
-        parts.extend(["-u", shlex.quote(entry_point)])
+        # Berb's own entrypoint takes a script name, not a command. Every entrypoint
+        # is kept: it may install requirements or activate an environment.
+        image = shlex.quote(cfg.docker_image)
+        parts.append(image)
+        parts.append(
+            f"$(docker image inspect -f '{{{{.Config.Entrypoint}}}}' {image} 2>/dev/null"
+            " | grep -q rc-entrypoint || echo python3 -u)"
+        )
+        parts.append(shlex.quote(entry_point))
 
         return _remote_time_limit(timeout_sec) + " ".join(parts)
 

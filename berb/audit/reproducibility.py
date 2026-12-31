@@ -30,19 +30,26 @@ from pydantic import BaseModel, Field
 
 logger = logging.getLogger(__name__)
 
-_SECRET_FIELD_RE = re.compile(r"(?:api_?key|token|secret|password)$", re.IGNORECASE)
+# "target" is notifications.target: whoever has a webhook URL can post to it.
+_SECRET_FIELD_RE = re.compile(r"(?:api_?key|token|secret|password)$|^target$", re.IGNORECASE)
+# https://user:token@host, up to the last "@" before the path
+_URL_LOGIN_RE = re.compile(r"(?<=://)[^/\s]+@")
+# ?api_key=..., and "export HF_TOKEN=..." in setup commands
+_SECRET_VALUE_RE = re.compile(
+    r"((?:key|token|secret|password|\bsig)=[\"']?)[^\s&\"']+", re.IGNORECASE
+)
 
 
 def _without_secrets(value: Any, name: str = "") -> Any:
     """Copy of JSON data with its credentials blanked; deliverables are for sharing."""
     if isinstance(value, dict):
-        return {k: _without_secrets(v, k) for k, v in value.items()}
-    if isinstance(value, list):
+        return {k: _without_secrets(v, str(k)) for k, v in value.items()}
+    if isinstance(value, (list, tuple)):
         return [_without_secrets(v, name) for v in value]
     if isinstance(value, str):
         if _SECRET_FIELD_RE.search(name):
             return ""
-        return re.sub(r"(?<=://)[^/@\s]+@", "", value)  # https://user:token@host
+        return _SECRET_VALUE_RE.sub(r"\1", _URL_LOGIN_RE.sub("", value))
     return value
 
 
@@ -493,7 +500,7 @@ This log documents the key research decisions made during the automated pipeline
         metadata = {
             "run_id": self.run_id,
             "created_at": datetime.now(UTC).isoformat(),
-            "config": config,
+            "config": _without_secrets(config),
             "paper": {
                 "title": paper.get("title", ""),
                 "abstract": paper.get("abstract", ""),

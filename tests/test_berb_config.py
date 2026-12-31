@@ -596,3 +596,12 @@ def test_acp_permission_mode_rejects_a_typo():
 
 def test_webhook_without_target_is_fine_when_messages_are_off():
     assert _check(_w8(notifications={"channel": "webhook"})).ok
+
+
+@pytest.mark.parametrize(
+    ("policy", "ok"), [("setup_only", False), ("pip_only", False), ("none", True), ("full", True)]
+)
+def test_ssh_docker_rejects_network_policies_it_cannot_enforce(policy, ok):
+    ssh = {"host": "h", "use_docker": True, "docker_network_policy": policy}
+    result = _check(_w8(experiment={"mode": "ssh_remote", "ssh_remote": ssh}))
+    assert any("docker_network_policy" in e for e in result.errors) is not ok
