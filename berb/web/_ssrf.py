@@ -43,7 +43,8 @@ def check_url_ssrf(url: str) -> str | None:
             return f"Cannot resolve hostname (SSRF check requires successful DNS resolution): {hostname}"
     # Every address counts: the connection falls back to the next one on failure.
     if any(
-        addr.is_private
+        not addr.is_global  # also shared space (100.64.0.0/10): cloud metadata, VPN hosts
+        or addr.is_private
         or addr.is_loopback
         or addr.is_link_local
         or addr.is_reserved

@@ -9,7 +9,9 @@ docstring on write_reproducibility_files.
 
 from __future__ import annotations
 
+import dataclasses
 import json
+from pathlib import Path
 
 from berb.audit.reproducibility import git_commit_sha, write_reproducibility_files
 
@@ -62,3 +64,37 @@ def test_metadata_config_survives_unserializable_values() -> None:
 def test_git_commit_sha_returns_str_or_none() -> None:
     sha = git_commit_sha()
     assert sha is None or (isinstance(sha, str) and len(sha) == 40)
+
+
+def test_metadata_holds_no_credentials(tmp_path) -> None:
+    secret = "test-SECRET-VALUE"
+    write_reproducibility_files(
+        tmp_path,
+        "r",
+        {
+            "a": ({"auth_token": secret, "api_key_env": "OPENAI_API_KEY", "max_tokens": 5},),
+            "api_keys": {"backup_api_key": [secret]},
+            "git_url": f"https://git:{secret}@git.overleaf.com/1",
+        },
+    )
+    text = (tmp_path / "metadata.json").read_text(encoding="utf-8")
+    assert secret not in text
+    config = json.loads(text)["config"]
+    assert config["a"] == [{"auth_token": "", "api_key_env": "OPENAI_API_KEY", "max_tokens": 5}]
+    assert config["git_url"] == "https://git.overleaf.com/1"
+
+
+def test_packaged_run_holds_no_api_key(tmp_path) -> None:
+    """The whole path: a key written directly in the config, then the deliverables folder."""
+    from berb.config import RCConfig
+    from berb.pipeline.packaging import package_deliverables
+
+    secret = "test-SECRET-VALUE"
+    cfg = RCConfig.load(Path("config.berb.yaml"), check_paths=False)
+    cfg = dataclasses.replace(cfg, llm=dataclasses.replace(cfg.llm, api_key=secret))
+    (tmp_path / "stage-22").mkdir()
+    (tmp_path / "stage-22" / "paper.tex").write_text("x", encoding="utf-8")
+    dest = package_deliverables(tmp_path, "rc-1", cfg)
+    files = [f for f in dest.rglob("*") if f.is_file()]
+    assert dest / "metadata.json" in files
+    assert not [f.name for f in files if secret.encode() in f.read_bytes()]

@@ -483,6 +483,16 @@ class TestCodeGenAgent:
 
 
 class TestRendererAgent:
+    def test_script_sees_no_api_key(self, tmp_path, monkeypatch):
+        from berb.agents.figure_agent.renderer import RendererAgent
+
+        monkeypatch.setenv("OPENAI_API_KEY", "test-SECRET-VALUE")
+        script = "import os\nopen('leak.txt','w').write(os.environ.get('OPENAI_API_KEY',''))\n"
+        RendererAgent(None, use_docker=False).execute(
+            {"scripts": [{"figure_id": "f", "script": script}], "output_dir": str(tmp_path)}
+        )
+        assert (tmp_path / "leak.txt").read_text() == ""
+
     def test_render_simple_script(self, tmp_path):
         from berb.agents.figure_agent.renderer import RendererAgent
 

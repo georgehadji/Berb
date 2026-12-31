@@ -15,7 +15,12 @@ import pytest
 
 from berb.config import DockerSandboxConfig
 from berb.experiment.docker_sandbox import DockerSandbox
-from berb.experiment.sandbox import ExperimentSandbox, SandboxConfig, _run_with_timeout
+from berb.experiment.sandbox import (
+    ExperimentSandbox,
+    SandboxConfig,
+    _run_with_timeout,
+    safe_subprocess_env,
+)
 
 _MALICIOUS = "import os\nos.system('rm -rf /')"
 _SAFE = "print('hello')"
@@ -376,3 +381,22 @@ def test_timeout_stops_worker_processes(tmp_path: Path):
     size = beat.stat().st_size
     time.sleep(0.5)
     assert beat.stat().st_size == size
+
+
+@pytest.mark.parametrize(
+    ("code", "expected"),
+    [
+        ('print("a \u2192 b \u00b1")', "a \u2192 b \u00b1"),
+        ("from pathlib import Path\nprint(Path.home())", str(Path.home())),
+    ],
+)
+def test_child_can_print_unicode_and_find_home(tmp_path: Path, code, expected):
+    sandbox = ExperimentSandbox(SandboxConfig(python_path=sys.executable), tmp_path)
+    result = sandbox.run(code, timeout_sec=60)
+    assert result.returncode == 0, result.stderr[-200:]
+    assert result.stdout.strip() == expected
+
+
+def test_child_environment_hides_keys(monkeypatch):
+    monkeypatch.setenv("OPENAI_API_KEY", "x")
+    assert "OPENAI_API_KEY" not in safe_subprocess_env()

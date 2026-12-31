@@ -29,6 +29,13 @@ from berb.experiment.sandbox import (
 logger = logging.getLogger(__name__)
 
 
+def _remote_time_limit(timeout_sec: int | None) -> str:
+    """Prefix that stops the remote process itself; ending ssh leaves it running."""
+    if not timeout_sec:
+        return ""
+    return f"$(command -v timeout >/dev/null && echo timeout -k 10 {int(timeout_sec)}) "
+
+
 class SshRemoteSandbox:
     """Execute experiment code on a remote machine via SSH.
 
@@ -258,18 +265,21 @@ class SshRemoteSandbox:
             exec_cmd = self._build_docker_exec_cmd(
                 remote_dir,
                 entry_point=entry_point,
+                timeout_sec=timeout_sec,
             )
         else:
             exec_cmd = self._build_bare_exec_cmd(
                 remote_dir,
                 entry_point=entry_point,
+                timeout_sec=timeout_sec,
             )
 
+        # The remote side stops the run; ssh waits a little longer to collect its output.
         start = time.monotonic()
-        result = self._ssh_run(exec_cmd, timeout_sec=timeout_sec)
+        result = self._ssh_run(exec_cmd, timeout_sec=timeout_sec + 20)
         elapsed = time.monotonic() - start
 
-        timed_out = result.timed_out
+        timed_out = result.timed_out or (result.returncode != 0 and elapsed >= timeout_sec)
 
         # 5. Parse metrics from stdout
         metrics = parse_metrics(result.stdout)
@@ -291,6 +301,7 @@ class SshRemoteSandbox:
         remote_dir: str,
         *,
         entry_point: str,
+        timeout_sec: int | None = None,
     ) -> str:
         """Build command to run Python directly on remote host (with basic sandboxing)."""
         cfg = self.config
@@ -304,20 +315,20 @@ class SshRemoteSandbox:
 
         # Security layers:
         # 1. HOME override — prevents reading ~/.ssh, ~/.bashrc, etc.
-        # 2. unshare --net — drops network access (Linux only).
-        # 3. If unshare unavailable, still runs with HOME override but
+        # 2. unshare --net — drops network access (Linux only). It needs root, or
+        #    a user namespace (-r), and either may be forbidden, so try it first.
+        # 3. If neither works, still runs with HOME override but
         #    logs a warning so the user knows network isolation is missing.
+        env = f"HOME={rd} {gpu_env}{_remote_time_limit(timeout_sec)}"
         return (
             f"cd {rd} && "
-            f"if command -v unshare >/dev/null 2>&1; then "
-            f"HOME={rd} "
-            f"{gpu_env}"
-            f"unshare --net {py} -u {ep}; "
+            f"if unshare --net true 2>/dev/null; then "
+            f"{env}unshare --net {py} -u {ep}; "
+            f"elif unshare -r --net true 2>/dev/null; then "
+            f"{env}unshare -r --net {py} -u {ep}; "
             f"else "
             f"echo 'WARNING: unshare not available, running without network isolation' >&2; "
-            f"HOME={rd} "
-            f"{gpu_env}"
-            f"{py} -u {ep}; "
+            f"{env}{py} -u {ep}; "
             f"fi"
         )
 
@@ -326,6 +337,7 @@ class SshRemoteSandbox:
         remote_dir: str,
         *,
         entry_point: str,
+        timeout_sec: int | None = None,
     ) -> str:
         """Build command to run inside a Docker container on the remote host.
 
@@ -338,6 +350,7 @@ class SshRemoteSandbox:
             "docker",
             "run",
             "--rm",
+            "--init",  # forwards the time limit's signal to Python
             "-v",
             f"{shlex.quote(remote_dir)}:/workspace",
             "-w",
@@ -365,10 +378,11 @@ class SshRemoteSandbox:
             # Try to pass all GPUs; fails gracefully if none available
             parts.extend(["--gpus", "all"])
 
-        parts.append(shlex.quote(cfg.docker_image))
-        parts.extend(["python3", "-u", shlex.quote(entry_point)])
+        # The default image's own entrypoint takes a script name, not a command.
+        parts.extend(["--entrypoint", "python3", shlex.quote(cfg.docker_image)])
+        parts.extend(["-u", shlex.quote(entry_point)])
 
-        return " ".join(parts)
+        return _remote_time_limit(timeout_sec) + " ".join(parts)
 
     def _ssh_run(self, command: str, *, timeout_sec: int | None = None) -> _SshResult:
         """Execute a command on the remote host via ssh."""

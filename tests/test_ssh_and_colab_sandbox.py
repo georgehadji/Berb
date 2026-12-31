@@ -5,6 +5,10 @@ from __future__ import annotations
 
 import gc
 import json
+import os
+import shlex
+import shutil
+import subprocess
 import time
 from pathlib import Path
 from unittest import mock
@@ -588,3 +592,56 @@ class TestAcpWeakrefCleanup:
         a.close.assert_called_once()
         b.close.assert_called_once()
         assert len(ACPClient._live_instances) == 0
+
+
+# ── Commands sent to the SSH host ──────────────────────────────────────
+
+BASH = shutil.which("bash") if os.name != "nt" else r"C:\Program Files\Git\bin\bash.exe"
+
+
+@pytest.mark.skipif(not BASH or not Path(BASH).exists(), reason="needs bash")
+def test_ssh_bare_runs_when_unshare_not_permitted(tmp_path):
+    """unshare exists but the account is not root (the usual SSH login)."""
+    sb = SshRemoteSandbox(SshRemoteConfig(host="h"), tmp_path)
+    cmd = sb._build_bare_exec_cmd(tmp_path.as_posix(), entry_point="main.py")
+    fake = 'unshare() { echo "unshare: unshare failed: Operation not permitted" >&2; return 1; }; python3() { echo ran; }; '
+    cp = subprocess.run([BASH, "-c", fake + cmd], capture_output=True, text=True, timeout=60)
+    assert "ran" in cp.stdout, cp.stderr
+
+
+def test_ssh_time_limit_applies_on_remote(tmp_path, monkeypatch):
+    sent = []
+
+    def fake_run(cmd, **kw):
+        sent.append(cmd[-1])
+        if cmd[0] == "ssh" and "main.py" in cmd[-1] and cmd[0] != "scp":
+            raise subprocess.TimeoutExpired(cmd, kw["timeout"])
+        return subprocess.CompletedProcess(cmd, 0, "", "")
+
+    monkeypatch.setattr(subprocess, "run", fake_run)
+    r = SshRemoteSandbox(SshRemoteConfig(host="h"), tmp_path).run("print(1)", timeout_sec=5)
+    assert r.timed_out
+    assert any("timeout " in c or "kill" in c for c in sent), sent
+
+
+def test_ssh_docker_bypasses_the_image_entry_point(tmp_path):
+    """The default image's entrypoint.sh would take ``python3`` as the script name."""
+    sb = SshRemoteSandbox(SshRemoteConfig(host="h", use_docker=True), tmp_path)
+    parts = shlex.split(sb._build_docker_exec_cmd("/tmp/x/rc-1", entry_point="main.py"))
+    image = parts.index(sb.config.docker_image)
+    assert parts[parts.index("--entrypoint") + 1] == "python3"
+    assert parts.index("--entrypoint") < image and parts[image + 1 :] == ["-u", "main.py"]
+
+
+@pytest.mark.skipif(not BASH or not Path(BASH).exists(), reason="needs bash")
+def test_ssh_time_limit_stops_the_process(tmp_path):
+    slow = tmp_path / "slow.sh"
+    slow.write_text("#!/bin/sh\nexec sleep 20\n", newline="\n")
+    slow.chmod(0o755)
+    sb = SshRemoteSandbox(SshRemoteConfig(host="h", remote_python=slow.as_posix()), tmp_path)
+    cmd = sb._build_bare_exec_cmd(tmp_path.as_posix(), entry_point="main.py", timeout_sec=1)
+    probe = subprocess.run([BASH, "-c", "command -v timeout"], capture_output=True)
+    if probe.returncode:
+        pytest.skip("no timeout command")
+    cp = subprocess.run([BASH, "-c", cmd], capture_output=True, text=True, timeout=15)
+    assert cp.returncode == 124, cp

@@ -20,6 +20,7 @@ from __future__ import annotations
 
 import json
 import logging
+import re
 import subprocess
 from datetime import UTC, datetime
 from pathlib import Path
@@ -28,6 +29,21 @@ from typing import Any
 from pydantic import BaseModel, Field
 
 logger = logging.getLogger(__name__)
+
+_SECRET_FIELD_RE = re.compile(r"(?:api_?key|token|secret|password)$", re.IGNORECASE)
+
+
+def _without_secrets(value: Any, name: str = "") -> Any:
+    """Copy of JSON data with its credentials blanked; deliverables are for sharing."""
+    if isinstance(value, dict):
+        return {k: _without_secrets(v, k) for k, v in value.items()}
+    if isinstance(value, list):
+        return [_without_secrets(v, name) for v in value]
+    if isinstance(value, str):
+        if _SECRET_FIELD_RE.search(name):
+            return ""
+        return re.sub(r"(?<=://)[^/@\s]+@", "", value)  # https://user:token@host
+    return value
 
 
 def git_commit_sha() -> str | None:
@@ -105,7 +121,7 @@ COPY . .
         "run_id": run_id,
         "generated": datetime.now(UTC).isoformat(timespec="seconds"),
         "git_commit": git_commit_sha() or "unknown",
-        "config": json.loads(json.dumps(config, default=str)),
+        "config": _without_secrets(json.loads(json.dumps(config, default=str))),
     }
     (output_dir / "metadata.json").write_text(json.dumps(metadata, indent=2), encoding="utf-8")
     written.append("metadata.json")
