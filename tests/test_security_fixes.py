@@ -629,6 +629,18 @@ class TestSSRFFailClosed:
         assert check_url_ssrf("http://127.0.0.1:8080/") is not None
         assert check_url_ssrf("http://169.254.169.254/latest/meta-data") is not None
 
+    def test_shared_address_space_is_blocked(self):
+        """100.64.0.0/10 is not "private" to ipaddress, but holds a cloud metadata host."""
+        from berb.web._ssrf import check_url_ssrf
+
+        assert check_url_ssrf("http://100.100.100.200/latest/meta-data/") is not None
+
+    def test_public_addresses_stay_allowed(self):
+        from berb.web._ssrf import check_url_ssrf
+
+        assert check_url_ssrf("http://8.8.8.8/") is None
+        assert check_url_ssrf("http://[2606:4700:4700::1111]/") is None
+
     def test_is_safe_url_mirrors_check(self):
         """is_safe_url() must return False when DNS resolution fails."""
         import socket

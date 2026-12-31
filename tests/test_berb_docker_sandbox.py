@@ -538,3 +538,18 @@ def test_keep_containers_skips_removal(
     sandbox.run("print('ok')", timeout_sec=60)
 
     mock_remove.assert_not_called()
+
+
+def test_hf_mount_is_the_hub_dir_without_token(tmp_path: Path, monkeypatch):
+    hf = tmp_path / ".cache" / "huggingface"
+    (hf / "hub" / "models--x").mkdir(parents=True)
+    (hf / "token").write_text("test-token")
+    monkeypatch.setattr(Path, "home", classmethod(lambda cls: tmp_path))
+    for hf_home in ("", str(hf)):
+        monkeypatch.setenv("HF_HOME", hf_home)
+        cmd = DockerSandbox(DockerSandboxConfig(), tmp_path / "w")._build_run_command(
+            tmp_path / "w", entry_point="main.py", container_name="c"
+        )
+        mount = next(a for a in cmd if a.endswith("/huggingface/hub:ro"))
+        src = Path(mount.rsplit(":", 2)[0])
+        assert (src / "models--x").is_dir() and not (src / "token").exists(), mount

@@ -191,6 +191,8 @@ _SAFE_ENV_KEYS: frozenset[str] = frozenset(
         # Windows: without it Winsock fails to initialise (WinError 10106), so
         # `import asyncio` (and with it `import torch`) dies in the child.
         "SYSTEMROOT",
+        # Windows: the home directory; Path.home() raises without it.
+        "USERPROFILE",
     }
 )
 
@@ -217,6 +219,8 @@ def safe_subprocess_env() -> dict[str, str]:
         elif upper.startswith(("AWS_", "AZURE_", "GOOGLE_", "GCP_", "GITHUB_")):
             continue  # drop cloud credentials
     safe["PYTHONUNBUFFERED"] = "1"
+    # The parent decodes UTF-8; a Windows child would write its ANSI code page.
+    safe["PYTHONIOENCODING"] = "utf-8"
     return safe
 
 

@@ -22,6 +22,7 @@ from pathlib import Path
 from typing import Any
 
 from berb.agents.base import AgentStepResult, BaseAgent
+from berb.experiment.sandbox import safe_subprocess_env
 from berb.utils.sanitize import sanitize_figure_id
 
 logger = logging.getLogger(__name__)
@@ -278,6 +279,7 @@ class RendererAgent(BaseAgent):
                 # BUG-20: Use output_dir as CWD so relative paths
                 # like fig.savefig("comparison.png") resolve correctly
                 cwd=str(output_dir.resolve()),
+                env=safe_subprocess_env(),  # the script is LLM-written
             )
         except subprocess.TimeoutExpired:
             return {"error": f"Script timed out after {self._timeout}s"}

@@ -557,13 +557,13 @@ class DockerSandbox:
         _hf_hub_cache = "/home/researcher/.cache/huggingface/hub"
         hf_home_env = os.environ.get("HF_HOME", "").strip()
         if hf_home_env:
-            xdg_hf = Path(hf_home_env).resolve()
+            xdg_hf = Path(hf_home_env).resolve() / "hub"  # not its parent: that holds the token
             if xdg_hf.is_dir():
                 cmd.extend(["-v", f"{_to_docker_path(xdg_hf)}:{_hf_hub_cache}:ro"])
                 cmd.extend(["-e", f"HF_HUB_CACHE={_hf_hub_cache}"])
                 hf_mounted = True
         if not hf_mounted:
-            hf_cache_host = Path.home() / ".cache" / "huggingface"
+            hf_cache_host = Path.home() / ".cache" / "huggingface" / "hub"
             if hf_cache_host.is_dir():
                 cmd.extend(["-v", f"{_to_docker_path(hf_cache_host)}:{_hf_hub_cache}:ro"])
                 cmd.extend(["-e", f"HF_HUB_CACHE={_hf_hub_cache}"])
