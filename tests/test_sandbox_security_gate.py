@@ -400,3 +400,26 @@ def test_child_can_print_unicode_and_find_home(tmp_path: Path, code, expected):
 def test_child_environment_hides_keys(monkeypatch):
     monkeypatch.setenv("OPENAI_API_KEY", "x")
     assert "OPENAI_API_KEY" not in safe_subprocess_env()
+
+
+def test_child_environment_keeps_the_user_package_folder(monkeypatch):
+    """Without it, packages from ``pip install --user`` cannot be imported."""
+    monkeypatch.setenv("APPDATA", "a")
+    monkeypatch.setenv("PYTHONUSERBASE", "b")
+    env = safe_subprocess_env()
+    assert (env["APPDATA"], env["PYTHONUSERBASE"]) == ("a", "b")
+
+
+def test_child_reads_and_writes_utf8(tmp_path: Path):
+    inner = "print(chr(0x410) + chr(0x2192))"
+    code = (
+        "import subprocess, sys\n"
+        "open('f.txt', 'w').write(chr(0x2192))\n"
+        f"r = subprocess.run([sys.executable, '-c', {inner!r}], capture_output=True, text=True)\n"
+        "assert r.stdout.strip() == chr(0x410) + chr(0x2192), r.stdout\n"
+    )
+    done = subprocess.run(
+        [sys.executable, "-c", code], cwd=tmp_path, env=safe_subprocess_env(), capture_output=True
+    )
+    assert done.returncode == 0, done.stderr[-300:]
+    assert (tmp_path / "f.txt").read_text(encoding="utf-8") == "\u2192"

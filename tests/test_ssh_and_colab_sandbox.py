@@ -6,7 +6,6 @@ from __future__ import annotations
 import gc
 import json
 import os
-import shlex
 import shutil
 import subprocess
 import time
@@ -624,13 +623,45 @@ def test_ssh_time_limit_applies_on_remote(tmp_path, monkeypatch):
     assert any("timeout " in c or "kill" in c for c in sent), sent
 
 
-def test_ssh_docker_bypasses_the_image_entry_point(tmp_path):
-    """The default image's entrypoint.sh would take ``python3`` as the script name."""
+@pytest.mark.skipif(not BASH or not Path(BASH).exists(), reason="needs bash")
+@pytest.mark.parametrize(
+    ("entrypoint", "expected"),
+    [
+        ("[/usr/local/bin/rc-entrypoint.sh]", "main.py"),
+        ("[/opt/conda-entrypoint.sh]", "python3 -u main.py"),
+    ],
+)
+def test_ssh_docker_keeps_the_image_entry_point(tmp_path, entrypoint, expected):
+    """Berb's entrypoint takes a script name; others usually run a command."""
     sb = SshRemoteSandbox(SshRemoteConfig(host="h", use_docker=True), tmp_path)
-    parts = shlex.split(sb._build_docker_exec_cmd("/tmp/x/rc-1", entry_point="main.py"))
-    image = parts.index(sb.config.docker_image)
-    assert parts[parts.index("--entrypoint") + 1] == "python3"
-    assert parts.index("--entrypoint") < image and parts[image + 1 :] == ["-u", "main.py"]
+    cmd = sb._build_docker_exec_cmd("/tmp/x/rc-1", entry_point="main.py")
+    fake = f'docker() {{ if [ "$1" = image ]; then echo "{entrypoint}"; else echo "$@"; fi; }}; '
+    cp = subprocess.run([BASH, "-c", fake + cmd], capture_output=True, text=True, timeout=60)
+    assert cp.stdout.strip().endswith(f"{sb.config.docker_image} {expected}"), cp
+    assert "--entrypoint" not in cp.stdout
+    # The owner of the mounted folder, or the experiment cannot write to it.
+    ids = subprocess.run([BASH, "-c", "echo $(id -u):$(id -g)"], capture_output=True, text=True)
+    assert f"--user {ids.stdout.strip()} " in cp.stdout
+
+
+@pytest.mark.parametrize("policy", ["none", "setup_only", "pip_only"])
+def test_ssh_docker_is_isolated_unless_full_network_is_asked_for(tmp_path, policy):
+    cfg = SshRemoteConfig(host="h", use_docker=True, docker_network_policy=policy)
+    cmd = SshRemoteSandbox(cfg, tmp_path)._build_docker_exec_cmd("/tmp/x", entry_point="main.py")
+    assert "--network none" in cmd
+
+
+@pytest.mark.parametrize("isolated", [True, False])
+def test_ssh_missing_isolation_is_logged(tmp_path, monkeypatch, caplog, isolated):
+    def fake_run(cmd, **kw):
+        # What the remote shell prints when neither unshare form is permitted.
+        warned = not isolated and "main.py" in cmd[-1]
+        line = cmd[-1].split("echo '")[1].split("'")[0] if warned else ""
+        return subprocess.CompletedProcess(cmd, 0, "", line)
+
+    monkeypatch.setattr(subprocess, "run", fake_run)
+    SshRemoteSandbox(SshRemoteConfig(host="h"), tmp_path).run("print(1)", timeout_sec=5)
+    assert ("network access" in caplog.text) is not isolated
 
 
 @pytest.mark.skipif(not BASH or not Path(BASH).exists(), reason="needs bash")

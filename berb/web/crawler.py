@@ -14,6 +14,7 @@ Usage::
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import logging
 import re
 import time
@@ -27,6 +28,34 @@ logger = logging.getLogger(__name__)
 
 # 100x the default max_content_length; the rest of a larger page is not read.
 _MAX_HTML_BYTES = 5 * 1024 * 1024
+
+# A new window is a separate page that _refuse_internal_requests does not see.
+_BROWSER_ARGS = ["--block-new-web-contents"]
+
+
+async def _refuse_internal_requests(page: Any, context: Any, **_: Any) -> None:
+    """Crawl4AI hook: SSRF-check every request the page makes, redirects included.
+
+    It uses the browser's own protocol because Playwright's ``route()`` never
+    sees the target of a redirect.
+    """
+    cdp = await context.new_cdp_session(page)
+
+    async def check(event: dict[str, Any]) -> None:
+        try:
+            blocked = await asyncio.to_thread(check_url_ssrf, event["request"]["url"])
+        except ValueError as exc:  # a host name that cannot be encoded
+            blocked = f"Invalid URL: {exc}"
+        params = {"requestId": event["requestId"]}
+        with contextlib.suppress(Exception):  # the page may be closed by now
+            if blocked:
+                logger.warning("Crawler request refused: %s", blocked)
+                await cdp.send("Fetch.failRequest", {**params, "errorReason": "AccessDenied"})
+            else:
+                await cdp.send("Fetch.continueRequest", params)
+
+    cdp.on("Fetch.requestPaused", check)
+    await cdp.send("Fetch.enable")
 
 
 @dataclass
@@ -110,7 +139,7 @@ class WebCrawler:
         try:
             from crawl4ai import AsyncWebCrawler, BrowserConfig, CrawlerRunConfig
 
-            browser_config = BrowserConfig(headless=True)
+            browser_config = BrowserConfig(headless=True, extra_args=_BROWSER_ARGS)
             run_config = CrawlerRunConfig(
                 word_count_threshold=10,
                 excluded_tags=["nav", "footer", "header", "sidebar"],
@@ -126,6 +155,9 @@ class WebCrawler:
             # restrictions, etc.) would propagate uncaught and, in the worst
             # case, hang instead of degrading to the urllib fallback below.
             async with AsyncWebCrawler(config=browser_config) as crawler:
+                crawler.crawler_strategy.set_hook(
+                    "on_page_context_created", _refuse_internal_requests
+                )
                 for url in urls:
                     err = check_url_ssrf(url)
                     if err:
@@ -207,7 +239,7 @@ class WebCrawler:
         """Use Crawl4AI for high-quality extraction."""
         from crawl4ai import AsyncWebCrawler, BrowserConfig, CrawlerRunConfig
 
-        browser_config = BrowserConfig(headless=True)
+        browser_config = BrowserConfig(headless=True, extra_args=_BROWSER_ARGS)
         run_config = CrawlerRunConfig(
             word_count_threshold=10,
             excluded_tags=["nav", "footer", "header", "sidebar"],
@@ -215,6 +247,7 @@ class WebCrawler:
         )
 
         async with AsyncWebCrawler(config=browser_config) as crawler:
+            crawler.crawler_strategy.set_hook("on_page_context_created", _refuse_internal_requests)
             raw = await crawler.arun(url=url, config=run_config)
 
         elapsed = time.monotonic() - t0

@@ -13,7 +13,11 @@ import dataclasses
 import json
 from pathlib import Path
 
-from berb.audit.reproducibility import git_commit_sha, write_reproducibility_files
+from berb.audit.reproducibility import (
+    generate_reproducibility_package,
+    git_commit_sha,
+    write_reproducibility_files,
+)
 
 
 def test_write_reproducibility_files_writes_expected_set(tmp_path) -> None:
@@ -74,7 +78,10 @@ def test_metadata_holds_no_credentials(tmp_path) -> None:
         {
             "a": ({"auth_token": secret, "api_key_env": "OPENAI_API_KEY", "max_tokens": 5},),
             "api_keys": {"backup_api_key": [secret]},
-            "git_url": f"https://git:{secret}@git.overleaf.com/1",
+            "git_url": f"https://git:p@{secret}@git.overleaf.com/1",
+            "base_url": f"https://host/v1?api_key={secret}&v=2",
+            "setup_commands": [f"export HF_TOKEN='{secret}' && pip install x"],
+            "notifications": {"channel": "webhook", "target": f"https://hooks.test/{secret}"},
         },
     )
     text = (tmp_path / "metadata.json").read_text(encoding="utf-8")
@@ -82,6 +89,9 @@ def test_metadata_holds_no_credentials(tmp_path) -> None:
     config = json.loads(text)["config"]
     assert config["a"] == [{"auth_token": "", "api_key_env": "OPENAI_API_KEY", "max_tokens": 5}]
     assert config["git_url"] == "https://git.overleaf.com/1"
+    assert config["base_url"] == "https://host/v1?api_key=&v=2"
+    assert config["setup_commands"] == ["export HF_TOKEN='' && pip install x"]
+    assert config["notifications"] == {"channel": "webhook", "target": ""}
 
 
 def test_packaged_run_holds_no_api_key(tmp_path) -> None:
@@ -98,3 +108,11 @@ def test_packaged_run_holds_no_api_key(tmp_path) -> None:
     files = [f for f in dest.rglob("*") if f.is_file()]
     assert dest / "metadata.json" in files
     assert not [f.name for f in files if secret.encode() in f.read_bytes()]
+
+
+async def test_generated_package_holds_no_credentials(tmp_path) -> None:
+    secret = "test-SECRET-VALUE"
+    config = {"llm": {"api_key": secret, "models": ("a", "b")}}
+    await generate_reproducibility_package("r", {}, [], config, tmp_path)
+    metadata = json.loads((tmp_path / "metadata.json").read_text(encoding="utf-8"))
+    assert metadata["config"] == {"llm": {"api_key": "", "models": ["a", "b"]}}

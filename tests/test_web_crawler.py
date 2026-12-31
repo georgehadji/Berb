@@ -5,6 +5,7 @@ from __future__ import annotations
 import asyncio
 import http.server
 import socket
+import sys
 import threading
 import time
 from unittest.mock import AsyncMock, MagicMock, patch
@@ -12,7 +13,7 @@ from unittest.mock import AsyncMock, MagicMock, patch
 import pytest
 
 from berb.web import check_url_ssrf
-from berb.web.crawler import CrawlResult, WebCrawler
+from berb.web.crawler import CrawlResult, WebCrawler, _refuse_internal_requests
 from berb.web.pdf_extractor import PDFExtractor
 
 # ---------------------------------------------------------------------------
@@ -376,3 +377,55 @@ class TestFetchLimits:
         mock_urlopen.return_value.read.side_effect = lambda n=-1: body[:n] if n >= 0 else body
         result = WebCrawler()._crawl_with_urllib("https://e.test/", 0.0)
         assert result.markdown == "0123456789"
+
+
+# ---------------------------------------------------------------------------
+# Browser backend: every request passes the SSRF check
+# ---------------------------------------------------------------------------
+
+
+class _FakeCdp:
+    def __init__(self):
+        self.sent, self.handlers = [], {}
+
+    def on(self, event, handler):
+        self.handlers[event] = handler
+
+    async def send(self, method, params=None):
+        self.sent.append((method, (params or {}).get("requestId")))
+
+
+async def test_browser_refuses_internal_requests():
+    """A redirect target arrives as a request of its own."""
+    cdp = _FakeCdp()
+    context = MagicMock(new_cdp_session=AsyncMock(return_value=cdp))
+    await _refuse_internal_requests(MagicMock(), context=context, config=None)
+    urls = ["http://8.8.8.8/", "http://100.100.100.200/latest/", "http://" + "a" * 70 + ".test/"]
+    for i, url in enumerate(urls):
+        await cdp.handlers["Fetch.requestPaused"]({"requestId": i, "request": {"url": url}})
+    assert cdp.sent == [
+        ("Fetch.enable", None),
+        ("Fetch.continueRequest", 0),
+        ("Fetch.failRequest", 1),
+        ("Fetch.failRequest", 2),
+    ]
+
+
+@pytest.mark.parametrize("many", [False, True])
+async def test_browser_crawls_install_the_check(monkeypatch, many):
+    browser = MagicMock()
+    browser.__aenter__ = AsyncMock(return_value=browser)
+    browser.__aexit__ = AsyncMock(return_value=False)
+    browser.arun = AsyncMock(return_value=MagicMock(success=False, error_message="x"))
+    module = MagicMock(AsyncWebCrawler=MagicMock(return_value=browser))
+    monkeypatch.setitem(sys.modules, "crawl4ai", module)
+    if many:
+        await WebCrawler().crawl_many(["http://8.8.8.8/"])
+    else:
+        await WebCrawler().crawl("http://8.8.8.8/")
+    browser.crawler_strategy.set_hook.assert_called_once_with(
+        "on_page_context_created", _refuse_internal_requests
+    )
+    browser.arun.assert_awaited_once()
+    # New windows are pages without the hook.
+    assert "--block-new-web-contents" in module.BrowserConfig.call_args.kwargs["extra_args"]

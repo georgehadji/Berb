@@ -193,6 +193,9 @@ _SAFE_ENV_KEYS: frozenset[str] = frozenset(
         "SYSTEMROOT",
         # Windows: the home directory; Path.home() raises without it.
         "USERPROFILE",
+        # Where Python looks for packages from `pip install --user`.
+        "APPDATA",
+        "PYTHONUSERBASE",
     }
 )
 
@@ -219,8 +222,9 @@ def safe_subprocess_env() -> dict[str, str]:
         elif upper.startswith(("AWS_", "AZURE_", "GOOGLE_", "GCP_", "GITHUB_")):
             continue  # drop cloud credentials
     safe["PYTHONUNBUFFERED"] = "1"
-    # The parent decodes UTF-8; a Windows child would write its ANSI code page.
-    safe["PYTHONIOENCODING"] = "utf-8"
+    # The parent decodes UTF-8; a Windows child would use its ANSI code page for
+    # output, files and the output of its own subprocesses.
+    safe["PYTHONUTF8"] = "1"
     return safe
 
 

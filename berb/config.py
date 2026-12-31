@@ -1452,6 +1452,16 @@ def validate_config(
     exp_mode = _get_by_path(data, "experiment.mode")
     if not _is_blank(exp_mode) and exp_mode not in EXPERIMENT_MODES:
         errors.append(f"Invalid experiment.mode: {exp_mode}")
+    ssh_policy = _get_by_path(data, "experiment.ssh_remote.docker_network_policy")
+    if (
+        exp_mode == "ssh_remote"
+        and _get_by_path(data, "experiment.ssh_remote.use_docker")
+        and str(ssh_policy).strip().lower() in ("setup_only", "pip_only")
+    ):
+        errors.append(
+            f"experiment.ssh_remote.docker_network_policy '{ssh_policy}' is not supported "
+            "over SSH: use 'none' or 'full'"
+        )
 
     exp_direction = _get_by_path(data, "experiment.metric_direction")
     if not _is_blank(exp_direction) and exp_direction not in ("minimize", "maximize"):
@@ -1588,7 +1598,7 @@ def _parse_experiment_config(data: dict[str, Any]) -> ExperimentConfig:
             use_docker=bool(ssh_data.get("use_docker", False)),
             docker_image=ssh_data.get("docker_image", "berb/experiment:latest"),
             docker_network_policy=_validate_network_policy(
-                ssh_data.get("docker_network_policy", "none"),
+                ssh_data.get("docker_network_policy"), default="none"
             ),
             docker_memory_limit_mb=_safe_int(ssh_data.get("docker_memory_limit_mb"), 8192),
             docker_shm_size_mb=_safe_int(ssh_data.get("docker_shm_size_mb"), 2048),
