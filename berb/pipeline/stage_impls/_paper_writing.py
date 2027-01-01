@@ -49,6 +49,7 @@ from berb.pipeline._io_helpers import (
     _find_prior_file,
     _is_archived_stage_path,
     _read_beside_hypotheses,
+    _run_crashed,
     _stage_rank,
 )
 from berb.pipeline.contracts import StageContract
@@ -595,7 +596,8 @@ def _collect_raw_experiment_metrics(run_dir: Path) -> tuple[str, bool]:
                 "num_seeds",
             }
             stdout = payload.get("stdout", "")
-            if stdout:
+            crashed = payload.get("status") == "failed" and not payload.get("timed_out")
+            if stdout and not crashed:
                 for line in stdout.splitlines():
                     line = line.strip()
                     if ":" in line:
@@ -628,7 +630,7 @@ def _collect_raw_experiment_metrics(run_dir: Path) -> tuple[str, bool]:
             for _it in _rlog.get("iterations", []):
                 for _sbx_key in ("sandbox", "sandbox_after_fix"):
                     _sbx = _it.get(_sbx_key, {})
-                    if not isinstance(_sbx, dict):
+                    if not isinstance(_sbx, dict) or _run_crashed(_sbx):
                         continue
                     _sbx_metrics = _sbx.get("metrics", {})
                     if not isinstance(_sbx_metrics, dict) or not _sbx_metrics:

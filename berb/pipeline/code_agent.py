@@ -31,6 +31,8 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Protocol
 
+from berb.pipeline._io_helpers import _extract_rewrite
+
 logger = logging.getLogger(__name__)
 
 # ---------------------------------------------------------------------------
@@ -959,7 +961,7 @@ class CodeAgent:
         sys_prompt = self._pm.system("code_generation")
         resp = self._chat(sys_prompt, prompt, max_tokens=16384)
 
-        fixed = self._extract_files(resp.content)
+        fixed = _extract_rewrite(resp.content)
         if fixed:
             merged = self._merge_repair(files, fixed)
             self._log_event(f"  Repair updated {len(fixed)} file(s): {', '.join(sorted(fixed))}")
@@ -1114,7 +1116,7 @@ class CodeAgent:
         )
         resp = self._chat(sp.system, sp.user, max_tokens=16384)
 
-        fixed = self._extract_files(resp.content)
+        fixed = _extract_rewrite(resp.content)
         if fixed:
             merged = self._merge_repair(files, fixed)
             return merged
@@ -1211,7 +1213,7 @@ class CodeAgent:
         )
         resp = self._chat(sys_prompt, prompt, max_tokens=16384)
 
-        fixed = self._extract_files(resp.content)
+        fixed = _extract_rewrite(resp.content)
         if not fixed:
             # Try extracting as single file
             code_match = re.search(
@@ -1399,7 +1401,7 @@ class CodeAgent:
             sys_prompt = self._pm.system("code_generation")
             fix_resp = self._chat(sys_prompt, fix_prompt, max_tokens=16384)
 
-            fixed = self._extract_files(fix_resp.content)
+            fixed = _extract_rewrite(fix_resp.content)
             if fixed:
                 files = self._merge_repair(files, fixed)
 

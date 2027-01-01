@@ -155,6 +155,16 @@ def _extract_code_block(content: str) -> str:
     """Extract code from a ```python ... ``` block."""
     if "```" not in content:
         return content.strip()
+    # A closing fence has its line to itself; ``` inside a string does not. Every
+    # language must match, or the end of a ```bash block is read as an opening fence.
+    blocks = re.findall(
+        r"^[ \t]*```([^\s`]*)[^\n`]*\n(.*?)^[ \t]*```[ \t]*$",
+        content.replace("\r\n", "\n"),
+        re.DOTALL | re.MULTILINE,
+    )
+    for _lang, code in sorted(blocks, key=lambda b: not b[0].lower().startswith("py")):
+        if code.strip() and not re.search(r"```[ \t]*$", code, re.MULTILINE):
+            return code.strip()
     parts = content.split("```")
     # Look for a block that starts with python (or is code-like)
     for i in range(1, len(parts), 2):
@@ -224,6 +234,13 @@ def _extract_multi_file_blocks(content: str, *, named_only: bool = False) -> dic
     matches: list[tuple[str, str]] = []
     for pattern in patterns:
         matches = pattern.findall(content)
+        # Prefer a closing fence at the start of a line: ``` inside the code is not
+        # the end of the file. Fewer blocks that way means some closed mid-line.
+        strict = re.compile(
+            pattern.pattern.removesuffix("```") + r"^[ \t]*```", re.DOTALL | re.MULTILINE
+        ).findall(content)
+        if len(strict) >= len(matches):
+            matches = strict
         if matches:
             break
 
@@ -254,6 +271,24 @@ def _extract_multi_file_blocks(content: str, *, named_only: bool = False) -> dic
     if code.strip():
         return {"main.py": code}
     return {}
+
+
+def _extract_rewrite(content: str) -> dict[str, str]:
+    """Files of a partial LLM rewrite; an unnamed block is ``main.py``.
+
+    A rewrite that names only a helper must not be taken for ``main.py``.
+    """
+    return _extract_multi_file_blocks(content, named_only=True) or _extract_multi_file_blocks(
+        content
+    )
+
+
+def _run_crashed(run: dict[str, Any]) -> bool:
+    """True if a stage 13 sandbox record ended in an error other than the time limit.
+
+    What a crashed run printed first is not a result; a timeout's partial data is.
+    """
+    return bool(run.get("returncode")) and not run.get("timed_out")
 
 
 def _extract_yaml_block(text: str) -> str:

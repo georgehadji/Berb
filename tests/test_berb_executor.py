@@ -5898,3 +5898,34 @@ def test_on_stage_fail_off_sends_nothing(
     )
 
     assert adapters.message.calls == []  # type: ignore[attr-defined]
+
+
+def test_backticks_inside_code_do_not_end_the_file() -> None:
+    from berb.pipeline._io_helpers import _extract_code_block, _extract_multi_file_blocks
+
+    code = 'def ask(a):\n    if "```" in a:\n        a = a.split("```")[1]\n    return a'
+    assert _extract_multi_file_blocks(f"```filename:main.py\n{code}\n```") == {"main.py": code}
+    assert _extract_code_block(f"Here:\n```python\n{code}\n```\nDone.") == code
+
+
+@pytest.mark.parametrize(
+    "reply",
+    [
+        "```bash\npip install x\n```\nThen run this:\n```python\nprint(1)\n```",
+        "```\nold output\n```\nFixed:\n```py\nprint(1)\n```",
+        "```python\nprint(1)```\nDone.",
+        "```python\nprint(1)",
+        "```\nprint(1)\n```",
+    ],
+)
+def test_the_python_block_is_found_among_other_text(reply: str) -> None:
+    from berb.pipeline._io_helpers import _extract_code_block
+
+    assert _extract_code_block(reply) == "print(1)"
+
+
+def test_blocks_closed_mid_line_are_still_split() -> None:
+    from berb.pipeline._io_helpers import _extract_multi_file_blocks
+
+    text = "```filename:a.py\nx = 1```\n```filename:main.py\ny = 2```\n"
+    assert _extract_multi_file_blocks(text) == {"a.py": "x = 1", "main.py": "y = 2"}

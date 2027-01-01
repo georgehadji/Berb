@@ -29,6 +29,7 @@ from berb.pipeline._helpers import (
     _synthesize_perspectives,
     _utcnow_iso,
 )
+from berb.pipeline._io_helpers import _run_crashed
 from berb.pipeline.contracts import StageContract
 from berb.pipeline.registry import register_stage
 from berb.pipeline.stages import Stage, StageStatus
@@ -247,7 +248,8 @@ def _execute_result_analysis(
             def _get_best_sandbox(it: dict) -> dict:
                 """The run that stage 13 scored: the one after the fix, if there was a fix."""
                 sbx_fix = it.get("sandbox_after_fix", {})
-                return sbx_fix if sbx_fix.get("metrics") else it.get("sandbox", {})
+                sbx = sbx_fix if sbx_fix.get("metrics") else it.get("sandbox", {})
+                return {} if _run_crashed(sbx) else sbx
 
             for _it in _refine_data.get("iterations", []):
                 _sbx = _get_best_sandbox(_it)

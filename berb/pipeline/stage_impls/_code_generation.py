@@ -31,7 +31,7 @@ from berb.pipeline._helpers import (
     _safe_json_loads,
     _utcnow_iso,
 )
-from berb.pipeline._io_helpers import _stage_rank
+from berb.pipeline._io_helpers import _extract_rewrite, _stage_rank
 from berb.pipeline.contracts import StageContract
 from berb.pipeline.registry import register_stage
 from berb.pipeline.stages import Stage, StageStatus
@@ -80,16 +80,6 @@ _CONTINUOUS_ENVS = {
     "mountaincarcontinuous",
     "lunarlander-continuous",
 }
-
-
-def _extract_rewrite(content: str) -> dict[str, str]:
-    """Files of a partial LLM rewrite; an unnamed block is ``main.py``.
-
-    A rewrite that names only a helper must not be taken for ``main.py``.
-    """
-    return _extract_multi_file_blocks(content, named_only=True) or _extract_multi_file_blocks(
-        content
-    )
 
 
 def _prints_metric_lines(files: dict[str, str], metric: str) -> bool:

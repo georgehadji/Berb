@@ -128,7 +128,10 @@ class ExperimentRunner:
 
     def run_experiment(self, code: str, *, run_id: str, iteration: int = 0) -> ExperimentResult:
         sandbox_result = self.sandbox.run(code, timeout_sec=self.config.time_budget_sec)
-        primary_metric = self._to_float(sandbox_result.metrics.get(self.config.metric_key))
+        # What a crashed run printed first is not a result; a timeout's partial data is.
+        crashed = sandbox_result.returncode != 0 and not sandbox_result.timed_out
+        metrics = {} if crashed else sandbox_result.metrics
+        primary_metric = self._to_float(metrics.get(self.config.metric_key))
         current_best = self.history.best_result.primary_metric if self.history.best_result else None
 
         improved = False
@@ -154,7 +157,7 @@ class ExperimentRunner:
             run_id=run_id,
             iteration=iteration,
             code=code,
-            metrics=sandbox_result.metrics,
+            metrics=metrics,
             primary_metric=primary_metric,
             improved=improved,
             kept=kept,
