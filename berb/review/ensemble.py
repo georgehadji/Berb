@@ -25,6 +25,7 @@ from __future__ import annotations
 
 import asyncio
 import logging
+import re
 from collections.abc import Iterable, Sequence
 from dataclasses import dataclass
 from enum import StrEnum
@@ -279,6 +280,10 @@ def personas_by_id(ids: Iterable[str]) -> tuple[ReviewerPersona, ...]:
 # fixed-size list (6); revisit if persona count grows enough to matter.
 _REVIEW_CONCURRENCY_LIMIT = 3
 
+# Far above a full paper with its experiment evidence (100,000 characters seen). A lower
+# bound cuts the Limitations and Conclusion, which the reviewers then judge as absent.
+_MAX_PAPER_CHARS = 200_000
+
 
 class AutomatedReviewerEnsemble:
     """5-reviewer ensemble + Area Chair meta-review."""
@@ -379,8 +384,8 @@ class AutomatedReviewerEnsemble:
         max_tokens = getattr(client_config, "max_tokens", 4096)
         temperature = getattr(client_config, "temperature", 0.7)
 
-        if len(paper_text) > 50000:
-            paper_text = paper_text[:50000] + "\n\n[... truncated ...]"
+        if len(paper_text) > _MAX_PAPER_CHARS:
+            paper_text = paper_text[:_MAX_PAPER_CHARS] + "\n\n[... truncated ...]"
         cached_prefix = f"PAPER TEXT:\n{paper_text}"
 
         requests = [
@@ -509,8 +514,12 @@ Return ONLY the JSON object, no other text.
         default so one omitted key does not discard the reviewer.
         """
         try:
-            scores = {ReviewDimension(k): int(v) for k, v in data["scores"].items()}
-            decision = Decision(data["decision"])
+            known = {d.value for d in ReviewDimension}
+            scores = {
+                ReviewDimension(k): int(float(v)) for k, v in data["scores"].items() if k in known
+            }
+            # "Weak Accept" and "weak-accept" are the same answer as "weak_accept"
+            decision = Decision(re.sub(r"[\s-]+", "_", data["decision"].strip().lower()))
         except (KeyError, ValueError, TypeError, AttributeError):
             return None
         if not scores:
@@ -572,9 +581,8 @@ Return ONLY the JSON object, no other text.
         random.uniform(), which is worse than no score at all.
         """
         # Truncate paper if too long (LLM context limit)
-        max_length = 50000  # Adjust based on model
-        if len(paper_text) > max_length:
-            paper_text = paper_text[:max_length] + "\n\n[... truncated ...]"
+        if len(paper_text) > _MAX_PAPER_CHARS:
+            paper_text = paper_text[:_MAX_PAPER_CHARS] + "\n\n[... truncated ...]"
 
         # PAPER TEXT is passed via `cached_prefix` below rather than
         # embedded here — all 5 personas review the same paper, so keeping

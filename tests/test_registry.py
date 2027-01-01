@@ -2,6 +2,9 @@
 
 from __future__ import annotations
 
+import pytest
+
+from berb.pipeline import registry
 from berb.pipeline.contracts import StageContract
 from berb.pipeline.registry import (
     clear_registry,
@@ -10,6 +13,12 @@ from berb.pipeline.registry import (
     register_stage,
 )
 from berb.pipeline.stages import Stage
+
+
+@pytest.fixture(autouse=True)
+def _own_registry(monkeypatch: pytest.MonkeyPatch) -> None:
+    """These tests clear the registry; the real one must survive for later test files."""
+    monkeypatch.setattr(registry, "_registry", {})
 
 
 def fake_stage_fn() -> str:

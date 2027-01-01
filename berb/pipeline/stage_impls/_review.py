@@ -86,7 +86,15 @@ def _collect_experiment_evidence(run_dir: Path) -> str:
 
     # 2. Read sandbox run results (actual metrics, runtime, stderr)
     runs_text = _read_prior_artifact(run_dir, "runs/")
-    if runs_text and Path(runs_text).is_dir():
+    best = _safe_json_loads(_read_prior_artifact(run_dir, "experiment_summary_best.json") or "", {})
+    best = best if isinstance(best, dict) else {}
+    reported = best.get("best_run") or {}
+    if isinstance(reported, dict) and reported.get("metrics"):
+        # Stage 12's first run may have failed; the paper reports the promoted one.
+        summary = {k: reported.get(k) for k in ("elapsed_sec", "timed_out")}
+        summary["results"] = best.get("condition_summaries") or reported["metrics"]
+        evidence_parts.append(f"### Reported Run\n```json\n{json.dumps(summary)}\n```")
+    elif runs_text and Path(runs_text).is_dir():
         for run_file in sorted(Path(runs_text).glob("*.json"))[:5]:
             payload = _safe_json_loads(run_file.read_text(encoding="utf-8"), {})
             if isinstance(payload, dict):
@@ -131,7 +139,8 @@ def _collect_experiment_evidence(run_dir: Path) -> str:
         evidence_parts.append(
             f"### Actual Trial Count\n"
             f"**The experiment was executed {actual_run_count} time(s).** "
-            f"If the paper claims a different number of trials, this is a CRITICAL discrepancy."
+            "One execution can cover several seeds: the results and output above show which. "
+            "If the paper claims seeds or trials they do not show, this is a CRITICAL discrepancy."
         )
 
     if not evidence_parts:
@@ -456,10 +465,13 @@ def _execute_paper_revision(
                 max_tokens=revision_max_tokens,
                 retries=2,
             )
-            revised = resp.content
+            # A reply cut at the token limit has lost the end of the paper, whatever its length
+            revised = "" if resp.truncated else resp.content
             revised_word_count = len(revised.split())
             # Length guard: if revision is shorter than 80% of draft, retry once
-            if draft_word_count > 500 and revised_word_count < int(draft_word_count * 0.8):
+            if resp.truncated or (
+                draft_word_count > 500 and revised_word_count < int(draft_word_count * 0.8)
+            ):
                 logger.warning(
                     "Paper revision (%d words) is shorter than draft (%d words). "
                     "Retrying with stronger length enforcement.",
@@ -480,7 +492,7 @@ def _execute_paper_revision(
                     json_mode=sp.json_mode,
                     max_tokens=revision_max_tokens,
                 )
-                revised2 = resp2.content
+                revised2 = "" if resp2.truncated else resp2.content
                 revised2_word_count = len(revised2.split())
                 if revised2_word_count >= int(draft_word_count * 0.8):
                     revised = revised2
@@ -722,10 +734,6 @@ def _execute_quality_gate(
 
     if llm is not None:
         _pm = prompts or PromptManager()
-        # IMP-33: Evaluate the full paper instead of truncating to 12K chars.
-        # Split into chunks if very long, but prefer sending the full text.
-        paper_for_eval = revised[:40000] if len(revised) > 40000 else revised
-
         # BUG-25: Inject experiment status into quality gate prompt
         _exp_context = ""
         if _exp_summary and isinstance(_exp_summary, dict):
@@ -760,7 +768,7 @@ def _execute_quality_gate(
             "quality_gate",
             evolution_overlay=_overlay,
             quality_threshold=str(config.research.quality_threshold),
-            revised=paper_for_eval + _exp_context,
+            revised=revised + _exp_context,
         )
         resp = _chat_with_prompt(
             llm,
@@ -772,6 +780,12 @@ def _execute_quality_gate(
         parsed = _safe_json_loads(resp.content, {})
         if isinstance(parsed, dict):
             report = parsed
+    # BUG-R5-01: score can be string from LLM JSON — coerce to float before it is capped
+    if report is not None and isinstance(report.get("score_1_to_10"), str):
+        try:
+            report["score_1_to_10"] = float(report["score_1_to_10"])
+        except ValueError:
+            report["score_1_to_10"] = 0
     # BUG-25: If experiment failed with no metrics, cap the quality score
     if report is not None and _exp_failed:
         _orig_score = report.get("score_1_to_10", 5)
@@ -796,12 +810,8 @@ def _execute_quality_gate(
 
     # T2.1: Enforce quality gate — fail if score below threshold
     score = report.get("score_1_to_10", 0)
-    # BUG-R5-01: score can be string from LLM JSON — coerce to float
     if not isinstance(score, (int, float)):
-        try:
-            score = float(score)
-        except (TypeError, ValueError):
-            score = 0
+        score = 0
     verdict = report.get("verdict", "proceed")
     threshold = config.research.quality_threshold or 5.0
 
