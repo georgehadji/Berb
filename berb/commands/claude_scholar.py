@@ -1,28 +1,16 @@
 """Claude Scholar enhancement commands for Berb CLI.
 
-Provides 10 core commands:
-1. /research-init - Start Zotero-integrated research
-2. /zotero-review - Review Zotero collection
-3. /zotero-notes - Batch-read papers → notes
-4. /obsidian-ingest - Ingest Markdown files
-5. /analyze-results - Experiment analysis + report
-6. /rebuttal - Generate rebuttal from reviews
-7. /mine-writing-patterns - Extract writing patterns
-8. /verify-citations - Verify citation accuracy
-9. /anti-ai-editing - Remove AI phrasing
-10. /obsidian-init - Bootstrap Obsidian knowledge base
+Provides 4 commands:
+1. analyze-results - Experiment analysis + report
+2. rebuttal-enhanced - Generate rebuttal from reviews
+3. anti-ai-editing - Remove AI phrasing
+4. obsidian-init - Bootstrap Obsidian knowledge base
 
 Author: Georgios-Chrysovalantis Chatzivantsidis
 
 Usage:
-    berb research-init --topic "Your topic"
-    berb zotero-review --collection "My Collection"
-    berb zotero-notes --papers paper1.pdf paper2.pdf
-    berb obsidian-ingest --input Writing/ --output ~/Vault/
     berb analyze-results --data results.csv --output report.md
-    berb rebuttal --manuscript paper.pdf --reviews reviews.txt
-    berb mine-writing-patterns --corpus papers/
-    berb verify-citations --paper paper.pdf
+    berb rebuttal-enhanced --manuscript paper.pdf --reviews reviews.txt
     berb anti-ai-editing --input draft.md --output revised.md
     berb obsidian-init --vault ~/Vault/
 """
@@ -34,228 +22,6 @@ import logging
 from pathlib import Path
 
 logger = logging.getLogger(__name__)
-
-
-# =============================================================================
-# Command: research-init
-# =============================================================================
-
-
-def cmd_research_init(args: argparse.Namespace) -> int:
-    """Start Zotero-integrated research project."""
-    from berb.literature.zotero_integration import ZoteroConfig, ZoteroMCPClient
-
-    print(f"Initializing research project: {args.topic}")
-
-    # Initialize Zotero client
-    config = ZoteroConfig(
-        mcp_url=args.mcp_url,
-        api_key=args.zotero_api_key,
-    )
-
-    try:
-        client = ZoteroMCPClient(config)
-
-        # List collections
-        print("\nFetching Zotero collections...")
-        collections = client.list_collections_sync()
-
-        print(f"Found {len(collections)} collections:")
-        for i, coll in enumerate(collections[:10], 1):
-            print(f"  {i}. {coll.get('name', 'Unknown')} ({coll.get('count', 0)} papers)")
-
-        if len(collections) > 10:
-            print(f"  ... and {len(collections) - 10} more")
-
-        # Create project directory
-        project_dir = Path(args.output) / args.topic.replace(" ", "_").lower()
-        project_dir.mkdir(parents=True, exist_ok=True)
-
-        print(f"\nProject directory created: {project_dir}")
-
-        # Initialize subdirectories
-        (project_dir / "Knowledge").mkdir(exist_ok=True)
-        (project_dir / "Literature").mkdir(exist_ok=True)
-        (project_dir / "Writing").mkdir(exist_ok=True)
-        (project_dir / "Results").mkdir(exist_ok=True)
-
-        print("Subdirectories initialized:")
-        print("  - Knowledge/")
-        print("  - Literature/")
-        print("  - Writing/")
-        print("  - Results/")
-
-        return 0
-
-    except Exception as e:
-        print(f"Error: {e}")
-        return 1
-
-
-# =============================================================================
-# Command: zotero-review
-# =============================================================================
-
-
-def cmd_zotero_review(args: argparse.Namespace) -> int:
-    """Review Zotero collection."""
-    from berb.literature.zotero_integration import ZoteroConfig, ZoteroMCPClient
-
-    print(f"Reviewing Zotero collection: {args.collection}")
-
-    config = ZoteroConfig()
-    client = ZoteroMCPClient(config)
-
-    try:
-        # Get collection
-        collections = client.list_collections_sync()
-        collection_id = None
-
-        for coll in collections:
-            if args.collection.lower() in coll.get("name", "").lower():
-                collection_id = coll.get("id")
-                break
-
-        if not collection_id:
-            print(f"Collection not found: {args.collection}")
-            return 1
-
-        # Get papers
-        papers = client.get_collection_papers_sync(collection_id)
-
-        print(f"\nCollection contains {len(papers)} papers:")
-        for i, paper in enumerate(papers[:20], 1):
-            title = paper.get("title", "Unknown")[:80]
-            year = paper.get("year", "n.d.")
-            print(f"  {i:2d}. [{year}] {title}")
-
-        if len(papers) > 20:
-            print(f"  ... and {len(papers) - 20} more")
-
-        # Generate summary statistics
-        years = [p.get("year") for p in papers if p.get("year")]
-        if years:
-            print(f"\nYear range: {min(years)} - {max(years)}")
-
-        return 0
-
-    except Exception as e:
-        print(f"Error: {e}")
-        return 1
-
-
-# =============================================================================
-# Command: zotero-notes
-# =============================================================================
-
-
-def cmd_zotero_notes(args: argparse.Namespace) -> int:
-    """Batch-read papers and generate notes."""
-    from berb.literature.zotero_integration import ZoteroConfig, ZoteroMCPClient
-
-    print(f"Generating notes for {len(args.papers)} papers...")
-
-    config = ZoteroConfig()
-    client = ZoteroMCPClient(config)
-
-    try:
-        notes = []
-
-        for paper_path in args.papers:
-            paper = Path(paper_path)
-            if not paper.exists():
-                print(f"Warning: Paper not found: {paper}")
-                continue
-
-            print(f"Processing: {paper.name}")
-
-            # Extract annotations
-            annotations = client.export_annotations_sync(paper.stem)
-
-            if annotations:
-                note = f"# Notes for {paper.name}\n\n"
-                note += "## Annotations\n\n"
-                for ann in annotations[:10]:
-                    note += f"- {ann.get('text', '')} (page {ann.get('page', '?')})\n"
-
-                notes.append(note)
-                print(f"  Extracted {len(annotations)} annotations")
-            else:
-                print("  No annotations found")
-
-        # Write notes
-        if args.output:
-            output_file = Path(args.output)
-            output_file.parent.mkdir(parents=True, exist_ok=True)
-
-            with open(output_file, "w", encoding="utf-8") as f:
-                f.write("\n\n---\n\n".join(notes))
-
-            print(f"\nNotes written to: {output_file}")
-
-        return 0
-
-    except Exception as e:
-        print(f"Error: {e}")
-        return 1
-
-
-# =============================================================================
-# Command: obsidian-ingest
-# =============================================================================
-
-
-def cmd_obsidian_ingest(args: argparse.Namespace) -> int:
-    """Ingest Markdown files into Obsidian vault."""
-    from berb.knowledge.obsidian_export import ObsidianConfig, ObsidianExporter
-
-    print(f"Ingesting Markdown files from {args.input}")
-
-    input_dir = Path(args.input)
-    if not input_dir.exists():
-        print(f"Error: Input directory not found: {input_dir}")
-        return 1
-
-    # Find all Markdown files
-    md_files = list(input_dir.glob("**/*.md"))
-
-    if not md_files:
-        print("No Markdown files found")
-        return 1
-
-    print(f"Found {len(md_files)} Markdown files")
-
-    # Configure Obsidian exporter
-    config = ObsidianConfig(vault_path=args.vault)
-    exporter = ObsidianExporter(config)
-
-    try:
-        ingested = 0
-
-        for md_file in md_files:
-            print(f"Processing: {md_file.name}")
-
-            # Read content
-            content = md_file.read_text(encoding="utf-8")
-
-            # Extract metadata
-            title = md_file.stem.replace("_", " ").title()
-
-            # Ingest
-            exporter.ingest_markdown_sync(
-                content=content,
-                title=title,
-                source_file=str(md_file),
-            )
-
-            ingested += 1
-
-        print(f"\nSuccessfully ingested {ingested} files into Obsidian vault")
-        return 0
-
-    except Exception as e:
-        print(f"Error: {e}")
-        return 1
 
 
 # =============================================================================
@@ -418,137 +184,6 @@ def cmd_rebuttal_enhanced(args: argparse.Namespace) -> int:
         output = Path(args.output) if args.output else Path("rebuttal.md")
         output.write_text(rebuttal, encoding="utf-8")
         print(f"Rebuttal letter written to: {output}")
-
-        return 0
-
-    except Exception as e:
-        print(f"Error: {e}")
-        return 1
-
-
-# =============================================================================
-# Command: mine-writing-patterns
-# =============================================================================
-
-
-def cmd_mine_writing_patterns(args: argparse.Namespace) -> int:
-    """Extract writing patterns from corpus."""
-    from berb.writing.pattern_memory import WritingPatternMiner
-
-    print(f"Mining writing patterns from {args.corpus}")
-
-    corpus_dir = Path(args.corpus)
-    if not corpus_dir.exists():
-        print(f"Error: Corpus directory not found: {corpus_dir}")
-        return 1
-
-    # Find all text files
-    text_files = list(corpus_dir.glob("**/*.txt")) + list(corpus_dir.glob("**/*.md"))
-
-    if not text_files:
-        print("No text files found in corpus")
-        return 1
-
-    print(f"Found {len(text_files)} text files")
-
-    try:
-        # Load texts
-        texts = []
-        for tf in text_files[: args.max_files]:
-            content = tf.read_text(encoding="utf-8")
-            texts.append(content)
-
-        print(f"Loaded {len(texts)} texts")
-
-        # Mine patterns
-        miner = WritingPatternMiner()
-
-        patterns = miner.mine_patterns_batch(texts)
-
-        print(f"\nMined {len(patterns)} writing patterns:")
-        for i, pattern in enumerate(list(patterns)[:10], 1):
-            print(f"  {i}. {pattern.get('type', 'unknown')}: {pattern.get('example', '')[:60]}")
-
-        # Save patterns
-        if args.output:
-            import json
-
-            output_file = Path(args.output)
-            output_file.parent.mkdir(parents=True, exist_ok=True)
-
-            with open(output_file, "w", encoding="utf-8") as f:
-                json.dump(patterns, f, indent=2, ensure_ascii=False)
-
-            print(f"\nPatterns saved to: {output_file}")
-
-        return 0
-
-    except Exception as e:
-        print(f"Error: {e}")
-        return 1
-
-
-# =============================================================================
-# Command: verify-citations
-# =============================================================================
-
-
-def cmd_verify_citations(args: argparse.Namespace) -> int:
-    """Verify citation accuracy."""
-    from berb.pipeline.citation_verification import CitationVerifier, VerifierConfig
-
-    print(f"Verifying citations in {args.paper}")
-
-    paper_file = Path(args.paper)
-    if not paper_file.exists():
-        print(f"Error: Paper not found: {paper_file}")
-        return 1
-
-    try:
-        # Read paper
-        paper_text = paper_file.read_text(encoding="utf-8")
-
-        # Extract citations (simple regex for DOIs)
-        import re
-
-        doi_pattern = r"10\.\d{4,9}/[-._;()/:A-Z0-9]+"
-        dois = re.findall(doi_pattern, paper_text, re.IGNORECASE)
-
-        print(f"Found {len(dois)} DOI citations")
-
-        # Verify citations
-        config = VerifierConfig(
-            enable_format_check=True,
-            enable_api_check=not args.no_api_check,
-            enable_info_check=True,
-            enable_content_check=False,  # Skip LLM check for speed
-        )
-
-        results = []
-        # BUG-002 fix: Use context manager to ensure proper cleanup
-        with CitationVerifier(config) as verifier:
-            for doi in dois[: args.max_citations]:
-                result = verifier.verify_doi_sync(doi)
-                results.append(result)
-
-                status = "✓" if result.get("valid", False) else "✗"
-                print(f"  {status} {doi[:50]}")
-        # HTTP client automatically closed by context manager
-
-        # Summary
-        valid_count = sum(1 for r in results if r.get("valid", False))
-        print(f"\nVerification complete: {valid_count}/{len(results)} valid citations")
-
-        if args.output:
-            import json
-
-            output_file = Path(args.output)
-            output_file.parent.mkdir(parents=True, exist_ok=True)
-
-            with open(output_file, "w", encoding="utf-8") as f:
-                json.dump(results, f, indent=2)
-
-            print(f"Results saved to: {output_file}")
 
         return 0
 
@@ -783,7 +418,7 @@ knowledge_base:
         print("     - Dataview")
         print("     - Templater")
         print("     - QuickAdd")
-        print("  3. Run: berb research-init --topic 'Your topic'")
+        print("  3. Run: berb run --topic 'Your topic'")
 
         return 0
 
@@ -804,40 +439,6 @@ def setup_claude_scholar_commands(parser: argparse._SubParsersAction) -> None:
     Args:
         parser: ArgumentParser subparsers
     """
-    # Research init
-    cmd = parser.add_parser(
-        "research-init",
-        help="Start Zotero-integrated research project",
-    )
-    cmd.add_argument("--topic", "-t", required=True, help="Research topic")
-    cmd.add_argument("--output", "-o", default=".", help="Output directory")
-    cmd.add_argument("--mcp-url", default="http://localhost:8765", help="Zotero MCP URL")
-    cmd.add_argument("--zotero-api-key", default="", help="Zotero API key")
-
-    # Zotero review
-    cmd = parser.add_parser(
-        "zotero-review",
-        help="Review Zotero collection",
-    )
-    cmd.add_argument("--collection", "-c", required=True, help="Collection name")
-    cmd.add_argument("--mcp-url", default="http://localhost:8765", help="Zotero MCP URL")
-
-    # Zotero notes
-    cmd = parser.add_parser(
-        "zotero-notes",
-        help="Batch-read papers and generate notes",
-    )
-    cmd.add_argument("--papers", nargs="+", required=True, help="Paper files")
-    cmd.add_argument("--output", "-o", help="Output notes file")
-
-    # Obsidian ingest
-    cmd = parser.add_parser(
-        "obsidian-ingest",
-        help="Ingest Markdown files into Obsidian vault",
-    )
-    cmd.add_argument("--input", "-i", required=True, help="Input directory")
-    cmd.add_argument("--vault", "-v", required=True, help="Obsidian vault path")
-
     # Analyze results
     cmd = parser.add_parser(
         "analyze-results",
@@ -856,25 +457,6 @@ def setup_claude_scholar_commands(parser: argparse._SubParsersAction) -> None:
     cmd.add_argument("--reviews", required=True, help="Reviewer comments file")
     cmd.add_argument("--output", "-o", help="Output file")
     cmd.add_argument("--no-ai-check", action="store_true", help="Skip AI phrasing check")
-
-    # Mine writing patterns
-    cmd = parser.add_parser(
-        "mine-writing-patterns",
-        help="Extract writing patterns from corpus",
-    )
-    cmd.add_argument("--corpus", required=True, help="Corpus directory")
-    cmd.add_argument("--output", "-o", help="Output patterns file")
-    cmd.add_argument("--max-files", type=int, default=100, help="Max files to process")
-
-    # Verify citations
-    cmd = parser.add_parser(
-        "verify-citations",
-        help="Verify citation accuracy",
-    )
-    cmd.add_argument("--paper", required=True, help="Paper file")
-    cmd.add_argument("--output", "-o", help="Output results file")
-    cmd.add_argument("--max-citations", type=int, default=50, help="Max citations to verify")
-    cmd.add_argument("--no-api-check", action="store_true", help="Skip API verification")
 
     # Anti-AI editing
     cmd = parser.add_parser(

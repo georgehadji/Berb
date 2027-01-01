@@ -36,7 +36,7 @@ LLM-written papers invent references, and the pipeline must not ship them. It mu
 
 - **owns:** the verdict rules and the verification cache.
 - **joins:** [[paper-model]] (`matched_paper`), [[search-cascade]] (last layer), [[advisory-screens]] (stage 23 gate), [[literature-stages]] (source of `references.bib`), `berb/pipeline/hallucination_detector.py` (treats this as the earlier pass).
-- **looks-like-but-is-not:** `berb/pipeline/citation_verification.py`, `CitationVerifier`. The command `berb verify-citations` uses that class (`berb/commands/claude_scholar.py`, `cmd_verify_citations`), not this module.
+- **looks-like-but-is-not:** `berb/pipeline/citation_verification.py`, `CitationVerifier`. Parked: nothing in the package calls it.
 - **looks-like-but-is-not:** the `citation_verify` entry in `berb/literature/cache.py`, which nothing reads.
 
 ## If you change this
