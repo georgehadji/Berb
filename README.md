@@ -192,6 +192,9 @@ berb validate
 # System health check
 berb doctor
 
+# Suggest topics from what recent papers leave open (calls a paid model)
+berb trends --suggest-topics --domains "symplectic maps" "solar system dynamics" --output topics/
+
 # Start the REST API server
 berb serve --host 127.0.0.1 --port 8000
 

@@ -4,10 +4,11 @@ from __future__ import annotations
 
 import argparse
 import hashlib
+import json
 import shutil
 import subprocess
 import sys
-from collections.abc import Mapping
+from collections.abc import Callable, Mapping
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import cast
@@ -871,6 +872,61 @@ def cmd_report(args: argparse.Namespace) -> int:
 # ── Research Enhancement commands (Agent D) ───────────────────────
 
 
+def _suggest_topics(config: RCConfig, domains: list[str], args: argparse.Namespace) -> int:
+    """Propose topics from what recent papers leave open. Calls a paid model."""
+    from datetime import date
+
+    from berb.literature.search import search_papers
+    from berb.llm import create_llm_client
+    from berb.llm.cost_tracker import get_cost_tracker
+    from berb.llm.registry import resolve, routes_by_stage
+    from berb.trends.topic_finder import find_topics
+
+    until = cast(int, args.until_year)
+    count, max_hours = cast(int, args.count), cast(float, args.max_hours)
+    if count < 1 or max_hours <= 0 or until < 0:
+        print("Error: --count, --max-hours and --until-year must be positive", file=sys.stderr)
+        return 1
+    llm = create_llm_client(config)
+
+    def asker(task: str) -> Callable[[str], str]:
+        model = resolve(task, config) if routes_by_stage(config) else None
+
+        def ask(prompt: str) -> str:
+            messages = [{"role": "user", "content": prompt}]
+            return llm.chat(messages, model=model, max_tokens=8192, json_mode=True).content
+
+        return ask
+
+    report = find_topics(
+        domains,
+        search=lambda field: search_papers(
+            field,
+            limit=40,
+            year_min=(until or date.today().year) - 2,
+            year_max=until,
+            s2_api_key=config.llm.s2_api_key,
+        ),
+        read=asker("literature"),
+        propose=asker("reasoning"),
+        count=count,
+        max_hours=max_hours,
+        year_max=until,
+    )
+    text = report.to_markdown()
+    print(text)
+    if args.output:
+        out = Path(cast(str, args.output))
+        out.mkdir(parents=True, exist_ok=True)
+        (out / "topics.md").write_text(text, encoding="utf-8")
+        (out / "topics.json").write_text(
+            json.dumps(report.to_dict(), indent=2, ensure_ascii=False), encoding="utf-8"
+        )
+        print(f"Written to {out}")
+    print(f"Model cost: ${get_cost_tracker().total_usd():.2f}")
+    return 0 if report.topics else 1
+
+
 def cmd_trends(args: argparse.Namespace) -> int:
     """Research trend tracking commands."""
     config_path = Path(cast(str, args.config))
@@ -910,16 +966,7 @@ def cmd_trends(args: argparse.Namespace) -> int:
         return 0
 
     if cast(bool, args.suggest_topics):
-        from berb.trends.auto_topic import AutoTopicGenerator
-        from berb.trends.opportunity_finder import OpportunityFinder
-
-        papers = feed_manager.fetch_recent_papers(domains, max_papers=50)
-        analyzer = TrendAnalyzer()
-        finder = OpportunityFinder()
-        generator = AutoTopicGenerator(analyzer, finder)
-        candidates = asyncio.run(generator.generate_candidates(domains, papers))
-        print(generator.format_candidates(candidates))
-        return 0
+        return _suggest_topics(config, domains, args)
 
     print("Usage: berb trends --digest|--analyze|--suggest-topics")
     return 0
@@ -1361,8 +1408,18 @@ def main(argv: list[str] | None = None) -> int:
     _ = trends_p.add_argument("--digest", action="store_true", help="Generate daily digest")
     _ = trends_p.add_argument("--analyze", action="store_true", help="Analyze trends")
     _ = trends_p.add_argument(
-        "--suggest-topics", action="store_true", help="Suggest research topics"
+        "--suggest-topics",
+        action="store_true",
+        help="Suggest topics from what recent papers leave open (calls a paid model)",
     )
+    _ = trends_p.add_argument("--count", type=int, default=8, help="Most topics to suggest")
+    _ = trends_p.add_argument(
+        "--max-hours", type=float, default=24, help="Computing time a topic may need"
+    )
+    _ = trends_p.add_argument(
+        "--until-year", type=int, default=0, help="Ignore papers after this year"
+    )
+    _ = trends_p.add_argument("--output", "-o", help="Folder for topics.md and topics.json")
     _ = trends_p.add_argument("--config", "-c", default="config.yaml", help="Config file path")
     _ = trends_p.add_argument("--domains", nargs="+", help="Override domains")
 

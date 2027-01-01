@@ -1,7 +1,7 @@
 """Tests for berb.trends — Research Trend Tracker (Agent D1).
 
-25+ tests covering feeds, trend_analyzer, opportunity_finder,
-daily_digest, auto_topic, and literature/trends.
+25+ tests covering feeds, trend_analyzer,
+daily_digest and literature/trends.
 """
 
 from __future__ import annotations
@@ -12,10 +12,8 @@ from typing import Any
 from unittest.mock import patch
 
 from berb.literature.trends import LiteratureTrendAnalyzer
-from berb.trends.auto_topic import AutoTopicGenerator
 from berb.trends.daily_digest import DailyDigest
 from berb.trends.feeds import FeedManager
-from berb.trends.opportunity_finder import OpportunityFinder
 from berb.trends.trend_analyzer import _STOPWORDS, TrendAnalyzer
 
 # ---------------------------------------------------------------------------
@@ -49,21 +47,6 @@ def _make_papers(n: int = 10) -> list[dict[str, Any]]:
             }
         )
     return papers
-
-
-class MockLLM:
-    async def chat_async(self, prompt: str) -> str:
-        return (
-            "TOPIC: Graph transformers for drug discovery | "
-            "WHY: Rising trend | FEASIBILITY: high\n"
-            "TOPIC: Diffusion models for 3D generation | "
-            "WHY: New paradigm | FEASIBILITY: medium\n"
-        )
-
-
-class FailingLLM:
-    async def chat_async(self, prompt: str) -> str:
-        raise RuntimeError("API error")
 
 
 # ===================================================================
@@ -214,77 +197,6 @@ class TestTrendAnalyzer:
 
 
 # ===================================================================
-# OpportunityFinder tests
-# ===================================================================
-
-
-class TestOpportunityFinder:
-    def test_heuristic_no_llm(self):
-        finder = OpportunityFinder()
-        trend_analysis = {
-            "rising_keywords": [
-                {"keyword": "graph neural", "count": 10},
-                {"keyword": "attention", "count": 8},
-                {"keyword": "diffusion", "count": 6},
-            ],
-            "method_trends": [
-                {"method": "transformer", "mention_count": 12},
-                {"method": "contrastive learning", "mention_count": 7},
-            ],
-        }
-        result = asyncio.run(finder.find_opportunities(trend_analysis, ["ml"]))
-        assert len(result) > 0
-        assert all("topic" in opp for opp in result)
-        assert all(opp["source"] == "heuristic" for opp in result)
-
-    def test_heuristic_empty_trends(self):
-        finder = OpportunityFinder()
-        result = asyncio.run(
-            finder.find_opportunities({"rising_keywords": [], "method_trends": []}, ["ml"])
-        )
-        assert result == []
-
-    def test_llm_path(self):
-        finder = OpportunityFinder(llm_client=MockLLM())
-        trend_analysis = {
-            "rising_keywords": [{"keyword": "graph", "count": 10}],
-            "method_trends": [{"method": "transformer", "mention_count": 5}],
-        }
-        result = asyncio.run(finder.find_opportunities(trend_analysis, ["ml"]))
-        assert len(result) >= 1
-        assert result[0]["source"] == "llm"
-
-    def test_llm_fallback_on_failure(self):
-        finder = OpportunityFinder(llm_client=FailingLLM())
-        trend_analysis = {
-            "rising_keywords": [{"keyword": "test", "count": 5}],
-            "method_trends": [{"method": "GAN", "mention_count": 3}],
-        }
-        result = asyncio.run(finder.find_opportunities(trend_analysis, ["ml"]))
-        assert all(opp["source"] == "heuristic" for opp in result)
-
-    def test_parse_opportunities(self):
-        response = (
-            "TOPIC: Adaptive transformers | WHY: Trending | FEASIBILITY: high\n"
-            "TOPIC: Diffusion for audio | WHY: New area | FEASIBILITY: medium\n"
-            "Some noise line\n"
-        )
-        result = OpportunityFinder._parse_opportunities(response)
-        assert len(result) == 2
-        assert result[0]["topic"] == "Adaptive transformers"
-        assert result[0]["feasibility"] == "high"
-
-    def test_heuristic_max_five(self):
-        finder = OpportunityFinder()
-        trend_analysis = {
-            "rising_keywords": [{"keyword": f"kw{i}", "count": 10} for i in range(10)],
-            "method_trends": [{"method": f"method{i}", "mention_count": 5} for i in range(10)],
-        }
-        result = asyncio.run(finder.find_opportunities(trend_analysis, ["ml"]))
-        assert len(result) <= 5
-
-
-# ===================================================================
 # DailyDigest tests
 # ===================================================================
 
@@ -353,97 +265,6 @@ class TestDailyDigest:
             digest = DailyDigest(fm)
             result = asyncio.run(digest.generate(["ml"]))
         assert "et al." in result
-
-
-# ===================================================================
-# AutoTopicGenerator tests
-# ===================================================================
-
-
-class TestAutoTopicGenerator:
-    def test_generate_candidates(self):
-        analyzer = TrendAnalyzer()
-        finder = OpportunityFinder()
-        gen = AutoTopicGenerator(analyzer, finder)
-        papers = _make_papers(10)
-        candidates = asyncio.run(gen.generate_candidates(["ml"], papers, count=3))
-        assert len(candidates) <= 3
-        if candidates:
-            assert "topic" in candidates[0]
-            assert "overall_score" in candidates[0]
-
-    def test_generate_candidates_empty(self):
-        analyzer = TrendAnalyzer()
-        finder = OpportunityFinder()
-        gen = AutoTopicGenerator(analyzer, finder)
-        candidates = asyncio.run(gen.generate_candidates(["ml"], [], count=3))
-        # With empty papers, heuristic has no keywords/methods → no opportunities
-        assert isinstance(candidates, list)
-
-    def test_auto_select_default_fallback(self):
-        analyzer = TrendAnalyzer()
-        finder = OpportunityFinder()
-        gen = AutoTopicGenerator(analyzer, finder)
-        result = asyncio.run(gen.auto_select(["ml"], []))
-        assert "topic" in result
-        assert result["source"] == "default"
-
-    def test_score_candidate_feasibility(self):
-        opp_high = {"topic": "unique topic xyz", "feasibility": "high"}
-        opp_low = {"topic": "unique topic xyz", "feasibility": "low"}
-        trend = {"rising_keywords": [], "paper_count": 50}
-        score_h = AutoTopicGenerator._score_candidate(opp_high, trend)
-        score_l = AutoTopicGenerator._score_candidate(opp_low, trend)
-        assert score_h["feasibility"] == 0.9
-        assert score_l["feasibility"] == 0.3
-        assert score_h["overall"] > score_l["overall"]
-
-    def test_score_candidate_novelty_decay(self):
-        opp = {"topic": "graph neural", "feasibility": "medium"}
-        trend = {
-            "rising_keywords": [
-                {"keyword": "graph neural", "count": 10},
-                {"keyword": "neural network", "count": 8},
-            ],
-            "paper_count": 50,
-        }
-        score = AutoTopicGenerator._score_candidate(opp, trend)
-        assert score["novelty"] < 1.0  # overlap penalizes novelty
-
-    def test_score_candidate_weights(self):
-        """Overall = 0.4*novelty + 0.3*feasibility + 0.3*impact."""
-        opp = {"topic": "totally unique xyz", "feasibility": "high"}
-        trend = {"rising_keywords": [], "paper_count": 50}
-        score = AutoTopicGenerator._score_candidate(opp, trend)
-        expected = round(
-            0.4 * score["novelty"] + 0.3 * score["feasibility"] + 0.3 * score["impact"],
-            3,
-        )
-        assert score["overall"] == expected
-
-    def test_format_candidates_empty(self):
-        analyzer = TrendAnalyzer()
-        finder = OpportunityFinder()
-        gen = AutoTopicGenerator(analyzer, finder)
-        assert "No candidate" in gen.format_candidates([])
-
-    def test_format_candidates_with_data(self):
-        analyzer = TrendAnalyzer()
-        finder = OpportunityFinder()
-        gen = AutoTopicGenerator(analyzer, finder)
-        candidates = [
-            {
-                "topic": "Test topic",
-                "overall_score": 0.75,
-                "novelty_score": 0.8,
-                "feasibility_score": 0.7,
-                "impact_score": 0.6,
-                "rationale": "Good idea",
-            }
-        ]
-        output = gen.format_candidates(candidates)
-        assert "Test topic" in output
-        assert "0.75" in output
 
 
 # ===================================================================
