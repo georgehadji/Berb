@@ -1,6 +1,6 @@
 # Plan: fix the 39 defects of the 2026-12-31 hunt
 
-Written 2026-12-31. Status: approved, PRs 1 to 4 are merged, PR 5 is built. Starting point: `main` at
+Written 2026-12-31. Status: approved, PRs 1 to 5 are merged, PR 6 is built. Starting point: `main` at
 `dc9bf36`.
 
 The defects, their evidence and a tested patch are in
@@ -100,7 +100,7 @@ None is needed to fix a defect.
       `phi-` must become `phi`, or "Phi-3" is no longer found, and `omics` no
       longer matches inside "genomics". That word has its own entry; check that
       "proteomics" and similar words still find a domain.
-- [ ] **Tests.** Move each test to the file of its module, as listed below.
+- [x] **Tests.** Move each test to the file of its module, as listed below.
 
 ## Pull requests
 
@@ -240,14 +240,25 @@ Changed while building:
 E1 to E6. The six fixes depend on one another and land together. The loop is
 off by default, so this one is the least urgent.
 
-- [ ] Take over `runner.py` and `discovery.py`.
-- [ ] Check that `to_stage` and `stop_on_gate` reach all three recursive calls.
-- [ ] Tests: `test_discovery_pipeline.py` (new, for `pipeline/discovery.py`),
+- [x] Take over `runner.py` and `discovery.py`.
+- [x] Check that `to_stage` and `stop_on_gate` reach all three recursive calls.
+- [x] Tests: `test_discovery_pipeline.py` (new, for `pipeline/discovery.py`),
       with the edits to `test_discovery_loop.py` and `test_cost_accounting.py`.
-- [ ] Update `docs/map/objects/pipeline-core/runner.md`: its second step says
+- [x] Update `docs/map/objects/pipeline-core/runner.md`: its second step says
       that the loop runs before the first level. After E1 it runs when stage 7
       is due.
-- [ ] Do not switch the loop on. That needs a paid run and your approval.
+- [x] Do not switch the loop on. That needs a paid run and your approval.
+
+Changed while building:
+
+- **The loop needs automatic gate approval (E3).** With gates that wait for a
+  person, every direction would stop at stage 9 after paying for stages 7 and 8,
+  and none could win. The loop is now skipped with a warning in that case.
+- **A stop request ends the run before stage 7.** The prepared patch still ran
+  stage 7, and it saved directions that never ran as dead ends.
+- **Ranking (E4).** Only the run's metric, or `primary_metric`, is compared. A
+  direction without a metric counted as 0.0 and would have won when minimizing.
+- **Traces** go back to the run's own directory after the loop.
 
 ## Checks for every pull request
 

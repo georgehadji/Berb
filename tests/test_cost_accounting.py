@@ -197,10 +197,14 @@ def _capture_execute_pipeline(monkeypatch: pytest.MonkeyPatch) -> list[dict]:
 
 
 async def test_discovery_slice_does_not_reset_the_run(tmp_path, monkeypatch) -> None:
+    from pathlib import Path
+
+    from berb.config import RCConfig
     from berb.pipeline.discovery import make_stage_slice_executor
 
     calls = _capture_execute_pipeline(monkeypatch)
-    execute = make_stage_slice_executor(run_dir=tmp_path, run_id="r", config=None, adapters=None)
+    config = RCConfig.load(Path("config.berb.yaml"), check_paths=False)
+    execute = make_stage_slice_executor(run_dir=tmp_path, run_id="r", config=config, adapters=None)
 
     await execute("a direction", 1)
 

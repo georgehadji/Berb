@@ -289,6 +289,7 @@ async def _maybe_run_discovery(
     adapters: AdapterBundle,
     from_stage: Stage,
     auto_approve_gates: bool,
+    stop_on_gate: bool = False,
     kb_root: Path | None,
     stop_event: threading.Event | None = None,
 ) -> str:
@@ -307,6 +308,10 @@ async def _maybe_run_discovery(
             "Discovery loop skipped: run starts at %s, past the 7-15 slice", from_stage.name
         )
         return ""
+    if stop_on_gate and not auto_approve_gates:
+        # Every task would end at the gate of stage 9, after paying for stages 7-8.
+        logger.warning("Discovery loop skipped: it needs gates to be approved automatically")
+        return ""
 
     from berb.pipeline.discovery import promote_best_task, run_discovery
 
@@ -323,6 +328,9 @@ async def _maybe_run_discovery(
     except Exception:  # noqa: BLE001
         logger.exception("Discovery loop failed — falling back to a single-pass run")
         return ""
+
+    if stop_event is not None and stop_event.is_set():
+        return ""  # unfinished: a resume runs the loop again
 
     print(
         f"[{run_id}] Discovery: {result.total_cycles} cycle(s), "
@@ -416,36 +424,7 @@ async def execute_pipeline(
     # Build DAG levels for concurrent execution
     # Each level is a set of stages whose dependencies are met
     # Levels are processed sequentially; stages within a level run concurrently
-    # Discovery loop (research.discovery.enabled, default off). It re-runs the
-    # stage 7-15 slice across several candidate directions and promotes the
-    # winner's artifacts here, so writing continues from the best direction
-    # rather than the only one. Skipped on a PIVOT recursion (_pivot_depth > 0)
-    # and when the slice is not in this run's window — a --from-stage of
-    # PAPER_OUTLINE is resuming a decided run, not choosing a direction.
-    skip_slice: set[Stage] = set()
-    if _pivot_depth == 0 and to_stage is None:
-        promoted = await _maybe_run_discovery(
-            run_dir=run_dir,
-            run_id=run_id,
-            config=config,
-            adapters=adapters,
-            from_stage=from_stage,
-            auto_approve_gates=auto_approve_gates,
-            kb_root=kb_root,
-            stop_event=stop_event,
-        )
-        if promoted:
-            skip_slice = {
-                st
-                for st in Stage
-                if int(Stage.SYNTHESIS) <= int(st) <= int(Stage.RESEARCH_DECISION)
-            }
-
     levels = _build_dag_levels(resolve_stage_order(from_stage))
-    if skip_slice:
-        levels = [
-            remaining for remaining in ((level - skip_slice) for level in levels) if remaining
-        ]
     if to_stage is not None:
         # Drop stages past the bound, then drop levels emptied by that.
         levels = [
@@ -455,10 +434,42 @@ async def execute_pipeline(
         ]
 
     stopped = False
+    skip_slice: set[Stage] = set()
     for level_stages in levels:
         if stop_event is not None and stop_event.is_set():
             stopped = True
             break
+        # Discovery loop (research.discovery.enabled, default off). It re-runs the
+        # stage 7-15 slice across several candidate directions and promotes the
+        # winner's artifacts here, so writing continues from the best direction
+        # rather than the only one. It starts when that slice is due, because it
+        # reads the artifacts of stages 1-6. Skipped on a PIVOT recursion
+        # (_pivot_depth > 0) and when the slice is not in this run's window — a
+        # --from-stage of PAPER_OUTLINE is resuming a decided run, not choosing a
+        # direction.
+        if Stage.SYNTHESIS in level_stages and _pivot_depth == 0 and to_stage is None:
+            promoted = await _maybe_run_discovery(
+                run_dir=run_dir,
+                run_id=run_id,
+                config=config,
+                adapters=adapters,
+                from_stage=from_stage,
+                auto_approve_gates=auto_approve_gates,
+                stop_on_gate=stop_on_gate,
+                kb_root=kb_root,
+                stop_event=stop_event,
+            )
+            _configure_tracing(run_dir)  # the tasks pointed it at their own directories
+            if stop_event is not None and stop_event.is_set():
+                stopped = True
+                break
+            if promoted:
+                skip_slice = {s for s in Stage if Stage.SYNTHESIS <= s <= Stage.RESEARCH_DECISION}
+                for done in sorted(skip_slice):  # a resume must not repeat them
+                    checkpoint_mgr.write(run_dir, done, run_id)
+        level_stages = level_stages - skip_slice
+        if not level_stages:
+            continue
         # Run all stages in this level — they're eligible by construction
         if len(level_stages) == 1:
             stage = next(iter(level_stages))
@@ -530,6 +541,7 @@ async def execute_pipeline(
                     stage=stage,
                     result=result,
                     pivot_depth=_pivot_depth,
+                    to_stage=to_stage,
                     auto_approve_gates=auto_approve_gates,
                     stop_on_gate=stop_on_gate,
                     skip_noncritical=skip_noncritical,
@@ -674,6 +686,7 @@ async def _handle_pivot(
     stage: Stage,
     result: StageResult,
     pivot_depth: int,
+    to_stage: Stage | None = None,
     auto_approve_gates: bool,
     stop_on_gate: bool,
     skip_noncritical: bool,
@@ -697,6 +710,7 @@ async def _handle_pivot(
             config=config,
             adapters=adapters,
             from_stage=Stage.PAPER_OUTLINE,
+            to_stage=to_stage,
             auto_approve_gates=auto_approve_gates,
             stop_on_gate=stop_on_gate,
             skip_noncritical=skip_noncritical,
@@ -729,6 +743,7 @@ async def _handle_pivot(
             config=config,
             adapters=adapters,
             from_stage=rollback_target,
+            to_stage=to_stage,
             auto_approve_gates=auto_approve_gates,
             stop_on_gate=stop_on_gate,
             skip_noncritical=skip_noncritical,
@@ -768,6 +783,7 @@ async def _handle_pivot(
             config=config,
             adapters=adapters,
             from_stage=Stage.PAPER_OUTLINE,
+            to_stage=to_stage,
             auto_approve_gates=auto_approve_gates,
             stop_on_gate=stop_on_gate,
             skip_noncritical=skip_noncritical,

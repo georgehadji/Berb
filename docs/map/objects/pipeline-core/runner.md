@@ -20,11 +20,11 @@ With today's contracts three levels hold two stages: CODE_GENERATION with RESOUR
 ## Shape (movement, in order)
 
 1. Open `EventStore` (`event_log.json`), start tracing at depth 0, reset the cost tracker only if asked, and write `topic.txt` once.
-2. `_maybe_run_discovery`: if `research.discovery.enabled`, the depth is 0, `to_stage` is None and the run starts at stage 7 or earlier, run the discovery loop before the first level, and skip stages 7 to 15 if it promoted a result.
-3. Before each level, check `stop_event`; if it is set, the run ends with final status `stopped`.
+2. Before each level, check `stop_event`; if it is set, the run ends with final status `stopped`.
+3. When stage 7 is due, `_maybe_run_discovery`: if `research.discovery.enabled`, the depth is 0, `to_stage` is None and gates are approved automatically, run the discovery loop. If it promoted a result, checkpoint stages 7 to 15 and skip them. A stop during the loop ends the run before stage 7, so a resume runs the loop again.
 4. Per stage: `_execute_single_stage`, then `_run_sync_stage_internal`, then [[executor]]. A heartbeat is written before and after the stage; a [[checkpoint]] is written only on DONE.
 5. All results of a level are recorded before any of them is acted on, so a failing stage does not drop a finished sibling.
-6. Stage 14 DONE with `experiment.repair.enabled` runs `_run_diagnosis_and_repair`. Stage 15 DONE with a pivot or refine decision calls `_handle_pivot`, which archives the rolled-back stages and recurses.
+6. Stage 14 DONE with `experiment.repair.enabled` runs `_run_diagnosis_and_repair`. Stage 15 DONE with a pivot or refine decision calls `_handle_pivot`, which archives the rolled-back stages and recurses within the same `to_stage`.
 7. FAILED stops the run unless `skip_noncritical` is set and the stage is in `NONCRITICAL_STAGES`. BLOCKED_APPROVAL stops it only with `stop_on_gate`. `gate_policy` turns the project mode and the auto-approve flag into those two settings.
 8. Epilogue: `pipeline_summary.json`, `cost_report.json` (outermost call only), evolution lessons, the MetaClaw post hook, `package_deliverables`. Errors in lessons, MetaClaw and packaging are logged and swallowed.
 
@@ -36,7 +36,7 @@ With today's contracts three levels hold two stages: CODE_GENERATION with RESOUR
 ## If you change this
 
 - **Hits:** every caller of `execute_pipeline`: `berb/cli.py`, `cmd_run` (`berb run`, including `--resume`); `berb/cli.py`, `cmd_literature` (stages 1 to 8); `berb/server/routes/pipeline.py`, `start_pipeline`; `berb/pipeline/discovery.py`, `make_stage_slice_executor`; and three recursive calls in `_handle_pivot`. Changing the signature or the return value hits all of them.
-- **Hits:** tests `tests/test_berb_runner.py`, `tests/test_honest_status.py`, `tests/e2e_real_llm.py`.
+- **Hits:** tests `tests/test_berb_runner.py`, `tests/test_discovery_pipeline.py`, `tests/test_honest_status.py`, `tests/e2e_real_llm.py`.
 - **Does not hit:** what a stage does or how outputs are validated; that is [[executor]] and [[contract]].
 - **Watch:** a pass-through parameter must be added to the three recursive calls as well, or it is lost after the first pivot.
 

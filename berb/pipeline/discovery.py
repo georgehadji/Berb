@@ -20,8 +20,10 @@ from __future__ import annotations
 
 import json
 import logging
+import math
 import threading
 import uuid
+from dataclasses import replace
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
@@ -91,7 +93,7 @@ def make_stage_slice_executor(
     Args:
         run_dir: The parent run directory.
         run_id: The parent run id; each task's id is derived from it.
-        config: Run config, passed through to the stages unchanged.
+        config: Run config. The stages see it with the task added to the topic.
         adapters: The adapter bundle the stages need.
         auto_approve_gates: Passed through to ``execute_pipeline``.
         kb_root: Passed through to ``execute_pipeline``.
@@ -102,9 +104,14 @@ def make_stage_slice_executor(
         A coroutine matching
         :data:`~berb.research.discovery_loop.TaskExecutor`.
     """
+    from berb.llm.cost_tracker import get_cost_tracker
     from berb.pipeline.runner import execute_pipeline
 
+    tracker = get_cost_tracker()
+    charged = tracker.total_usd()
+
     async def _execute(task: str, cycle: int) -> TaskOutcome:
+        nonlocal charged
         task_dir = run_dir / "discovery" / f"cycle-{cycle}" / uuid.uuid4().hex[:8]
         task_dir.mkdir(parents=True, exist_ok=True)
         (task_dir / "task.txt").write_text(task, encoding="utf-8")
@@ -114,10 +121,15 @@ def make_stage_slice_executor(
         # this slice does not write there.
         _seed_prior_artifacts(run_dir, task_dir)
 
-        results = await execute_pipeline(
+        await execute_pipeline(
             run_dir=task_dir,
             run_id=f"{run_id}-c{cycle}-{task_dir.name}",
-            config=config,
+            config=replace(
+                config,
+                research=replace(
+                    config.research, topic=f"{config.research.topic} (direction to pursue: {task})"
+                ),
+            ),
             adapters=adapters,
             from_stage=DISCOVERY_FIRST_STAGE,
             to_stage=DISCOVERY_LAST_STAGE,
@@ -125,7 +137,13 @@ def make_stage_slice_executor(
             kb_root=kb_root,
             stop_event=stop_event,
         )
-        outcome = _outcome_from_slice(task, cycle, task_dir, results)
+        # Slices of a cycle overlap and share one tracker: each takes what no
+        # other has been charged yet, so the sum is exact.
+        spent = tracker.total_usd()
+        cost, charged = spent - charged, spent
+        outcome = _outcome_from_slice(
+            task, cycle, task_dir, cost_usd=cost, metric_key=config.experiment.metric_key
+        )
         _record_task(run_dir, task, cycle, task_dir, outcome)
         return outcome
 
@@ -199,7 +217,11 @@ def promote_best_task(run_dir: Path, *, maximize: bool = True) -> str:
 
     best = max(
         admitted,
-        key=lambda e: float(e.get("effect_size", 0.0)) * (1 if maximize else -1),
+        # A task without a metric has effect 0.0, which would win when minimizing.
+        key=lambda e: (
+            bool(e.get("metric_key")),
+            float(e.get("effect_size", 0.0)) * (1 if maximize else -1),
+        ),
     )
     src = run_dir / str(best["task_dir"])
     for stage in range(int(DISCOVERY_FIRST_STAGE), int(DISCOVERY_LAST_STAGE) + 1):
@@ -237,7 +259,9 @@ def _outcome_from_slice(
     task: str,
     cycle: int,
     task_dir: Path,
-    results: list[Any],
+    *,
+    cost_usd: float = 0.0,
+    metric_key: str = "",
 ) -> TaskOutcome:
     """Read a completed slice's artifacts into a TaskOutcome.
 
@@ -248,7 +272,7 @@ def _outcome_from_slice(
     """
     finding_id = f"c{cycle}-{task_dir.name}"
     decision = _read_decision(task_dir)
-    metric_key, effect = _read_metric(task_dir)
+    metric_key, effect = _read_metric(task_dir, metric_key)
 
     if decision == "PROCEED":
         return TaskOutcome(
@@ -262,7 +286,7 @@ def _outcome_from_slice(
                     source_cycle=cycle,
                 ),
             ),
-            cost_usd=_slice_cost(results),
+            cost_usd=cost_usd,
         )
 
     if not decision:
@@ -270,7 +294,7 @@ def _outcome_from_slice(
         # nothing: the loop records an empty outcome as a dead end, which is
         # the honest reading of "we tried and learned nothing".
         logger.info("Discovery task reached no decision: %s", task[:80])
-        return TaskOutcome(cost_usd=_slice_cost(results))
+        return TaskOutcome(cost_usd=cost_usd)
 
     return TaskOutcome(
         rejected=(
@@ -291,7 +315,7 @@ def _outcome_from_slice(
                 source_cycle=cycle,
             ),
         ),
-        cost_usd=_slice_cost(results),
+        cost_usd=cost_usd,
     )
 
 
@@ -307,26 +331,24 @@ def _read_decision(task_dir: Path) -> str:
     return str(data.get("decision", "")).upper() if isinstance(data, dict) else ""
 
 
-def _read_metric(task_dir: Path) -> tuple[str, float]:
-    """Return stage 14's headline metric as ``(key, value)``, or ``("", 0.0)``."""
-    path = task_dir / f"stage-{int(Stage.RESULT_ANALYSIS):02d}" / "metrics.json"
+def _read_metric(task_dir: Path, metric_key: str = "") -> tuple[str, float]:
+    """Return stage 14's mean for the run's metric as ``(key, value)``, or ``("", 0.0)``."""
+    path = task_dir / f"stage-{int(Stage.RESULT_ANALYSIS):02d}" / "experiment_summary.json"
     if not path.exists():
         return "", 0.0
     try:
         data = json.loads(path.read_text(encoding="utf-8"))
     except (OSError, ValueError):
         return "", 0.0
-    if not isinstance(data, dict):
+    summary = data.get("metrics_summary") if isinstance(data, dict) else None
+    if not isinstance(summary, dict):
         return "", 0.0
-    for key, value in data.items():
-        if isinstance(value, int | float) and not isinstance(value, bool):
-            return str(key), float(value)
+    for key in (metric_key, "primary_metric"):  # any other key would rank unlike things
+        stats = summary.get(key)
+        mean = stats.get("mean") if isinstance(stats, dict) else None
+        if isinstance(mean, int | float) and math.isfinite(mean):
+            return key, float(mean)
     return "", 0.0
-
-
-def _slice_cost(results: list[Any]) -> float:
-    """Sum whatever cost the slice's stage results reported."""
-    return sum(float(getattr(r, "cost_usd", 0.0) or 0.0) for r in results)
 
 
 async def run_discovery(
@@ -371,5 +393,7 @@ async def run_discovery(
         ),
     )
     result = await loop.run()
-    loop.save_world_model(run_dir / "world_model.json")
+    if stop_event is None or not stop_event.is_set():
+        # After a stop the model lists directions that never ran as dead ends.
+        loop.save_world_model(run_dir / "world_model.json")
     return result
