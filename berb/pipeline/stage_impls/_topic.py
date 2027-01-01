@@ -196,13 +196,15 @@ Derived from `goal.md` for topic: {config.research.topic}
     # Quick LLM check: is the topic well-scoped for a conference paper?
     # If score < 5, tell the user the suggested topic; the run keeps theirs.
     if llm is not None:
+        _, _field, _venues = _detect_domain(config.research.topic, config.research.domains)
         try:
             _eval_resp = llm.chat(
                 [
                     {
                         "role": "user",
                         "content": (
-                            "Evaluate this research topic for a top ML conference paper. "
+                            f"Evaluate this research topic for a paper in a top {_field} venue "
+                            f"(such as {_venues}). "
                             "Score 1-10 on: (a) novelty, (b) specificity, (c) feasibility. "
                             "If overall score < 5, suggest a refined topic.\n\n"
                             f"Topic: {config.research.topic}\n\n"
@@ -211,10 +213,7 @@ Derived from `goal.md` for topic: {config.research.topic}
                         ),
                     }
                 ],
-                system=(
-                    f"You are a senior {_detect_domain(config.research.topic, config.research.domains)[1]} "
-                    f"researcher evaluating research topic quality."
-                ),
+                system=(f"You are a senior {_field} researcher evaluating research topic quality."),
             )
             _eval_data = _safe_json_loads(_eval_resp.content, {})
             if isinstance(_eval_data, dict):

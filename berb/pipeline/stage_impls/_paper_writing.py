@@ -2380,7 +2380,7 @@ def _execute_paper_draft(
     _domain_id, _domain_name, _domain_venues = _detect_domain(
         config.research.topic, config.research.domains
     )
-    _empirical_domains = {"ml", "engineering", "biology", "chemistry"}
+    _empirical_domains = {"ml", "dynamics", "engineering", "biology", "chemistry"}
     if not has_real_metrics:
         if _domain_id in _empirical_domains:
             logger.error(

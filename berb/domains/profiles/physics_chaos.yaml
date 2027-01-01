@@ -1,60 +1,98 @@
-# Physics Domain - Chaos Detection Profile
----
 domain_id: physics_chaos
-display_name: "Physics - Chaos & Nonlinear Dynamics"
-experiment_paradigm: "Numerical simulation"
+display_name: Dynamical Systems and Celestial Mechanics
+parent_domain: physics
+
+experiment_paradigm: simulation
+condition_terminology:
+  baseline: reference method or known result
+  proposed: proposed method
+  variant: parameter variant
+  input: initial conditions
+  metric: chaos indicator or error
+
+typical_file_structure:
+  config.py: "Parameters (energy, perturbation, timestep, grid of initial conditions)"
+  system.py: "Equations of motion or map, with the variational equations or tangent map"
+  integrator.py: "Symplectic integrator or map iteration"
+  indicators.py: "Chaos indicators (Lyapunov exponents, SALI, GALI, FLI)"
+  main.py: "Entry point: setup → integrate → classify orbits → report"
+
+entry_point: main.py
+
 core_libraries:
   - numpy
   - scipy
+  - matplotlib
 
-description: |
-  Chaos detection and analysis for nonlinear dynamical systems.
+docker_image: researchclaw/sandbox-physics:latest
+gpu_required: false
 
-keywords:
-  - Lyapunov exponents
-  - Bifurcation diagrams
-  - Poincaré sections
-  - Strange attractors
-  - Period doubling
-  - Chaos theory
+pip_packages:
+  - numpy
+  - scipy
+  - matplotlib
 
-benchmark_systems:
-  lorenz_63:
-    system: lorenz
-    parameters:
-      sigma: 10.0
-      rho: 28.0
-      beta: 2.667
-    expected_lyapunov:
-      lambda1: 0.9056
-      lambda2: 0.0
-      lambda3: -14.572
+metric_types:
+  - scalar
+  - convergence
 
-  henon_heiles:
-    system: henon_heiles
-    parameters:
-      energy_range: [0.0833, 0.1667]
-    transition_energy: 0.1667
-    expected_behavior:
-      below_transition: regular
-      above_transition: chaotic
+standard_baselines:
+  - maximal Lyapunov exponent
+  - SALI
+  - GALI
+  - FLI
 
-  double_pendulum:
-    system: double_pendulum
-    parameters:
-      m1: 1.0
-      m2: 1.0
-      l1: 1.0
-      l2: 1.0
-    expected_behavior: chaotic
+evaluation_protocol: "Check the code on a system with a known result first. Classify the same initial conditions with every method, and repeat with a longer time and a smaller timestep."
+statistical_tests:
+  - relative_error
+  - bootstrap_confidence_interval
 
-integration_methods:
-  - "Velocity Verlet (2nd order)"
-  - "Yoshida (4th order symplectic)"
+output_formats:
+  - latex_table
 
-analysis_tools:
-  - Lyapunov exponent computation
-  - Bifurcation diagram generation
-  - Poincaré section computation
-  - Phase space visualization
-  - Energy drift monitoring
+figure_types:
+  - phase_space_plot
+  - poincare_section
+  - stability_map
+  - indicator_time_evolution
+
+github_search_terms:
+  - lyapunov exponent python
+  - symplectic integrator python
+  - standard map chaos numpy
+  - rebound n-body python
+
+paper_keywords:
+  - Hamiltonian system
+  - chaos indicator
+  - symplectic map
+  - Lyapunov exponent
+  - mean-motion resonance
+
+compute_budget_guidance: |
+  Time budget considerations for dynamical systems:
+  - Iterate all initial conditions together as numpy arrays, not one orbit at a time
+  - Maps are far cheaper than flows; use them first to test an idea
+  - Time a small grid first, then choose grid size and integration time to fit the budget
+  - Chaotic orbits near regular regions can stay there for a long time; spend budget on time before grid size
+
+dataset_guidance: |
+  Dynamical systems generate their own data:
+  - Define initial conditions in code (a grid or a seeded random sample)
+  - Use standard systems: standard map, Hénon map, Hénon-Heiles, restricted three-body problem
+  - Do NOT download external datasets
+
+code_generation_hints: |
+  Dynamical systems code requirements:
+  1. For Hamiltonian flows use a symplectic integrator; report the maximum relative energy error
+  2. Evolve deviation vectors with the variational equations or the tangent map, and renormalize them
+  3. Validate before the main run: the standard map's maximal Lyapunov exponent approaches ln(K/2) for large K
+  4. Use the same initial conditions for every method
+  5. Output all results to results.json
+
+result_analysis_hints: |
+  Dynamical systems result analysis:
+  - Show that the conclusion holds for a longer time and a smaller timestep
+  - Report how many orbits stay unclassified; do not force them into regular or chaotic
+  - A finite-time indicator does not prove that an orbit is regular
+  - Individual chaotic trajectories are not reproducible; compare statistics over many orbits
