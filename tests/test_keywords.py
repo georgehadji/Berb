@@ -58,6 +58,15 @@ def test_exploration_does_not_load_lora_docs():
 
 
 DYNAMICS_TOPICS = [
+    "Weak chaos near resonances",
+    "Stable chaos of asteroids",
+    "Symplectic integrators for solar system dynamics",
+    "Earth-Moon transfer trajectories",
+    "Long-term evolution of cislunar objects",
+    "Lunar orbits under solar perturbation",
+    "Lidov-Kozai cycles of satellites",
+    "Close encounters of near-Earth asteroids",
+    "Lifetimes of near Earth objects",
     "Chaos indicators in Hamiltonian systems",
     "Chaotic diffusion in the solar system",
     "Secular resonances and long-term stability of Mercury",
