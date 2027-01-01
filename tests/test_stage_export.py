@@ -9,9 +9,12 @@ import pytest
 
 from berb.adapters import AdapterBundle
 from berb.config import RCConfig
+from berb.literature.verify import VerificationReport
 from berb.pipeline._figure_helpers import _generate_neurips_checklist
+from berb.pipeline.stage_impls._archive import _sanitize_fabricated_data
 from berb.pipeline.stage_impls._export import _execute_export_publish, _strip_outer_fence
 from berb.pipeline.stages import StageStatus
+from tests.test_paper_verifier import NUMBER_NOTATIONS
 
 _PAPER = "# Title\n\n```python\nx = 1\n```\n\nEnd."
 
@@ -71,12 +74,15 @@ def test_checklist_makes_no_claim_for_the_authors() -> None:
     assert checklist.count("[To be completed by the authors]") == 5
 
 
-def _export_with_ablation_chart(tmp_path: Path, paper: str) -> list[str]:
+def _export_with_ablation_chart(tmp_path: Path, paper: str, bib: str = "") -> list[str]:
     run_dir = tmp_path / "run"
     (run_dir / "stage-14/charts").mkdir(parents=True)
     (run_dir / "stage-14/charts/ablation_analysis.png").write_bytes(b"png")
     (run_dir / "stage-19").mkdir()
     (run_dir / "stage-19/paper_revised.md").write_text(paper, encoding="utf-8")
+    if bib:
+        (run_dir / "stage-04").mkdir()
+        (run_dir / "stage-04/references.bib").write_text(bib, encoding="utf-8")
     stage_dir = run_dir / "stage-22"
     stage_dir.mkdir()
     config = RCConfig.load(
@@ -105,3 +111,46 @@ def test_chart_is_inserted_before_the_heading_not_inside_it(tmp_path: Path) -> N
     )
     chart = next(i for i, line in enumerate(lines) if "ablation_analysis.png" in line)
     assert lines.index("## Method") < chart < lines.index("## Results")
+
+
+@pytest.mark.parametrize(
+    ("text", "measured", "supported"),
+    [
+        *NUMBER_NOTATIONS,
+        ("95,432", [0.8123], False),
+        ("81.2%\u201384.6%", [81.2, 84.6], True),
+        ("StepLR-330", [0.8123], True),
+        ("seeds 21-25", [0.8123], True),
+    ],
+)
+def test_table_cleaning_agrees_with_the_number_check(
+    tmp_path: Path, text: str, measured: list[float], supported: bool
+) -> None:
+    summary = {
+        "metric_key": "acc",
+        "best_run": {"metrics": {}},
+        "condition_summaries": {f"C{i}": {"metrics": {"acc": v}} for i, v in enumerate(measured)},
+        "metrics_summary": {f"C{i}": {"mean": v} for i, v in enumerate(measured)},
+    }
+    (tmp_path / "experiment_summary_best.json").write_text(json.dumps(summary), encoding="utf-8")
+    table = f"| Method | score |\n|---|---|\n| A | {text} |\n"
+    assert (text in _sanitize_fabricated_data(table, tmp_path)[0]) is supported
+
+
+def test_sources_cited_with_a_semicolon_stay_in_the_bibliography(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(
+        "berb.literature.verify.verify_citations", lambda *a, **k: VerificationReport()
+    )
+    keys = ["kim2020alpha", "roe2021beta", "lee2022gamma", "poe2019unused"]
+    bib = "\n".join(f"@article{{{k},\n  title={{Paper {k}}},\n  year={{2020}}\n}}" for k in keys)
+    _export_with_ablation_chart(
+        tmp_path,
+        "# T\n\n## Introduction\n\nShown before [kim2020alpha; roe2021beta] and [lee2022gamma].\n",
+        bib,
+    )
+    out = tmp_path / "run/stage-22"
+    kept = (out / "references.bib").read_text(encoding="utf-8")
+    assert [k for k in keys if k in kept] == keys[:3]
+    assert "\\cite{kim2020alpha, roe2021beta}" in (out / "paper.tex").read_text(encoding="utf-8")

@@ -12,6 +12,8 @@ from berb.pipeline.paper_verifier import (
     verify_paper,
 )
 from berb.pipeline.verified_registry import VerifiedRegistry, prints_as
+from berb.templates.conference import NEURIPS_2025
+from berb.templates.converter import markdown_to_latex
 
 ARTIFACTS = Path(__file__).resolve().parent.parent / "artifacts"
 
@@ -363,3 +365,26 @@ class TestRealPapers:
         result = verify_paper(tex, reg)
         # May or may not reject (moderate case), but should find issues
         assert len(result.unverified_numbers) > 0 or result.lenient_violations > 0
+
+
+# (text, measured values, whether a run supports it). Table cleaning in stage 22 must
+# agree with this check, so tests/test_stage_export.py uses the same cases.
+NUMBER_NOTATIONS = [
+    ("0.8123\u20130.8456", [0.8123, 0.8456], True),
+    ("0.8123-0.8456", [0.8123, 0.8456], True),
+    ("\u22120.3517", [-0.3517], True),
+    ("1,234.5", [1234.5], True),
+    ("1,234", [1234.0], True),
+    ("10,000", [0.8123], True),  # a count, not a result
+    ("0.8123\u20130.9237", [0.8123], False),
+    ("\u22120.4444", [0.8123], False),
+    ("-0.5321", [0.8123], False),
+    ("9,234.5", [0.8123], False),
+]
+
+
+@pytest.mark.parametrize(("text", "measured", "supported"), NUMBER_NOTATIONS)
+def test_number_notations_are_read_as_written(text, measured, supported) -> None:
+    registry = _make_registry(conditions={f"C{i}": {0: v} for i, v in enumerate(measured)})
+    tex = markdown_to_latex(f"# T\n\n## Results\n\nThe score was {text} overall.\n", NEURIPS_2025)
+    assert (verify_paper(tex, registry).unsupported_measurements == []) is supported

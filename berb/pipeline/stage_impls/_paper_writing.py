@@ -1337,8 +1337,7 @@ def _validate_draft_quality(
             )
 
     # --- C-4/C-5: Citation count and recency checks ---
-    _cite_pattern = re.compile(r"\[([a-zA-Z][a-zA-Z0-9_-]*\d{4}[a-zA-Z0-9]*)\]")
-    cited_keys = set(_cite_pattern.findall(draft))
+    cited_keys = bracket_cite_keys(draft)
     if cited_keys:
         n_citations = len(cited_keys)
         if n_citations < 15:

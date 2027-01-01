@@ -377,5 +377,6 @@ def test_dropped_reference_leaves_grouped_citations(tmp_path, monkeypatch, cite)
     rc_executor._execute_citation_verify(
         stage_dir, run_dir, _config(tmp_path), AdapterBundle(), llm=llm
     )
-    assert "off2021b" not in (stage_dir / "references_verified.bib").read_text("utf-8")
+    verified_bib = (stage_dir / "references_verified.bib").read_text("utf-8")
+    assert "good2020a" in verified_bib and "off2021b" not in verified_bib
     assert "work [good2020a] exists" in (stage_dir / "paper_final_verified.md").read_text("utf-8")

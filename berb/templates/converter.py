@@ -180,13 +180,13 @@ def _sanitize_latex_output(
         r"(\\begin\{(?:verbatim|lstlisting|minted)\}.*?\\end\{(?:verbatim|lstlisting|minted)\})",
         re.DOTALL,
     )
-    _cite_re = re.compile(rf"\[({_CITE_KEY_PAT_L}(?:\s*,\s*{_CITE_KEY_PAT_L})*)\]")
+    _cite_re = re.compile(rf"\[({_CITE_KEY_PAT_L}(?:\s*[,;]\s*{_CITE_KEY_PAT_L})*)\]")
 
     def _cite_outside_verbatim(tex_src: str) -> str:
         parts = _VERBATIM_RE.split(tex_src)
         for i, part in enumerate(parts):
             if not _VERBATIM_RE.match(part):
-                parts[i] = _cite_re.sub(r"\\cite{\1}", part)
+                parts[i] = _cite_re.sub(lambda m: f"\\cite{{{m.group(1).replace(';', ',')}}}", part)
         return "".join(parts)
 
     tex = _cite_outside_verbatim(tex)
@@ -194,6 +194,7 @@ def _sanitize_latex_output(
     # 1c. BUG-110 safety net: Replace any remaining Unicode Greek/math symbols.
     #     _convert_inline handles most, but titles, captions, and preamble
     #     fragments can still contain raw Unicode that kills pdflatex.
+    tex = _MATH_SPAN_RE.sub(_symbols_in_math, tex)
     for _uchar, _lcmd in _UNICODE_GREEK_TO_LATEX.items():
         if _uchar in tex:
             tex = tex.replace(_uchar, _lcmd)
@@ -322,7 +323,13 @@ _OUTER_FENCE_GREEDY_RE = re.compile(
 
 # Pattern for raw metric values with excessive decimal places
 # e.g. 0.9717036975193437 → 0.972
-_RAW_METRIC_RE = re.compile(r"(\d+\.\d{5,})")
+# but not an arXiv ID (2301.07041) or a DOI prefix (10.48550/).
+_RAW_METRIC_RE = re.compile(
+    r"(?<![\d.])(?!\d{2}(?:0[1-9]|1[0-2])\.\d{5}(?!\d)|10\.\d{5,}/)(\d+\.\d{5,})"
+)
+
+# A whole fenced code block, for patterns compiled with re.MULTILINE.
+_FENCED_BLOCK = r"^[ \t]*```[\s\S]*?^[ \t]*```[ \t]*$"
 
 
 def _round_raw_metrics(text: str) -> str:
@@ -523,7 +530,14 @@ def _preprocess_markdown(md: str) -> str:
     #      "...text ## Abstract Body text ## 1. Introduction More text..."
     #    Ensure each heading marker starts on its own line so _parse_sections
     #    can detect them with the ^-anchored regex.
-    text = re.sub(r"(?<=[^\n]) +(#{1,4}) +", r"\n\n\1 ", text)
+    #    A # in code is a comment and in a table a column name; a single # in
+    #    prose is "number".
+    text = re.sub(
+        rf"({_FENCED_BLOCK}|^[ \t]*\|[^\n]*)|(?<=[^\n]) +(#{{2,4}}) +",
+        lambda m: m.group(1) or f"\n\n{m.group(2)} ",
+        text,
+        flags=re.MULTILINE,
+    )
 
     return text
 
@@ -757,7 +771,12 @@ def _separate_heading_body(heading: str) -> tuple[str, str]:
 
 def _parse_sections(md: str) -> list[_Section]:
     """Split Markdown into a flat list of sections by heading."""
-    matches = list(_HEADING_RE.finditer(md))
+    fenced = [m.span() for m in re.finditer(_FENCED_BLOCK, md, re.MULTILINE)]
+    matches = [
+        m
+        for m in _HEADING_RE.finditer(md)
+        if not any(start <= m.start() < end for start, end in fenced)  # a code comment
+    ]
     if not matches:
         return [_Section(level=1, heading="", body=md)]
 
@@ -1303,7 +1322,9 @@ def _parse_table_row(line: str) -> list[str]:
         line = line[1:]
     if line.endswith("|"):
         line = line[:-1]
-    return [cell.strip() for cell in line.split("|")]
+    # A bar inside inline math ($|S|$) is not a column separator.
+    line = _MATH_SPAN_RE.sub(lambda m: m.group(0).replace("|", "\x01"), line)
+    return [cell.strip().replace("\x01", "|") for cell in line.split("|")]
 
 
 def _parse_alignments(sep_line: str, ncols: int) -> list[str]:
@@ -1452,6 +1473,29 @@ _UNICODE_GREEK_TO_LATEX: dict[str, str] = {
     "\u221d": "$\\propto$",  # ∝ (proportional to)
     "\u2208": "$\\in$",  # ∈
 }
+
+# Math whose content is already in math mode. As in Pandoc, an inline $ hugs its
+# content and a closing one has no digit after it, so prices are not math.
+_MATH_SPAN_RE = re.compile(
+    r"\$\$.+?\$\$|\\\[.+?\\\]|\\\(.+?\\\)"
+    r"|\\begin\{((?:equation|align|gather|multline)\*?)\}.+?\\end\{\1\}"
+    r"|(?<![\\$])\$(?![\s$])[^$\n]*?(?<![\s\\])\$(?![\d$])",
+    re.DOTALL,
+)
+
+
+def _symbols_in_math(m: re.Match[str]) -> str:
+    """Spell Unicode symbols inside a math span as commands, without nesting ``$``."""
+    span = m.group(0)
+    for char, cmd in (
+        *_UNICODE_GREEK_TO_LATEX.items(),
+        ("\u2192", "$\\rightarrow$"),
+        ("\u2190", "$\\leftarrow$"),
+    ):
+        if char in span and cmd.startswith("$"):
+            span = span.replace(char, cmd.strip("$") + (" " if cmd[-2].isalpha() else ""))
+    return span
+
 
 _ALGO_KEYWORDS = re.compile(
     r"\b(Input|Output|Return|While|For|If|Else|Repeat|Until|Function|Procedure|Algorithm)\b",
@@ -1636,6 +1680,7 @@ def _convert_inline(text: str) -> str:
     - ``\\cite{...}`` references
     - Display math markers (already handled at block level)
     """
+    text = _MATH_SPAN_RE.sub(_symbols_in_math, text)
     # Normalize Unicode punctuation to LaTeX equivalents
     text = text.replace("\u2014", "---")  # em-dash —
     text = text.replace("\u2013", "--")  # en-dash –
