@@ -1,6 +1,6 @@
 # Plan: fix the 39 defects of the 2026-12-31 hunt
 
-Written 2026-12-31. Status: approved, PRs 1 to 3 are merged, PR 4 is built. Starting point: `main` at
+Written 2026-12-31. Status: approved, PRs 1 to 4 are merged, PR 5 is built. Starting point: `main` at
 `dc9bf36`.
 
 The defects, their evidence and a tested patch are in
@@ -96,7 +96,7 @@ None is needed to fix a defect.
 - [x] **Gap 3.** Use `bracket_cite_keys` in `_paper_writing.py:1340`. The file
       already imports it.
 - [x] **B2.** Raise `_CACHE_VERSION` to `v4` and extend the comment above it.
-- [ ] **Gap 2.** Use `mentions` in the four places. Two keywords need care:
+- [x] **Gap 2.** Use `mentions` in the four places. Two keywords need care:
       `phi-` must become `phi`, or "Phi-3" is no longer found, and `omics` no
       longer matches inside "genomics". That word has its own entry; check that
       "proteomics" and similar words still find a domain.
@@ -202,16 +202,38 @@ Changed while building:
 
 G3, G4, G5, G6 and gap 2.
 
-- [ ] Take over `utils/keywords.py`, `_domain.py`, `selector.py`, `surveyor.py`,
+- [x] Take over `utils/keywords.py`, `_domain.py`, `selector.py`, `surveyor.py`,
       `codegen.py`, `critic.py` and `orchestrator.py`; add the four places of
       gap 2.
-- [ ] Compare the detected domain before and after for the topics of the saved
+- [x] Compare the detected domain before and after for the topics of the saved
       runs and about 30 sample topics, and read every change. Some topics are
       meant to change; none may lose a domain it names in plain words.
-- [ ] Tests: new `test_keywords.py` (the rule and G3), `test_benchmark_agent.py`
+- [x] Tests: new `test_keywords.py` (the rule and G3), `test_benchmark_agent.py`
       (G6), `test_figure_agent.py` (G4, G5, planner),
       `test_domain_detector.py` (detector), `test_early_stage_artifacts.py`
       (stage 4 papers).
+
+Changed while building:
+
+- **The critic's number check (G4) asked the wrong question.** It rejected any
+  chart that left out more than half of the primary values, so a chart of a
+  subset or of another metric failed although its numbers were real. Once
+  rejected figures are dropped, that would have removed good charts. It now asks
+  whether most plotted values exist in the results, also rounded or in percent.
+  In the saved runs it had rejected 14 of 46 figures on the old rule; every
+  saved script that parses passes the new one. With hundreds of result values
+  in a run, an invented two-decimal number can match one by chance.
+- **Rejected files leave `charts/`.** Later stages take every PNG there, so
+  removing the manifest entry was not enough. They move to `charts/rejected/`.
+- **The critic's model now sees the whole script.** It was cut at 3,000
+  characters, and the model then rejected scripts as "incomplete".
+- **The keyword rule handles more names:** `Qwen2.5`, `GPT2`, `BERTScore` and
+  `TinyLlama`. New keywords keep `proteomics` and similar words, `druggable` and
+  `hypergraph` in their domains.
+- **A fifth place had the flaw of gap 2:** `detect_frameworks` loaded the LoRA
+  documentation for "exploration". It uses `mentions` too.
+- **Domains before and after.** 42 topics compared, 12 changed, all of them
+  corrections, such as "economics", which counted as biology through "omics".
 
 ### PR 6: discovery loop, `fix/discovery-loop`
 

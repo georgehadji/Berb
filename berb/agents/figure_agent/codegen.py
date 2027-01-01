@@ -599,6 +599,14 @@ class CodeGenAgent(BaseAgent):
         source_type = data_source.get("type", "condition_comparison")
 
         if chart_type in ("bar_comparison", "ablation_grouped"):
+            plotted = str(data_source.get("metric", metric_key)).removesuffix("_mean")
+            if plotted != metric_key.removesuffix("_mean"):
+                # The stored interval belongs to the primary metric.
+                condition_summaries = {
+                    cond: {"metrics": data.get("metrics", {})}
+                    for cond, data in condition_summaries.items()
+                    if isinstance(data, dict)
+                }
             return self._fill_bar_template(
                 template=template,
                 condition_summaries=condition_summaries,

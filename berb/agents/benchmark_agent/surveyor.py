@@ -15,6 +15,7 @@ from typing import Any
 import yaml
 
 from berb.agents.base import AgentStepResult, BaseAgent
+from berb.utils.keywords import mentions
 
 logger = logging.getLogger(__name__)
 
@@ -79,12 +80,11 @@ class SurveyorAgent(BaseAgent):
 
     def _match_domains(self, topic: str) -> list[str]:
         """Return domain IDs whose keywords appear in the topic."""
-        topic_lower = topic.lower()
         matched: list[str] = []
         for domain_id, info in self._knowledge.items():
             keywords = info.get("keywords", [])
             for kw in keywords:
-                if kw in topic_lower:
+                if mentions(topic, kw):
                     matched.append(domain_id)
                     break
         return matched

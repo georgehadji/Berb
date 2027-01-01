@@ -13,6 +13,7 @@ from typing import Any
 import yaml
 
 from berb.agents.base import AgentStepResult, BaseAgent
+from berb.utils.keywords import mentions
 
 logger = logging.getLogger(__name__)
 
@@ -238,7 +239,6 @@ class SelectorAgent(BaseAgent):
         except Exception:  # noqa: BLE001
             return []
 
-        topic_lower = topic.lower()
         injected: list[dict[str, Any]] = []
         selected_names = {b.get("name", "").lower() for b in selected}
 
@@ -246,7 +246,7 @@ class SelectorAgent(BaseAgent):
             if not isinstance(domain_data, dict):
                 continue
             keywords = domain_data.get("keywords", [])
-            if not any(kw.lower() in topic_lower for kw in keywords):
+            if not any(mentions(topic, kw) for kw in keywords):
                 continue
             required = domain_data.get("required_baselines", [])
             if not required:

@@ -778,3 +778,15 @@ class TestRequiredBaselines:
         )
         # Both are already present → nothing should be injected
         assert len(injected) == 0
+
+
+def test_organ_topic_gets_no_gan_baselines():
+    from berb.agents.benchmark_agent.selector import SelectorAgent
+    from berb.agents.benchmark_agent.surveyor import SurveyorAgent
+
+    selected: list = []
+    SelectorAgent(None)._inject_required_baselines(
+        "Deep learning for organ segmentation", selected, []
+    )
+    assert selected == []
+    assert "generative_models" not in SurveyorAgent(None)._match_domains("organ segmentation")

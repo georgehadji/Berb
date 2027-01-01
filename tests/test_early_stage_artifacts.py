@@ -380,3 +380,10 @@ def test_dropped_reference_leaves_grouped_citations(tmp_path, monkeypatch, cite)
     verified_bib = (stage_dir / "references_verified.bib").read_text("utf-8")
     assert "good2020a" in verified_bib and "off2021b" not in verified_bib
     assert "work [good2020a] exists" in (stage_dir / "paper_final_verified.md").read_text("utf-8")
+
+
+def test_seminal_papers_ignore_keywords_inside_other_words():
+    from berb.data import load_seminal_papers
+
+    assert load_seminal_papers("Organ transplant outcomes in disease") == []
+    assert load_seminal_papers("CycleGAN")

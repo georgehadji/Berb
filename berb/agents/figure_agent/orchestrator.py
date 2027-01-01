@@ -339,6 +339,7 @@ class FigureOrchestrator(AgentOrchestrator):
         # Phase 2+3+4: CodeGen → Render → Critic (with retry)
         critic_feedback: list[dict[str, Any]] = []
         final_rendered: list[dict[str, Any]] = []
+        failed_ids: set[str] = set()
 
         for iteration in range(self.max_iterations):
             self.logger.info(
@@ -411,18 +412,23 @@ class FigureOrchestrator(AgentOrchestrator):
                 {
                     "rendered": rendered,
                     "scripts": scripts,
+                    "experiment_results": context.get("experiment_results", {}),
                     "condition_summaries": context.get("condition_summaries", {}),
                     "metrics_summary": context.get("metrics_summary", {}),
                     "metric_key": context.get("metric_key", "primary_metric"),
                 }
             )
             self._accumulate(critic_result)
+            if not critic_result.success:
+                self.logger.warning("Critic failed: %s", critic_result.error)
+                break
 
             reviews = critic_result.data.get("reviews", [])
             all_passed = critic_result.data.get("all_passed", False)
             self._save_artifact(f"reviews_{iteration}.json", reviews)
 
             if all_passed:
+                failed_ids = set()
                 self.logger.info(
                     "All data figures passed review on iteration %d",
                     iteration + 1,
@@ -449,7 +455,16 @@ class FigureOrchestrator(AgentOrchestrator):
                 len(rendered),
             )
 
-        return final_rendered
+        if failed_ids:
+            self.logger.warning("Dropping figures the critic rejected: %s", sorted(failed_ids))
+            # Later stages take every charts/*.png, so the file has to go as well.
+            rejected_dir = output_dir / "rejected"
+            rejected_dir.mkdir(exist_ok=True)
+            for fid in failed_ids:
+                image = output_dir / f"{fid}.png"
+                if image.exists():
+                    image.replace(rejected_dir / image.name)
+        return [r for r in final_rendered if r.get("figure_id") not in failed_ids]
 
     # ------------------------------------------------------------------
     # Nano Banana pipeline (conceptual/architectural images)

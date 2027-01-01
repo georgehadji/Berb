@@ -10,6 +10,7 @@ Outputs pass/fail per figure with specific fix suggestions.
 
 from __future__ import annotations
 
+import ast
 import logging
 import re
 from typing import Any
@@ -17,6 +18,57 @@ from typing import Any
 from berb.agents.base import AgentStepResult, BaseAgent
 
 logger = logging.getLogger(__name__)
+
+
+def _numbers_in(value: Any) -> list[float]:
+    """Every number anywhere in a nested result structure."""
+    if isinstance(value, dict):
+        value = list(value.values())
+    if isinstance(value, list | tuple):
+        return [n for item in value for n in _numbers_in(item)]
+    if isinstance(value, int | float) and not isinstance(value, bool):
+        return [float(value)]
+    return []
+
+
+def _plotted_decimals(script_code: str) -> list[str]:
+    """Decimal literals in the script's lists and dicts, where charts keep their data.
+
+    Whole numbers are left out: they are mostly positions and sizes.
+    """
+    try:
+        tree = ast.parse(script_code)
+    except (SyntaxError, ValueError):
+        return []
+    found: list[str] = []
+    for node in ast.walk(tree):
+        if isinstance(node, ast.List):
+            items = list(node.elts)
+        elif isinstance(node, ast.Dict):
+            # "font.size" and the like are matplotlib settings
+            items = [
+                v
+                for k, v in zip(node.keys, node.values, strict=True)
+                if not (isinstance(k, ast.Constant) and re.match(r"[a-z]+\.[a-z]", str(k.value)))
+            ]
+        else:
+            continue
+        for item in items:
+            if isinstance(item, ast.UnaryOp):
+                item = item.operand
+            if isinstance(item, ast.Constant) and isinstance(item.value, float):
+                literal = ast.get_source_segment(script_code, item) or repr(item.value)
+                if item.value % 1:
+                    found.append(literal)
+    return found
+
+
+def _is_known(literal: str, known: list[float]) -> bool:
+    """True if *literal* is a known number, also when rounded or given in percent."""
+    value = float(literal)
+    places = len(literal.partition(".")[2]) if "e" not in literal.lower() else 12
+    slack = 0.5000001 * 10**-places
+    return any(abs(abs(k) * scale - value) <= slack for k in known for scale in (1, 100))
 
 
 class CriticAgent(BaseAgent):
@@ -99,6 +151,7 @@ class CriticAgent(BaseAgent):
                     condition_summaries=condition_summaries,
                     metrics_summary=metrics_summary,
                     metric_key=metric_key,
+                    experiment_results=context.get("experiment_results"),
                 )
                 reviews.append(review)
                 if not review["passed"]:
@@ -137,12 +190,15 @@ class CriticAgent(BaseAgent):
         condition_summaries: dict[str, Any],
         metrics_summary: dict[str, Any],
         metric_key: str,
+        experiment_results: Any = None,
     ) -> dict[str, Any]:
         """Review a single rendered figure on four dimensions."""
         issues: list[dict[str, str]] = []
 
         # Dimension 1: Numerical accuracy
-        num_issues = self._check_numerical_accuracy(script_code, condition_summaries, metric_key)
+        num_issues = self._check_numerical_accuracy(
+            script_code, condition_summaries, metric_key, [metrics_summary, experiment_results]
+        )
         issues.extend(num_issues)
 
         # Dimension 2: Text correctness
@@ -182,20 +238,13 @@ class CriticAgent(BaseAgent):
         script_code: str,
         condition_summaries: dict[str, Any],
         metric_key: str,
+        other_results: Any = None,
     ) -> list[dict[str, str]]:
         """Verify that data values in the script match source data."""
         issues: list[dict[str, str]] = []
 
         if not condition_summaries or not script_code:
             return issues
-
-        # Extract numerical values from script
-        script_numbers = set()
-        for m in re.finditer(r"(\d+\.\d{2,})", script_code):
-            try:
-                script_numbers.add(round(float(m.group(1)), 4))
-            except ValueError:
-                pass
 
         # Extract expected values from condition summaries
         expected_values = set()
@@ -207,7 +256,7 @@ class CriticAgent(BaseAgent):
                 val = metrics.get(key)
                 if val is not None:
                     try:
-                        expected_values.add(round(float(val), 4))
+                        expected_values.add(round(abs(float(val)), 4))
                     except (ValueError, TypeError):
                         pass
 
@@ -233,19 +282,25 @@ class CriticAgent(BaseAgent):
                 }
             )
 
-        # Check if script contains the expected values
-        found = expected_values & script_numbers
-        missing = expected_values - script_numbers
-
-        if missing and len(missing) > len(expected_values) / 2:
+        # A figure may show a subset or another metric, so ask whether the numbers it
+        # plots are real, not whether every primary value is in it.
+        known = _numbers_in([condition_summaries, other_results])
+        plotted = _plotted_decimals(script_code)
+        unknown = [p for p in plotted if not _is_known(p, known)]
+        if plotted:
+            wrong = len(unknown) > len(plotted) / 2
+        else:
+            literals = {float(n) for n in re.findall(r"\d+(?:\.\d+)?(?:e[+-]?\d+)?", script_code)}
+            wrong = not any(round(n, 4) in expected_values for n in literals)
+        if wrong:
             issues.append(
                 {
                     "type": "numerical_accuracy",
                     "severity": "critical",
                     "message": (
-                        f"Script may not contain correct data values. "
-                        f"Expected values like {list(missing)[:3]} not found in script. "
-                        f"Found values: {list(found)[:5]}"
+                        "Most plotted values are not in the experiment results. "
+                        f"Unknown values: {unknown[:5]}. "
+                        f"Use real values such as {vals_list[:3]}"
                     ),
                 }
             )
@@ -353,7 +408,7 @@ class CriticAgent(BaseAgent):
         user_prompt = (
             f"Chart title: {fig_info.get('title', 'Unknown')}\n"
             f"Chart caption: {fig_info.get('caption', '')}\n\n"
-            f"Script:\n```python\n{script_code[:3000]}\n```"
+            f"Script:\n```python\n{script_code}\n```"
         )
 
         result = self._chat_json(system_prompt, user_prompt, max_tokens=2048)
