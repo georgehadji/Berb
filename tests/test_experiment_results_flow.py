@@ -13,6 +13,7 @@ from berb.adapters import AdapterBundle
 from berb.config import RCConfig
 from berb.llm.client import LLMResponse
 from berb.pipeline import executor as rc_executor
+from berb.pipeline._io_helpers import _run_crashed
 from berb.pipeline.iterative import (
     _promote_best_stage14,
     _version_rollback_stages,
@@ -580,3 +581,90 @@ def test_repair_summary_without_seed_lines_keeps_the_value() -> None:
 
     assert conditions["a"] == {"metrics": {"accuracy": 0.5, "loss": 1.0}, "n_seeds": 1}
     assert conditions["b"] == {"metrics": {"accuracy": 0.7}, "n_seeds": 1}
+
+
+# --- Stage 13 scores the rewrite, and only if it ran to the end ---
+
+_OLD_MAIN = "import sys\n\ndef main():\n    print('accuracy: 0.5')\n\nif __name__ == '__main__':\n    main()\n"
+
+
+def _refine(
+    run_dir: Path, cfg: RCConfig, rewrite: str, old_main: str = _OLD_MAIN
+) -> dict[str, Any]:
+    exp = _stage(run_dir, 10) / "experiment"
+    exp.mkdir()
+    (exp / "main.py").write_text(old_main, encoding="utf-8")
+    _run(run_dir, cfg, 12)
+    stage_dir = _run(run_dir, cfg, 13, FakeLLM(f"```filename:main.py\n{rewrite}\n```"))
+    return json.loads((stage_dir / "refinement_log.json").read_text(encoding="utf-8"))
+
+
+def test_a_crashed_rewrite_is_neither_promoted_nor_reported(tmp_path: Path, run_dir: Path) -> None:
+    cfg = _config(tmp_path, max_iterations=1)
+    log = _refine(run_dir, cfg, "print('accuracy: 0.99', flush=True)\nraise ValueError('late')")
+
+    assert log["iterations"][0]["sandbox"]["metrics"]["accuracy"] == 0.99
+    assert (log["best_metric"], log["best_version"]) == (0.5, "experiment/")
+    assert _summary(run_dir, cfg)["best_run"]["metrics"]["accuracy"] == 0.5
+    assert "0.99" not in rc_executor._collect_raw_experiment_metrics(run_dir)[0]
+
+
+def test_partial_data_of_a_timeout_still_counts() -> None:
+    assert not _run_crashed({"returncode": -1, "timed_out": True})
+    assert _run_crashed({"returncode": -1, "timed_out": False})
+
+
+@pytest.mark.parametrize(
+    "rewrite",
+    [
+        "def main():\n    print('accuracy: 0.9')\n\nmain()",
+        "def main():\n    print('accuracy: 0.9')\n\nresult = main()",
+        # main() is never called, so the old guard is still needed
+        "def main():\n    print('accuracy: 0.9')",
+        "def set_seed():\n    pass\n\ndef main():\n    print('accuracy: 0.9')\n\nset_seed()",
+        "acc = 0.9\nprint(f'accuracy: {acc}')",
+    ],
+)
+def test_the_old_main_does_not_override_the_rewrite(
+    tmp_path: Path, run_dir: Path, rewrite: str
+) -> None:
+    log = _refine(run_dir, _config(tmp_path, max_iterations=1), rewrite)
+    assert log["iterations"][0]["metric"] == 0.9
+
+
+@pytest.mark.parametrize("old_main", [_OLD_MAIN, _OLD_MAIN.removeprefix("import sys\n\n")])
+def test_a_rewrite_without_an_entry_point_gets_the_old_one(
+    tmp_path: Path, run_dir: Path, old_main: str
+) -> None:
+    cfg = _config(tmp_path, max_iterations=1)
+    log = _refine(run_dir, cfg, "def helper():\n    return 1", old_main)
+    assert log["iterations"][0]["metric"] == 0.5
+
+
+def test_a_crashed_first_run_is_not_the_bar(tmp_path: Path, run_dir: Path) -> None:
+    cfg = _config(tmp_path, max_iterations=1)
+    crash = (
+        "import json\njson.dump({'accuracy': 0.99}, open('results.json', 'w'))\n"
+        "print('accuracy: 0.99', flush=True)\nraise ValueError('late')"
+    )
+    log = _refine(run_dir, cfg, "print('accuracy: 0.6')", crash)
+
+    runs = run_dir / "stage-12" / "runs"
+    run = json.loads((runs / "run-1.json").read_text(encoding="utf-8"))
+    assert (run["status"], run["metrics"]) == ("failed", {})
+    assert "accuracy: 0.99" in run["stdout"]  # kept for the repair prompt
+    assert "structured_results" not in run and not (runs / "results.json").exists()
+    assert (log["baseline_metric"], log["best_metric"]) == (None, 0.6)
+    assert _summary(run_dir, cfg)["best_run"]["metrics"]["accuracy"] == 0.6
+    assert "0.99" not in rc_executor._collect_raw_experiment_metrics(run_dir)[0]
+
+
+def test_the_remote_runner_keeps_no_metrics_of_a_crash(tmp_path: Path) -> None:
+    from berb.experiment.runner import ExperimentRunner
+
+    runner = ExperimentRunner(_config(tmp_path).experiment, tmp_path / "work")
+    crash = runner.run_experiment("print('accuracy: 0.99')\nraise ValueError('late')", run_id="r")
+    clean = runner.run_experiment("print('accuracy: 0.6')", run_id="r", iteration=1)
+
+    assert (crash.metrics, crash.kept) == ({}, False)
+    assert runner.history.best_result is clean

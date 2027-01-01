@@ -20,7 +20,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
-from berb.pipeline._io_helpers import _is_archived_stage_path, _stage_rank
+from berb.pipeline._io_helpers import _is_archived_stage_path, _run_crashed, _stage_rank
 from berb.pipeline.experiment_diagnosis import (
     DeficiencyType,
     ExperimentDiagnosis,
@@ -158,9 +158,7 @@ def build_repair_prompt(
     # Original code
     sections.append("\n## CURRENT CODE (fix in-place)\n")
     for filename, content in sorted(original_code.items()):
-        # Truncate very long files
-        if len(content) > 5000:
-            content = content[:5000] + "\n... (truncated)"
+        # Whole files: the reply replaces each file, so a cut one would lose its tail.
         sections.append(f"### {filename}\n```python\n{content}\n```\n")
 
     # Constraints
@@ -868,7 +866,9 @@ def _build_experiment_summary_from_run(
     stdout = run_result.get("stdout", "")
 
     # Also parse metrics from stdout if sandbox didn't capture them
-    if not metrics and stdout:
+    if _run_crashed(run_result):
+        metrics = {}
+    elif not metrics and stdout:
         try:
             from berb.experiment.sandbox import parse_metrics
 

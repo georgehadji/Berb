@@ -782,3 +782,22 @@ class TestPromptsIntegration:
         assert "review" in sp.system.lower()
         assert "reward" in sp.user
         assert "APPROVE" in sp.user or "REVISE" in sp.user
+
+
+@pytest.mark.parametrize(
+    ("reply", "changed"),
+    [
+        ("```filename:model.py\ndef f():\n    return 1\n```", "model.py"),
+        ("```python\nprint(2)\n```", "main.py"),
+    ],
+)
+def test_repair_changes_only_the_file_it_names(tmp_path: Path, reply: str, changed: str) -> None:
+    files = {"main.py": "import model\nprint(model.f())", "model.py": "def f():\n    return 1/0"}
+    agent = CodeAgent(
+        llm=FakeLLM([reply]),
+        prompts=PromptManager(),
+        config=CodeAgentConfig(),
+        stage_dir=tmp_path,
+    )
+    out = agent._repair_critical_issues(files, ["boom"], "t", "p", "accuracy", "")
+    assert [name for name in files if out[name] != files[name]] == [changed]

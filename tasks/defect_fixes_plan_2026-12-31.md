@@ -1,6 +1,6 @@
 # Plan: fix the 39 defects of the 2026-12-31 hunt
 
-Written 2026-12-31. Status: approved, PR 1 is merged, PR 2 is built. Starting point: `main` at
+Written 2026-12-31. Status: approved, PRs 1 and 2 are merged, PR 3 is built. Starting point: `main` at
 `dc9bf36`.
 
 The defects, their evidence and a tested patch are in
@@ -154,11 +154,25 @@ Changed while building:
 
 C1 to C6.
 
-- [ ] Take over `code_agent.py`, `_io_helpers.py`, `_execution.py`,
+- [x] Take over `code_agent.py`, `_io_helpers.py`, `_execution.py`,
       `experiment_repair.py` and `validator.py`.
-- [ ] Tests: `test_code_agent.py` (C1), `test_experiment_results_flow.py` (C2,
+- [x] Tests: `test_code_agent.py` (C1), `test_experiment_results_flow.py` (C2,
       C3), `test_experiment_repair.py` (C4, replaces `test_long_code_truncated`),
       `test_berb_executor.py` (C5), `test_berb_validator.py` (C6).
+
+Changed while building:
+
+- C1 uses `_extract_rewrite`, which stage 10 already had. It moved to
+  `_io_helpers.py`.
+- C2 also covers stage 14 and the paper's metrics block. Both read the log of
+  stage 13 themselves and could still report the number of a crashed run.
+- C3 missed a rewrite that only defines a new `main()`, one that calls
+  `result = main()`, and one that calls only a helper at the top. An old script
+  that starts with `def main()` was never found at all.
+- C5 in the patch read a reply with a `bash` block before the `python` block out
+  of step and returned the prose between them. Blocks of every language now match.
+- C2 was also present in stage 12, the runner for remote modes and the repair
+  loop. A crashed run now has no metrics there either; its output is kept.
 
 ### PR 4: models and literature, `fix/models-and-literature`
 

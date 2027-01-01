@@ -1096,6 +1096,13 @@ def _unbound_after_if(
     """
     names = [n for n in ast.walk(func) if isinstance(n, ast.Name)]
     params = {a.arg for a in ast.walk(func) if isinstance(a, ast.arg)}
+    for n in ast.walk(func):  # names bound by something other than an assignment
+        if isinstance(n, ast.FunctionDef | ast.AsyncFunctionDef | ast.ClassDef) and n is not func:
+            params.add(n.name)
+        elif isinstance(n, ast.Import | ast.ImportFrom):
+            params.update((a.asname or a.name).split(".")[0] for a in n.names)
+        elif isinstance(n, ast.Global | ast.Nonlocal):
+            params.update(n.names)
     found: list[tuple[str, int, int, int]] = []
     for stmt in func.body:
         if not isinstance(stmt, ast.If):

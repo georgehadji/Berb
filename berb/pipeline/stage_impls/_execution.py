@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import ast
 import json
 import logging
 import math
@@ -33,7 +34,7 @@ from berb.pipeline._helpers import (
     _safe_json_loads,
     _utcnow_iso,
 )
-from berb.pipeline._io_helpers import _is_from_dropped_hypothesis
+from berb.pipeline._io_helpers import _is_from_dropped_hypothesis, _run_crashed
 from berb.pipeline.contracts import StageContract
 from berb.pipeline.registry import register_stage
 from berb.pipeline.stages import Stage, StageStatus
@@ -245,7 +246,8 @@ def _execute_experiment_run(
         # Try to read structured results.json from sandbox working dir
         structured_results: dict[str, Any] | None = None
         results_json_path = next((runs_dir / "sandbox").glob("_project_*/results.json"), None)
-        if results_json_path is not None:
+        crashed = result.returncode != 0 and not result.timed_out
+        if results_json_path is not None and not crashed:
             try:
                 structured_results = json.loads(results_json_path.read_text(encoding="utf-8"))
                 # Copy results.json to runs dir for easy access
@@ -295,6 +297,7 @@ def _execute_experiment_run(
             )
         else:
             run_status = "failed"
+            effective_metrics = {}  # what a crashed run printed first is not a result
             if _stdout_has_failure:
                 logger.warning("Experiment exited cleanly but stdout contains failure signals")
 
@@ -654,6 +657,25 @@ def _execute_experiment_run_with_search(
             "stage-12/search_summary.json",
         ),
     )
+
+
+def _runs_at_import(code: str) -> bool:
+    """True if *code* starts its experiment at module level, without a ``__name__`` guard."""
+    try:
+        body = ast.parse(code).body
+    except SyntaxError:
+        return False
+    functions = ast.FunctionDef | ast.AsyncFunctionDef
+    own = {n.name for n in body if isinstance(n, functions)}
+    called = {
+        call.func.id
+        for stmt in body
+        if not isinstance(stmt, functions | ast.ClassDef)
+        for call in ast.walk(stmt)
+        if isinstance(call, ast.Call) and isinstance(call.func, ast.Name)
+    }
+    # A script with a main() may also call helpers such as set_seed() at the top.
+    return "main" in called if "main" in own else bool(called & (own | {"print"}))
 
 
 @register_stage(
@@ -1177,15 +1199,16 @@ def _execute_iterative_refine(
         # The LLM often returns only class/function improvements without the
         # main() entry point, causing the script to exit with no output.
         _new_main = candidate_files.get("main.py", "")
-        _old_main = best_files.get("main.py", "")
+        _old_main = "\n" + best_files.get("main.py", "")
         if (
             _new_main
-            and _old_main
             and "if __name__" not in _new_main
             and "if __name__" in _old_main
+            and not _runs_at_import(_new_main)
         ):
             # Extract the entry-point block from original main.py
-            _ep_idx = _old_main.rfind("\ndef main(")
+            # (only its guard, if the rewrite has a main() of its own)
+            _ep_idx = -1 if "\ndef main(" in f"\n{_new_main}" else _old_main.rfind("\ndef main(")
             if _ep_idx == -1:
                 _ep_idx = _old_main.rfind("\nif __name__")
             if _ep_idx != -1:
@@ -1357,6 +1380,11 @@ def _execute_iterative_refine(
                     }
                     iter_record["metric"] = metric_val
                     iter_record["runtime_repaired"] = True
+
+            scored = iter_record.get("sandbox_after_fix") or iter_record["sandbox"]
+            if metric_val is not None and _run_crashed(scored):
+                logger.warning("Stage 13 iteration %d: run crashed, metric ignored", iteration)
+                metric_val = iter_record["metric"] = None
 
             if metric_val is not None:
                 consecutive_no_metrics = 0

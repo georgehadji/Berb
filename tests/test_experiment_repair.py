@@ -91,11 +91,12 @@ class TestBuildRepairPrompt:
         assert "DEPENDENCY FIXES" in prompt
         assert "box2d-py" in prompt
 
-    def test_long_code_truncated(self):
-        long_code = "x = 1\n" * 5000
+    def test_long_code_is_complete(self):
+        """The reply replaces the whole file, so a cut one would lose its tail."""
+        long_code = "x = 1\n" * 5000 + "main()\n"
         diag = ExperimentDiagnosis()
         prompt = build_repair_prompt(diag, original_code={"big.py": long_code})
-        assert "truncated" in prompt
+        assert long_code in prompt
 
     def test_output_format_section(self):
         diag = ExperimentDiagnosis()
@@ -230,6 +231,21 @@ class TestBuildExperimentSummary:
         summary = _build_experiment_summary_from_run(run_result, {})
         assert summary["best_run"]["status"] == "failed"
         assert summary["total_conditions"] == 0
+
+    def test_a_crashed_run_has_no_results(self):
+        run_result = {
+            "stdout": "primary_metric: 99.0",
+            "stderr": "Error: crash",
+            "returncode": 1,
+            "metrics": {"Proposed/0/accuracy": 99.0, "primary_metric": 99.0},
+            "elapsed_sec": 5.0,
+            "timed_out": False,
+        }
+        summary = _build_experiment_summary_from_run(run_result, {})
+        assert summary["best_run"]["metrics"] == {}
+        assert summary["total_conditions"] == 0
+        partial = _build_experiment_summary_from_run({**run_result, "timed_out": True}, {})
+        assert partial["best_run"]["metrics"]["primary_metric"] == 99.0
 
     def test_multi_seed_grouping(self):
         run_result = {

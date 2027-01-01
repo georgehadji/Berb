@@ -557,3 +557,11 @@ def test_variable_scoping_flags_use_after_the_branch():
     assert warning.startswith("[m.py:3] Variable 'x'") and "line 4" in warning
     fixed, count = auto_fix_unbound_locals(code)
     assert count == 1 and "    x = None\n    if a:\n" in fixed
+
+
+def test_autofix_keeps_a_function_that_an_if_replaces() -> None:
+    code = (
+        "def main(flag):\n    def loss():\n        return 1\n    if flag:\n"
+        "        loss = lambda: 2\n    return loss()\n"
+    )
+    assert auto_fix_unbound_locals(code) == (code, 0)
