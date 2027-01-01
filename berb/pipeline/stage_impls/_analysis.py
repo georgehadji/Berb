@@ -1074,24 +1074,14 @@ def _execute_research_decision(
 
             _abl_exp = json.loads(_exp_sum_path.read_text(encoding="utf-8"))
             _abl_warnings = _check_ablation_effectiveness(_abl_exp, threshold=0.02)
-            if _abl_warnings:
-                _trivial_count = sum(
-                    1 for w in _abl_warnings if "ineffective" in w.lower() or "trivial" in w.lower()
+            # The first line says so when most of the ablations are trivial
+            if _abl_warnings and _abl_warnings[0].startswith("CRITICAL:"):
+                _ablation_refine_hint = (
+                    "\n\n## ABLATION QUALITY ASSESSMENT (CRITICAL)\n"
+                    "STRONG RECOMMENDATION: Choose REFINE.\n"
+                    "Warnings:\n" + "\n".join(f"- {w}" for w in _abl_warnings) + "\n"
                 )
-                _total_abl = max(1, len(_abl_warnings))
-                if _trivial_count / _total_abl > 0.5:
-                    _ablation_refine_hint = (
-                        "\n\n## ABLATION QUALITY ASSESSMENT (CRITICAL)\n"
-                        f"STRONG RECOMMENDATION: Choose REFINE.\n"
-                        f"{_trivial_count}/{_total_abl} ablations show <2% difference from baseline "
-                        f"(trivially similar). This means the ablation design is broken.\n"
-                        "Warnings:\n" + "\n".join(f"- {w}" for w in _abl_warnings) + "\n"
-                    )
-                    logger.warning(
-                        "C: %d/%d ablations trivial → recommending REFINE",
-                        _trivial_count,
-                        _total_abl,
-                    )
+                logger.warning("Recommending REFINE. %s", _abl_warnings[0])
         except Exception:  # noqa: BLE001
             pass
 

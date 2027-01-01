@@ -154,6 +154,7 @@ class MockLLMClient:
 
         result = MagicMock()
         result.content = response
+        result.truncated = False
         result.model = model
         result.usage = MagicMock()
         result.usage.prompt_tokens = 100

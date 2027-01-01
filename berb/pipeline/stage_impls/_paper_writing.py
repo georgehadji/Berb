@@ -740,10 +740,62 @@ def _collect_raw_experiment_metrics(run_dir: Path) -> tuple[str, bool]:
         "```\n" + "\n".join(formatted_lines[:200]) + "\n```\n"
         "CRITICAL: Every number in the Results table MUST come from the data above. "
         "Do NOT round excessively, do NOT invent numbers, do NOT change values. "
-        f"The experiment ran {run_count} time(s) — state this accurately in the methodology.\n"
+        f"The experiment ran {run_count} time(s), and one run can cover several seeds — "
+        "state this accurately in the methodology.\n"
         "NEVER paste raw metric paths (like 'condition/env/step/metric: value') "
         "into the paper. Always convert to formatted LaTeX tables or inline prose.\n"
     ), has_parsed_metrics
+
+
+def _write_part(llm: LLMClient, system: str, user: str, max_tokens: int) -> str:
+    """One of the three drafting calls. Raises when the model cannot complete it.
+
+    Nothing may stand in for a missing part: whatever is returned here is
+    reviewed, revised and exported as the paper.
+    """
+    for budget in (max_tokens, 2 * max_tokens):
+        resp = _chat_with_prompt(llm, "", user, max_tokens=budget, retries=2, cached_prefix=system)
+        if resp.content.strip() and not resp.truncated:
+            return resp.content.strip()
+        logger.warning("Stage 17: reply empty or cut at %d tokens", budget)
+    raise RuntimeError("Stage 17: the model did not return a complete part of the paper")
+
+
+# What each of the three drafting calls is asked for.
+_PART_SECTIONS = (
+    ("title", "abstract", "introduction", "related work"),
+    ("method", "experiments"),
+    ("results", "discussion", "limitations", "conclusion"),
+)
+_RE_MAIN_HEADING = re.compile(
+    rf"^(#{{1,2}})[ \t*\d.]*({'|'.join(n for names in _PART_SECTIONS for n in names)})"
+    r"[ \t*]*(?::.*)?$",
+    re.IGNORECASE | re.MULTILINE,
+)
+
+
+def _drop_repeated_sections(parts: Sequence[str]) -> list[str]:
+    """Leave out a section that a call wrote although the call asked for it wrote it too."""
+    split: list[list[tuple[str, str]]] = []
+    for part in parts:
+        # Same length, without the code comments that look like headings
+        text = re.sub(r"^```.*?^```", lambda m: m[0].replace("#", " "), part, flags=re.M | re.S)
+        # A section runs to the next heading of the level this part uses for its main ones
+        level = min((len(m[1]) for m in _RE_MAIN_HEADING.finditer(text)), default=2)
+        starts = [m.start() for m in re.finditer(rf"^#{{1,{level}}}\s", text, re.M)]
+        heads = [None, *(_RE_MAIN_HEADING.match(text, i) for i in starts)]
+        chunks = [part[i:j] for i, j in zip([0, *starts], [*starts, None], strict=True)]
+        split.append([(m[2].lower() if m else "", c) for m, c in zip(heads, chunks, strict=True)])
+    written = [
+        {name for name, _ in chunks} & set(own)
+        for own, chunks in zip(_PART_SECTIONS, split, strict=True)
+    ]
+    return [
+        "".join(
+            c for name, c in chunks if name in written[i] or not any(name in w for w in written)
+        )
+        for i, chunks in enumerate(split)
+    ]
 
 
 def _write_paper_sections(
@@ -954,43 +1006,7 @@ def _write_paper_sections(
     if any(model_name.startswith(p) for p in ("gpt-5", "o3", "o4")):
         _paper_max_tokens = 24000
 
-    # T3.5: Retry once on failure, use outline-based stub if still fails
-    try:
-        resp1 = _chat_with_prompt(
-            llm,
-            "",
-            call1_user,
-            max_tokens=_paper_max_tokens,
-            retries=1,
-            cached_prefix=system,
-        )
-        part1 = resp1.content.strip()
-    except Exception:  # noqa: BLE001
-        logger.error("Stage 17: Part 1 LLM call failed after retry — using outline-based stub")
-        _topic_line = topic_constraint.strip()
-        if _topic_line.upper().startswith("TOPIC CONSTRAINT:"):
-            _topic_line = _topic_line[len("TOPIC CONSTRAINT:") :].strip()
-        part1 = (
-            f"## Title\n{_topic_line or 'Research Paper'}\n\n"
-            "## Abstract\n"
-            "This paper presents a novel approach to the research problem described above. "
-            "The proposed method addresses key limitations in existing work and demonstrates "
-            "strong empirical performance across standard benchmarks. "
-            "[Abstract could not be generated — regenerate this stage for full content.]\n\n"
-            "## Introduction\n"
-            f"This work investigates {_topic_line or 'the research problem'}. "
-            "Existing methods suffer from several limitations that motivate the proposed approach. "
-            "Our contributions are: (1) a novel formulation of the problem, "
-            "(2) an efficient algorithm with theoretical guarantees, "
-            "and (3) comprehensive empirical evaluation on standard benchmarks.\n\n"
-            "## Related Work\n"
-            "Prior work can be organized into three main themes. "
-            "The first line of work focuses on foundational methods [cite]. "
-            "The second theme addresses scalability challenges [cite]. "
-            "The third direction explores alternative formulations [cite]. "
-            "Our work differs by [key differentiator].\n\n"
-            f"**Outline:**\n{outline}"
-        )
+    part1 = _write_part(llm, system, call1_user, _paper_max_tokens)
     sections.append(part1)
     logger.info("Stage 17: Part 1 (Title+Abstract+Intro+Related Work) — %d chars", len(part1))
 
@@ -1020,36 +1036,7 @@ def _write_paper_sections(
         f"Outline:\n{out2}\n\n"
         "Output markdown with ## headers. Continue from where Part 1 ended."
     )
-    try:
-        resp2 = _chat_with_prompt(
-            llm,
-            "",
-            call2_user,
-            max_tokens=_paper_max_tokens,
-            retries=1,
-            cached_prefix=system,
-        )
-        part2 = resp2.content.strip()
-    except Exception:  # noqa: BLE001
-        logger.error("Stage 17: Part 2 LLM call failed after retry — using outline-based stub")
-        part2 = (
-            "## Method\n"
-            "We propose a method consisting of three components. "
-            "**Component 1** handles the input representation. "
-            "**Component 2** performs the core transformation. "
-            "**Component 3** produces the final output. "
-            "The overall objective is:\n\n"
-            "$$\\mathcal{L} = \\mathcal{L}_{\\text{task}} + \\lambda \\mathcal{L}_{\\text{reg}}$$\n\n"
-            "where $\\lambda$ balances the task loss and regularisation term. "
-            "[Full method description could not be generated — regenerate this stage.]\n\n"
-            "## Experiments\n"
-            "We evaluate on standard benchmarks. "
-            "**Datasets:** We use publicly available datasets representative of the domain. "
-            "**Baselines:** We compare against state-of-the-art methods from the literature. "
-            "**Hyperparameters:** All models are trained with Adam ($\\text{lr}=10^{-3}$, "
-            "batch size 64) for 100 epochs with early stopping. "
-            "[Detailed experimental setup could not be generated — regenerate this stage.]"
-        )
+    part2 = _write_part(llm, system, call2_user, _paper_max_tokens)
     sections.append(part2)
     logger.info("Stage 17: Part 2 (Method+Experiments) — %d chars", len(part2))
 
@@ -1093,42 +1080,7 @@ def _write_paper_sections(
         "- Use \\begin{algorithm} or pseudocode notation, NOT \\begin{verbatim}\n\n"
         "Output markdown with ## headers. Do NOT include a References section."
     )
-    try:
-        resp3 = _chat_with_prompt(
-            llm,
-            "",
-            call3_user,
-            max_tokens=_paper_max_tokens,
-            retries=1,
-            cached_prefix=system,
-        )
-        part3 = resp3.content.strip()
-    except Exception:  # noqa: BLE001
-        logger.error("Stage 17: Part 3 LLM call failed after retry — using outline-based stub")
-        part3 = (
-            "## Results\n\n"
-            "| Method | Metric 1 | Metric 2 |\n"
-            "|--------|----------|----------|\n"
-            "| Ours   | ---      | ---      |\n"
-            "| Baseline | ---    | ---      |\n\n"
-            "**Table 1:** Main results comparison. "
-            "[Full results table could not be generated — regenerate this stage.]\n\n"
-            "## Discussion\n"
-            "The results demonstrate that our approach achieves competitive performance. "
-            "Key findings include improved efficiency and robustness compared to baselines. "
-            "These results align with the theoretical analysis presented in the Method section. "
-            "[Full discussion could not be generated — regenerate this stage.]\n\n"
-            "## Limitations\n"
-            "This work has several limitations. "
-            "First, the evaluation is limited to the benchmarks described above. "
-            "Second, the computational cost may be prohibitive for very large-scale settings. "
-            "Third, the method assumes access to labelled training data. "
-            "Future work should address these constraints.\n\n"
-            "## Conclusion\n"
-            "We presented a novel approach to the research problem. "
-            "Empirical results confirm the effectiveness of the proposed method. "
-            "Future work will extend the approach to broader settings."
-        )
+    part3 = _write_part(llm, system, call3_user, _paper_max_tokens)
     sections.append(part3)
     logger.info(
         "Stage 17: Part 3 (Results+Discussion+Limitations+Conclusion) — %d chars",
@@ -1136,7 +1088,7 @@ def _write_paper_sections(
     )
 
     # Combine all sections
-    draft = "\n\n".join(sections)
+    draft = "\n\n".join(_drop_repeated_sections(sections))
 
     # R32: Strip data verification preamble that LLMs sometimes emit before
     # the actual paper.  The preamble typically starts with "## Tested Conditions"
@@ -1697,6 +1649,7 @@ def _check_ablation_effectiveness(
         return warnings
 
     # Check each ablation condition
+    checked = 0
     for name, data in cond_summaries.items():
         if not isinstance(data, dict):
             continue
@@ -1715,6 +1668,7 @@ def _check_ablation_effectiveness(
                 abl_val = float(mv)
             except (TypeError, ValueError):
                 continue
+            checked += 1
             if baseline_mean != 0:
                 rel_diff = abs(abl_val - baseline_mean) / abs(baseline_mean)
             else:
@@ -1739,11 +1693,11 @@ def _check_ablation_effectiveness(
 
     # Improvement C: Prepend CRITICAL summary if >50% trivial
     trivial_count = sum(1 for w in warnings if w.startswith("TRIVIAL:"))
-    if trivial_count > 0 and len(warnings) > 0 and trivial_count / len(warnings) > 0.5:
+    if trivial_count > checked / 2:
         warnings.insert(
             0,
             (
-                f"CRITICAL: {trivial_count}/{len(warnings)} ablations are trivially "
+                f"CRITICAL: {trivial_count}/{checked} ablations are trivially "
                 f"similar to baseline (<{threshold:.0%} relative, <1pp absolute). "
                 f"The ablation design is likely broken — components are not effectively removed."
             ),
@@ -2485,19 +2439,14 @@ def _execute_paper_draft(
 
     # Check 2: Are baselines missing?
     _analysis_lower = analysis_text.lower()
-    if "no" in _analysis_lower and "baseline" in _analysis_lower:
-        if any(
-            phrase in _analysis_lower
-            for phrase in [
-                "no baseline",
-                "no bo",
-                "no random",
-                "baselines are missing",
-                "missing baselines",
-                "baseline coverage is missing",
-            ]
-        ):
-            _quality_warnings.append("Baselines appear to be missing from results")
+    # "No baseline beats ours" is a result, and "no bootstrap" is not about a baseline.
+    if "baseline" in _analysis_lower and re.search(
+        r"\bno (?:bo|random search|baselines?)\b(?! (?:\w+ )?"
+        r"(?:beat|outperform|exceed|surpass|match|reach|achiev|fail)\w*)"
+        r"|baselines are missing|missing baselines|baseline coverage is missing",
+        _analysis_lower,
+    ):
+        _quality_warnings.append("Baselines appear to be missing from results")
 
     # Check 3: Is the metric undefined?
     if any(
@@ -2856,10 +2805,12 @@ def _execute_paper_draft(
         # R7: Strip LLM-generated References section — it often fabricates arXiv IDs.
         import re as _re_r7
 
-        ref_pattern = _re_r7.compile(r"^(#{1,2}\s*References.*)", _re_r7.MULTILINE | _re_r7.DOTALL)
-        ref_match = ref_pattern.search(draft)
-        if ref_match:
-            draft = draft[: ref_match.start()].rstrip()
+        # Each of the three calls may add one, so only the section itself is removed.
+        ref_pattern = _re_r7.compile(
+            r"^#{1,2}\s*References\b.*?(?=^#{1,2}\s|\Z)", _re_r7.MULTILINE | _re_r7.DOTALL
+        )
+        if ref_pattern.search(draft):
+            draft = ref_pattern.sub("", draft).rstrip()
             logger.info("Stage 17: Stripped LLM-generated References section (R7 fix)")
     else:
         # Build template with real data if available
