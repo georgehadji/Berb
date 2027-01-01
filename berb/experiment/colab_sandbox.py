@@ -336,9 +336,13 @@ class ColabDriveSandbox:
 
         start = time.monotonic()
         while time.monotonic() - start < effective_timeout:
-            if task_done.exists():
+            if self._result_synced(task_done):
                 return self._collect_result(task_done, time.monotonic() - start)
             time.sleep(poll_interval)
+
+        # Finished, but result.json never arrived: report that, not "no worker".
+        if task_done.exists():
+            return self._collect_result(task_done, time.monotonic() - start)
 
         # Timeout — clean up pending task if still there
         elapsed = time.monotonic() - start
@@ -356,6 +360,15 @@ class ColabDriveSandbox:
             metrics={},
             timed_out=True,
         )
+
+    @staticmethod
+    def _result_synced(task_done: Path) -> bool:
+        """True once result.json is complete: Drive can sync the folder before its files."""
+        try:
+            json.loads((task_done / "result.json").read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            return False
+        return True
 
     def _collect_result(
         self,

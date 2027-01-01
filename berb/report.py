@@ -114,6 +114,8 @@ def _experiment_section(run_dir: Path) -> str:
                     lines.append(f"- Best metric: {best}")
         except (json.JSONDecodeError, TypeError):
             lines.append("- Results: present (parse error)")
+    elif (summary_path := run_dir / "stage-14" / "experiment_summary.json").exists():
+        lines.append(f"- Results: `{summary_path.relative_to(run_dir)}`")
     else:
         lines.append("- Results: not available")
 
@@ -150,10 +152,12 @@ def _citation_section(run_dir: Path) -> str:
         try:
             loaded = json.loads(verify_path.read_text(encoding="utf-8"))
             vdata = loaded if isinstance(loaded, dict) else {}
-            total = int(vdata.get("total_references", 0))
-            verified = int(vdata.get("verified_count", 0))
-            suspicious = int(vdata.get("suspicious_count", 0))
-            hallucinated = int(vdata.get("hallucinated_count", 0))
+            # Layout of literature.verify.VerificationReport.to_dict()
+            counts = vdata.get("summary") or {}
+            total = int(counts.get("total", 0))
+            verified = int(counts.get("verified", 0))
+            suspicious = int(counts.get("suspicious", 0))
+            hallucinated = int(counts.get("hallucinated", 0))
             pct = f"{verified / total * 100:.1f}%" if total > 0 else "N/A"
             lines.append(f"- Verified: {verified}/{total} ({pct})")
             if suspicious:

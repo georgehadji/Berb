@@ -586,8 +586,8 @@ def cmd_overleaf(args: argparse.Namespace) -> int:
             print(f"Error: run_dir not found: {run_dir}", file=sys.stderr)
             return 1
         sync.setup(run_dir)
-        sync.pull_changes()
-        print("Overleaf sync complete.")
+        changed = sync.pull_changes()
+        print(f"Pulled {len(changed)} changed file(s) from Overleaf. The paper was not uploaded.")
         return 0
     else:
         print("Use --sync or --status", file=sys.stderr)

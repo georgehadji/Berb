@@ -5,10 +5,12 @@ from __future__ import annotations
 import json
 import logging
 import shutil
+import time
 from pathlib import Path
 from typing import Any
 
 from berb.project.models import Project
+from berb.utils.atomic import replace_with_retry
 
 logger = logging.getLogger(__name__)
 
@@ -41,7 +43,11 @@ class ProjectManager:
                 self.projects[proj.name] = proj
             self._active = data.get("active")
         except (json.JSONDecodeError, KeyError) as exc:
-            logger.warning("Failed to load project registry: %s", exc)
+            # The next save would overwrite the other projects, so keep the file.
+            backup = path.with_suffix(f".corrupt-{time.time_ns()}.json")
+            replace_with_retry(path, backup)
+            self.projects.clear()
+            logger.warning("Project registry unreadable (%s); moved to %s", exc, backup)
 
     def _save_registry(self) -> None:
         """Persist project registry to disk."""
@@ -50,9 +56,9 @@ class ProjectManager:
             "active": self._active,
             "projects": [p.to_dict() for p in self.projects.values()],
         }
-        self._registry_path().write_text(
-            json.dumps(data, indent=2, ensure_ascii=False), encoding="utf-8"
-        )
+        tmp_path = self._registry_path().with_suffix(".tmp")
+        tmp_path.write_text(json.dumps(data, indent=2, ensure_ascii=False), encoding="utf-8")
+        replace_with_retry(tmp_path, self._registry_path())
 
     # ── CRUD ──────────────────────────────────────────────────────
 

@@ -343,3 +343,18 @@ class TestIdeaPool:
         proj = pool.to_project(idea.id, str(config_yaml), projects_dir)
         assert proj.topic == "a nice description"
         assert pool.get(idea.id).status == "planned"
+
+
+def test_unreadable_registry_is_kept(tmp_path: Path, config_yaml: Path) -> None:
+    """Creating a project must not overwrite a registry that could not be read."""
+    projects = tmp_path / "projects"
+    ProjectManager(projects).create("one", str(config_yaml))
+    registry = ProjectManager(projects)._registry_path()
+    broken = registry.read_text(encoding="utf-8")[:-10]
+    registry.write_text(broken, encoding="utf-8")
+
+    ProjectManager(projects).create("two", str(config_yaml))
+
+    (kept,) = projects.glob("*.corrupt-*")
+    assert kept.read_text(encoding="utf-8") == broken
+    assert list(ProjectManager(projects).projects) == ["two"]

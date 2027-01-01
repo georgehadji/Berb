@@ -313,3 +313,14 @@ def test_split_no_catastrophic_backtracking_on_adversarial_draft() -> None:
     split_sentences(adversarial)
     elapsed = time.monotonic() - start
     assert elapsed < 2.0, f"took {elapsed:.2f}s on adversarial draft"
+
+
+def test_markdown_bracket_citation_counts_as_cited() -> None:
+    assert is_uncited_assertion("Dropout reduces error by 12% [srivastava2014dropout].") is False
+    assert (
+        is_uncited_assertion("It reduces error by 12%.", "See [he2016deep, wu2018group].") is False
+    )
+
+
+def test_other_brackets_are_not_citations() -> None:
+    assert is_uncited_assertion("Dropout reduces error by 12% [see above].") is True

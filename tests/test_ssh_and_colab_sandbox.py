@@ -676,3 +676,38 @@ def test_ssh_time_limit_stops_the_process(tmp_path):
         pytest.skip("no timeout command")
     cp = subprocess.run([BASH, "-c", cmd], capture_output=True, text=True, timeout=15)
     assert cp.returncode == 124, cp
+
+
+def test_colab_waits_until_result_json_is_complete(tmp_path: Path):
+    """Drive can sync the done folder before result.json, or only part of the file."""
+    cfg = ColabDriveConfig(drive_root=str(tmp_path / "drive"), poll_interval_sec=1, timeout_sec=10)
+    sb = ColabDriveSandbox(cfg, tmp_path / "workdir")
+    result = json.dumps({"returncode": 0, "stdout": "accuracy: 0.9", "stderr": ""})
+    states = iter([None, result[:20], result])
+
+    def sync_step(_seconds: float) -> None:
+        task_done = tmp_path / "drive" / "done" / next(sb.pending_dir.iterdir()).name
+        task_done.mkdir(exist_ok=True)
+        if (content := next(states)) is not None:
+            (task_done / "result.json").write_text(content, encoding="utf-8")
+
+    with mock.patch("berb.experiment.colab_sandbox.time.sleep", sync_step):
+        res = sb.run("print(1)", timeout_sec=10)
+
+    assert res.returncode == 0
+    assert res.metrics == {"accuracy": 0.9}
+
+
+def test_colab_reports_result_json_that_never_arrives(tmp_path: Path):
+    cfg = ColabDriveConfig(drive_root=str(tmp_path / "drive"), poll_interval_sec=1, timeout_sec=1)
+    sb = ColabDriveSandbox(cfg, tmp_path / "workdir")
+    task_done = tmp_path / "drive" / "done" / "t1"
+    task_done.mkdir(parents=True)
+    staging = tmp_path / "staging"
+    staging.mkdir()
+
+    res = sb._submit_and_wait(staging, "t1", timeout_sec=1)
+
+    assert res.returncode == -1
+    assert "did not write result.json" in res.stderr
+    assert task_done.exists()

@@ -6,7 +6,8 @@ from pathlib import Path
 
 import pytest
 
-from berb.report import generate_report
+from berb.literature.verify import VerificationReport
+from berb.report import _experiment_section, generate_report
 
 
 class TestReport:
@@ -74,17 +75,14 @@ class TestReport:
         verify_dir.mkdir()
         (verify_dir / "verification_report.json").write_text(
             json.dumps(
-                {
-                    "total_references": 10,
-                    "verified_count": 8,
-                    "suspicious_count": 1,
-                    "hallucinated_count": 1,
-                }
+                VerificationReport(total=10, verified=8, suspicious=1, hallucinated=1).to_dict()
             )
         )
         report = generate_report(tmp_path)
         assert "Citations" in report
         assert "8/10" in report
+        assert "Suspicious: 1" in report
+        assert "Hallucinated: 1" in report
         assert "Suspicious: 1" in report
 
     def test_report_with_failures(self, tmp_path: Path):
@@ -185,3 +183,13 @@ class TestReport:
         report = generate_report(tmp_path)
         assert "Experiments" in report
         assert "2 iterations" in report
+
+
+def test_report_points_at_the_stage_14_results(tmp_path: Path):
+    """The pipeline writes experiment_summary.json, not stage-12/experiment_results.json."""
+    summary = tmp_path / "stage-14" / "experiment_summary.json"
+    summary.parent.mkdir()
+    summary.write_text("{}", encoding="utf-8")
+    section = _experiment_section(tmp_path)
+    assert "experiment_summary.json" in section
+    assert "not available" not in section

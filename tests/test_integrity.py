@@ -515,8 +515,8 @@ class TestDraftClaimExtraction:
     def test_numeric_claim_supported_with_evidence(self, sample_draft) -> None:
         sections = _parse_draft_sections(sample_draft)
         manifest = ClaimManifest(paper_stage="draft")
-        # Provide 95.3 as a known value
-        _extract_numeric_claims(sample_draft, sections, manifest, {95.3})
+        # Provide 95.3, and the 10 of CIFAR-10, as known values
+        _extract_numeric_claims(sample_draft, sections, manifest, {95.3, 10.0})
         # The 95.3 claim should be supported
         for c in manifest.claims:
             if "95.3" in c.text:
@@ -873,3 +873,14 @@ class TestPaperDraftAnchorProducerWiring:
 
         manifest = ClaimManifest.load(stage_dir / "claim_manifest.json")
         assert all(c.claim_type != ClaimType.CITATION for c in manifest.claims)
+
+
+def test_one_known_number_does_not_support_the_whole_claim() -> None:
+    def verdict(text: str) -> str:
+        manifest = ClaimManifest(paper_stage="draft")
+        _extract_numeric_claims(text, {"Results": (0, 0)}, manifest, {0.91, 12.0})
+        return manifest.claims[0].verdict.value
+
+    assert verdict("The model reaches an accuracy of 0.91 after 12 epochs.") == "supported"
+    assert verdict("The model reaches an accuracy of 0.77 after 12 epochs.") == "cannot_determine"
+    assert verdict("The model reaches an accuracy of 0.77 after 50 epochs.") == "unsupported"
