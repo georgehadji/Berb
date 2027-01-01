@@ -1,0 +1,296 @@
+"""Research topics that start from questions published papers leave open.
+
+A model reads recent abstracts and copies the sentences that state an open
+question, a limitation or a contradiction. The code checks that each sentence
+is really there. A second call turns the checked gaps into topics, and a topic
+that rests on no checked gap is dropped.
+
+These topics are candidates: nothing here shows that they are new. That is the
+job of :func:`berb.literature.novelty.check_novelty`.
+"""
+
+from __future__ import annotations
+
+import logging
+import math
+from collections.abc import Callable, Mapping, Sequence
+from dataclasses import dataclass
+from itertools import chain, zip_longest
+from typing import Any
+
+from berb.literature.models import Paper
+from berb.literature.novelty import _ask_json, _entries, _number, _pool, quote_in_paper
+from berb.utils.sanitize import wrap_untrusted
+
+logger = logging.getLogger(__name__)
+
+__all__ = ["Gap", "Topic", "TopicReport", "find_topics"]
+
+_MAX_PAPERS = 80
+_PAPERS_PER_CALL = 20
+_ABSTRACT_CHARS = 2000
+_KINDS = ("open_question", "limitation", "contradiction")
+
+_GAP_PROMPT = """\
+You are reading recent papers on: {fields}.
+
+Find what they leave open. Report only:
+- open_question: a question a paper says is unanswered or left for later
+- limitation: a case a paper says its result does not cover
+- contradiction: two papers whose results disagree
+
+For each, copy the sentence that states it, word for word, from the title or
+abstract. A contradiction needs one sentence from each of the two papers. Do not
+report a gap that no sentence states. An empty list is a good answer.
+
+{papers}
+
+Reply with JSON only:
+{{"gaps": [{{"kind": "open_question", "gap": "one sentence in your own words",
+"quotes": {{"<paper number>": "<copied sentence>"}}}}]}}
+"""
+
+_TOPIC_PROMPT = """\
+You are a senior researcher in: {fields}.
+
+Propose up to {count} research topics that answer the gaps below. Each topic must:
+- be a numerical study: computation and simulation, not a proof or a laboratory experiment
+- finish within {max_hours:g} hours on one ordinary computer, all runs included
+- ask one question, with a prediction that the computation can show to be wrong
+- name the system or map, the quantity that is measured and the parameter range
+- be worth publishing whichever way the result comes out
+- go beyond repeating a published calculation with other parameter values
+
+Propose fewer topics rather than weak ones, and do not vary one idea.
+
+{gaps}
+
+Reply with JSON only:
+{{"topics": [{{"title": "...", "question": "...", "prediction": "...", "method": "...",
+"hours": <number>, "if_confirmed": "what we learn", "if_refuted": "what we learn",
+"gaps": [<gap numbers>]}}]}}
+"""
+
+
+@dataclass(frozen=True)
+class Gap:
+    """Something published work leaves open, with the sentences that say so."""
+
+    kind: str
+    text: str
+    quotes: tuple[tuple[Paper, str], ...]
+
+
+@dataclass(frozen=True)
+class Topic:
+    """A candidate topic and the gaps it answers."""
+
+    title: str
+    question: str
+    prediction: str
+    method: str
+    hours: float
+    """The model's own estimate. Only a small test run can confirm it."""
+    if_confirmed: str
+    if_refuted: str
+    gaps: tuple[Gap, ...]
+
+
+@dataclass(frozen=True)
+class TopicReport:
+    """The topics, and how much they are based on."""
+
+    fields: tuple[str, ...]
+    topics: tuple[Topic, ...] = ()
+    gaps: tuple[Gap, ...] = ()
+    papers_read: int = 0
+
+    def to_dict(self) -> dict[str, Any]:
+        """Return the report as JSON-ready data."""
+        return {
+            "fields": list(self.fields),
+            "papers_read": self.papers_read,
+            "gaps_found": len(self.gaps),
+            "novelty": "not checked",
+            "topics": [
+                {
+                    "title": t.title,
+                    "question": t.question,
+                    "prediction": t.prediction,
+                    "method": t.method,
+                    "estimated_hours": t.hours,
+                    "if_confirmed": t.if_confirmed,
+                    "if_refuted": t.if_refuted,
+                    "gaps": [
+                        {
+                            "kind": g.kind,
+                            "gap": g.text,
+                            "sources": [{"paper": p.to_dict(), "quote": q} for p, q in g.quotes],
+                        }
+                        for g in t.gaps
+                    ],
+                }
+                for t in self.topics
+            ],
+        }
+
+    def to_markdown(self) -> str:
+        """Return the topics for a person to read."""
+        lines = [
+            f"# Candidate topics: {', '.join(self.fields)}",
+            f"\nBased on {len(self.gaps)} gaps in {self.papers_read} abstracts. "
+            "Not checked for novelty yet.",
+        ]
+        if not self.topics:
+            lines.append("\nNo topic found.")
+        for number, t in enumerate(self.topics, 1):
+            lines += [
+                f"\n## {number}. {t.title}",
+                f"\n{t.question}\n",
+                f"- **Prediction:** {t.prediction}",
+                f"- **Method:** {t.method}",
+                f"- **Estimated computing time:** {t.hours:g} hours (the model's estimate)",
+                f"- **If confirmed:** {t.if_confirmed}",
+                f"- **If refuted:** {t.if_refuted}",
+                "\nWhat is open:\n",
+            ]
+            for gap in t.gaps:
+                lines.append(f"- {gap.text} ({gap.kind.replace('_', ' ')})")
+                for paper, quote in gap.quotes:
+                    source = ", ".join(str(x) for x in (paper.year, paper.venue, paper.url) if x)
+                    lines.append(
+                        f'  - "{quote}" {paper.title}' + (f" ({source})" if source else "")
+                    )
+        return "\n".join(lines) + "\n"
+
+
+def _collect(
+    fields: Sequence[str], search: Callable[[str], list[Paper]], year_max: int
+) -> list[Paper]:
+    """Recent papers with an abstract, taking turns between the fields."""
+    found: list[list[Paper]] = []
+    for name in fields:
+        try:
+            papers = search(name)
+        except Exception as exc:  # noqa: BLE001
+            logger.warning("Topic search: %r failed: %s", name, exc)
+            continue
+        if year_max:
+            # An unknown year may be later than the cutoff.
+            papers = [p for p in papers if 0 < p.year <= year_max]
+        # Citations would favour old papers, whose open questions may be closed.
+        found.append(sorted(papers, key=lambda p: (p.year, p.citation_count), reverse=True))
+    in_turn = [p for p in chain.from_iterable(zip_longest(*found)) if p is not None]
+    return [p for p in _pool(in_turn) if p.abstract][:_MAX_PAPERS]
+
+
+def _read_gaps(fields: str, papers: Sequence[Paper], ask: Callable[[str], str]) -> list[Gap]:
+    """The gaps that *papers* state, each with sentences that really occur in them."""
+    listing = "\n\n".join(
+        f"[{n}] {p.title}\n{p.abstract[:_ABSTRACT_CHARS]}" for n, p in enumerate(papers, 1)
+    )
+    payload = _ask_json(
+        ask,
+        _GAP_PROMPT.format(
+            fields=fields, papers=wrap_untrusted(listing, "paper titles and abstracts")
+        ),
+    )
+    gaps: list[Gap] = []
+    for entry in _entries(payload, "gaps"):
+        kind, text, quotes = entry.get("kind"), _text(entry, "gap"), entry.get("quotes")
+        if kind not in _KINDS or not text or not isinstance(quotes, dict):
+            continue
+        checked = tuple(
+            (papers[number - 1], str(quote).strip())
+            for key, quote in quotes.items()
+            if (number := _number(key, len(papers)))
+            and quote_in_paper(str(quote), papers[number - 1])
+        )
+        if len(checked) >= (2 if kind == "contradiction" else 1):
+            gaps.append(Gap(kind, text, checked))
+    return gaps
+
+
+def _text(entry: Mapping[str, Any], key: str) -> str:
+    value = entry.get(key)
+    return " ".join(value.split()) if isinstance(value, str) else ""
+
+
+def _topic(entry: Mapping[str, Any], gaps: Sequence[Gap], max_hours: float) -> Topic | None:
+    """The topic, or None if it is incomplete, too long to compute or rests on no gap."""
+    title, question, prediction, method, confirmed, refuted = (
+        _text(entry, key)
+        for key in ("title", "question", "prediction", "method", "if_confirmed", "if_refuted")
+    )
+    if not all((title, question, prediction, method, confirmed, refuted)):
+        return None
+    try:
+        hours = float(entry.get("hours") or 0)
+    except (TypeError, ValueError):
+        return None
+    if not (math.isfinite(hours) and 0 < hours <= max_hours):
+        return None
+    listed = entry.get("gaps")
+    numbers = dict.fromkeys(
+        _number(n, len(gaps)) for n in (listed if isinstance(listed, list) else ())
+    )
+    basis = tuple(gaps[n - 1] for n in numbers if n)
+    if not basis:
+        return None
+    return Topic(title, question, prediction, method, hours, confirmed, refuted, basis)
+
+
+def find_topics(
+    fields: Sequence[str],
+    *,
+    search: Callable[[str], list[Paper]],
+    read: Callable[[str], str],
+    propose: Callable[[str], str],
+    count: int = 8,
+    max_hours: float = 24,
+    year_max: int = 0,
+) -> TopicReport:
+    """Propose research topics from what recent papers leave open.
+
+    Args:
+        fields: Research fields; each is one literature search.
+        search: Finds papers for a field.
+        read: Sends a prompt to the model that reads abstracts.
+        propose: Sends a prompt to the model that proposes topics.
+        count: The most topics to return.
+        max_hours: Drop topics that need more computing time on one computer.
+        year_max: Leave out papers after this year, and papers without a year. 0 keeps all.
+
+    Returns:
+        The report. It has no topics if no gap could be verified.
+    """
+    names = ", ".join(fields)
+    papers = _collect(fields, search, year_max)
+    gaps = [
+        gap
+        for start in range(0, len(papers), _PAPERS_PER_CALL)
+        for gap in _read_gaps(names, papers[start : start + _PAPERS_PER_CALL], read)
+    ]
+    topics: list[Topic] = []
+    if gaps:
+        listing = "\n\n".join(
+            f"[{n}] {g.kind}: {g.text}\n"
+            + "\n".join(
+                f'  "{quote}" ({p.title}, {p.year or "year unknown"})' for p, quote in g.quotes
+            )
+            for n, g in enumerate(gaps, 1)
+        )
+        payload = _ask_json(
+            propose,
+            _TOPIC_PROMPT.format(
+                fields=names,
+                count=count,
+                max_hours=max_hours,
+                gaps=wrap_untrusted(listing, "gaps in published papers"),
+            ),
+        )
+        entries = _entries(payload, "topics")
+        topics = [t for e in entries if (t := _topic(e, gaps, max_hours))]
+        if len(topics) < len(entries):
+            logger.info("Topic search: dropped %d unusable topics", len(entries) - len(topics))
+    return TopicReport(tuple(fields), tuple(topics[:count]), tuple(gaps), len(papers))

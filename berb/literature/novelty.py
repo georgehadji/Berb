@@ -396,16 +396,22 @@ def _extract_claims(
     return claims
 
 
+def quote_in_paper(quote: str, paper: Paper) -> bool:
+    """True if *quote* really occurs in the paper's title or abstract."""
+    text = normalize_text(quote).strip(" .\"'\u201c\u201d")
+    return len(text) >= _MIN_QUOTE_CHARS and text in normalize_text(
+        f"{paper.title}. {paper.abstract}"
+    )
+
+
 def _verified_quotes(quotes: object, paper: Paper, criteria: int) -> dict[int, str]:
     """The *quotes* that really occur in the paper's title or abstract."""
     if not isinstance(quotes, dict):
         return {}
-    source = normalize_text(f"{paper.title}. {paper.abstract}")
     verified: dict[int, str] = {}
     for key, quote in quotes.items():
         number = _number(key, criteria)
-        text = normalize_text(str(quote)).strip(" .\"'\u201c\u201d")
-        if number and len(text) >= _MIN_QUOTE_CHARS and text in source:
+        if number and quote_in_paper(str(quote), paper):
             verified[number] = str(quote).strip()
     return verified
 

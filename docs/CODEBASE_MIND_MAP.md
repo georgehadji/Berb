@@ -370,10 +370,9 @@ berb/
 │
 ├── trends/                    ← Research trends analysis
 │   ├── trend_analyzer.py      ← Trend analysis
-│   ├── auto_topic.py          ← Automatic topic discovery
+│   ├── topic_finder.py        ← Topics from open questions in recent papers
 │   ├── daily_digest.py        ← Daily research digest
-│   ├── feeds.py               ← RSS feeds
-│   └── opportunity_finder.py  ← Research opportunity finding
+│   └── feeds.py               ← RSS feeds
 │
 ├── hyperagent/                ← Meta-agent framework
 │   ├── base.py                ← Base hyperagent
