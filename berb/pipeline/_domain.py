@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from berb.utils.keywords import DYNAMICS_KEYWORDS, mentions
+from berb.utils.keywords import DYNAMICS_KEYWORDS, DYNAMICS_SUBJECTS, mentions
 
 _DOMAIN_KEYWORDS: dict[str, tuple[list[str], str, str]] = {
     # domain_id: (keywords, display_name, top_venues)
@@ -236,6 +236,10 @@ def _detect_domain(topic: str, domains: tuple[str, ...] = ()) -> tuple[str, str,
         if score > best_score:
             best_score = score
             best_did = did
+
+    # Machine learning is the method there, and the system is the subject.
+    if best_did == "ml" and any(mentions(topic, k) for k in DYNAMICS_SUBJECTS):
+        best_did = "dynamics"
 
     did = best_did
     _, dname, venues = _DOMAIN_KEYWORDS[did]

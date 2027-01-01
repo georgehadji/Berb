@@ -96,11 +96,30 @@ def test_configured_field_names_dynamics(name):
 
 
 @pytest.mark.parametrize(
+    "topic",
+    [
+        "Machine learning detection of chaos in Hamiltonian systems",
+        "Neural networks for classifying near-Earth asteroid orbits",
+        "Hamiltonian neural networks for the three-body problem",
+        "Symplectic neural networks for long orbit integration",
+        "Deep learning chaos indicators for the standard map",
+        "Reinforcement learning for Earth-Moon transfers",
+        "Graph neural networks that predict Lyapunov exponents",
+    ],
+)
+def test_machine_learning_as_the_method_keeps_the_field(topic):
+    assert _detect_domain(topic)[0] == "dynamics"
+    assert detect_domain_id(topic) == "physics_chaos"
+
+
+@pytest.mark.parametrize(
     ("topic", "pipeline_domain", "profile"),
     [
         ("Hamiltonian simulation on quantum computers", "physics", "physics_quantum"),
         ("Hamiltonian Monte Carlo with neural network proposals", "ml", "ml_generic"),
         ("Neural networks that forecast chaotic time series", "ml", "ml_generic"),
+        ("Chaos engineering for deep learning systems", "ml", "ml_generic"),
+        ("Poincaré embeddings for language models", "ml", "ml_nlp"),
         ("Prove a KAM theorem for degenerate systems", "mathematics", "physics_chaos"),
     ],
 )
