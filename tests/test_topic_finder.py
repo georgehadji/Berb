@@ -195,7 +195,7 @@ def test_command_writes_the_report(monkeypatch, tmp_path, capsys):
 
     code = cli.main(
         ["trends", "--suggest-topics", "-c", str(tmp_path / "c.yaml")]
-        + ["--until-year", "2024", "-o", str(tmp_path / "out")]
+        + ["--no-check", "--until-year", "2024", "-o", str(tmp_path / "out")]
     )
 
     assert code == 0

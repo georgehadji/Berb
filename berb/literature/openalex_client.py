@@ -25,6 +25,7 @@ import time
 import urllib.error
 import urllib.parse
 import urllib.request
+from collections.abc import Sequence
 from typing import Any
 
 from berb.literature._rate_limiter import RateLimiter
@@ -48,6 +49,8 @@ def search_openalex(
     *,
     limit: int = 20,
     year_min: int = 0,
+    year_max: int = 0,
+    issns: Sequence[str] = (),
     email: str = _POLITE_EMAIL,
     raise_on_failure: bool = False,
 ) -> list[Paper]:
@@ -61,6 +64,10 @@ def search_openalex(
         Maximum number of results (capped at 50).
     year_min:
         If >0, restrict to papers published in this year or later.
+    year_max:
+        If >0, restrict to papers published in this year or earlier.
+    issns:
+        If given, restrict to journals with one of these ISSNs.
     email:
         Polite pool email for higher rate limits.
     raise_on_failure:
@@ -81,6 +88,10 @@ def search_openalex(
     filters = []
     if year_min > 0:
         filters.append(f"from_publication_date:{year_min}-01-01")
+    if year_max > 0:
+        filters.append(f"to_publication_date:{year_max}-12-31")
+    if issns:
+        filters.append("primary_location.source.issn:" + "|".join(issns))
 
     params: dict[str, str] = {
         "search": query,
