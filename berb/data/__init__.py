@@ -8,6 +8,8 @@ from typing import Any
 
 import yaml
 
+from berb.utils.keywords import mentions
+
 logger = logging.getLogger(__name__)
 
 # ---------------------------------------------------------------------------
@@ -71,11 +73,11 @@ def detect_frameworks(topic: str, hypothesis: str = "", plan: str = "") -> list[
 
     Returns a list of framework identifiers (e.g., ["trl", "peft"]).
     """
-    combined = (topic + " " + hypothesis + " " + plan).lower()
+    combined = topic + " " + hypothesis + " " + plan
     matched: list[str] = []
     for fw_id, info in _FRAMEWORK_REGISTRY.items():
         for kw in info["keywords"]:
-            if kw in combined:
+            if mentions(combined, kw):
                 matched.append(fw_id)
                 break
     return matched
@@ -140,10 +142,9 @@ def load_seminal_papers(topic: str) -> list[dict[str, Any]]:
     """Return seminal papers whose keywords overlap with *topic*.
 
     Each returned dict has: title, authors, year, venue, cite_key, keywords.
-    Matching is case-insensitive substring on the topic string.
+    Matching follows :func:`berb.utils.keywords.mentions`.
     """
     all_papers = _load_all()
-    topic_lower = topic.lower()
     matched: list[dict[str, Any]] = []
     seen_keys: set[str] = set()
 
@@ -152,7 +153,7 @@ def load_seminal_papers(topic: str) -> list[dict[str, Any]]:
         if not isinstance(keywords, list):
             continue
         for kw in keywords:
-            if isinstance(kw, str) and kw.lower() in topic_lower:
+            if isinstance(kw, str) and mentions(topic, kw):
                 ck = paper.get("cite_key", "")
                 if ck not in seen_keys:
                     seen_keys.add(ck)

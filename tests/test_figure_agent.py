@@ -1112,3 +1112,135 @@ class TestBackwardCompatibility:
 
         assert FigureOrchestrator is not None
         assert FigurePlan is not None
+
+
+def test_planner_finds_domain_by_whole_keyword():
+    from berb.agents.figure_agent.planner import PlannerAgent
+
+    planner = PlannerAgent(_FakeLLM())
+    assert planner._detect_domain("Organ transplant outcomes") == "default"
+    assert planner._detect_domain("CycleGAN variants") == "generation"
+
+
+def test_error_bars_belong_to_the_plotted_metric(tmp_path):
+    from berb.agents.figure_agent.codegen import CodeGenAgent
+
+    summaries = {
+        c: {
+            "metrics": {"accuracy": a, "accuracy_mean": a, "f1": f},
+            "ci95_low": a - 0.01,
+            "ci95_high": a + 0.01,
+        }
+        for c, a, f in (("ours", 0.90, 0.40), ("base", 0.80, 0.30))
+    }
+
+    def ci_high(metric: str) -> list[float]:
+        spec = {
+            "figure_id": "f",
+            "chart_type": "bar_comparison",
+            "data_source": {"type": "condition_comparison", "metric": metric},
+        }
+        result = CodeGenAgent(_FakeLLM()).execute(
+            {
+                "figures": [spec],
+                "condition_summaries": summaries,
+                "metric_key": "accuracy",
+                "output_dir": str(tmp_path),
+            }
+        )
+        lines = result.data["scripts"][0]["script"].splitlines()
+        line = next(x for x in lines if x.startswith("ci_high ="))
+        return ast.literal_eval(line.partition("=")[2].strip())
+
+    assert ci_high("f1") == [0.40, 0.30]
+    assert ci_high("accuracy") == [0.91, 0.81]
+    assert ci_high("accuracy_mean") == [0.91, 0.81]
+
+
+def _number_issues(script: str, conditions: dict, metric: str = "accuracy") -> list:
+    from berb.agents.figure_agent.critic import CriticAgent
+
+    return CriticAgent(_FakeLLM())._check_numerical_accuracy(script, conditions, metric)
+
+
+def test_critic_accepts_real_values_in_any_form():
+    conditions = {
+        "a": {"metrics": {"accuracy": 0.61234, "loss": -1.5}},
+        "b": {"metrics": {"accuracy": 0.58711, "loss": -2.5}},
+        "c": {"metrics": {"accuracy": 0.7, "loss": -3.5}},
+    }
+    for values in ("[0.612, 0.587, 0.7]", "[61.2, 58.7, 70.0]", "[0.61234]", "[-1.5, -2.5]"):
+        assert _number_issues(f"values = {values}", conditions) == [], values
+    assert _number_issues("v = [90, 85]", {"a": {"metrics": {"accuracy": 90.0}}}) == []
+
+
+def test_critic_knows_the_raw_results():
+    from berb.agents.figure_agent.critic import CriticAgent
+
+    result = CriticAgent(_FakeLLM()).execute(
+        {
+            "rendered": [{"figure_id": "f", "success": True}],
+            "scripts": [
+                {"figure_id": "f", "script": "loss = [0.913, 0.542]\nfig.savefig('f.png')"}
+            ],
+            "condition_summaries": {"a": {"metrics": {"accuracy": 0.61234}}},
+            "experiment_results": {"training_history": {"a": [0.913, 0.542]}},
+            "metric_key": "accuracy",
+        }
+    )
+    assert result.data["all_passed"], result.data["reviews"]
+
+
+def test_critic_rejects_invented_values():
+    conditions = {
+        "a": {"metrics": {"accuracy": 0.61234}},
+        "b": {"metrics": {"accuracy": 0.58711}},
+    }
+    settings = "plt.rcParams.update({'font.size': 7.5, 'savefig.pad_inches': 0.15})\n"
+    for values in ("[0.99, 0.11]", "[0.61234, 0.91, 0.95]"):
+        issues = _number_issues(f"{settings}values = {values}", conditions)
+        assert [i["severity"] for i in issues] == ["critical"], values
+
+
+def test_rejected_figure_is_dropped_and_named(tmp_path, caplog):
+    from berb.agents.figure_agent.orchestrator import FigureAgentConfig, FigureOrchestrator
+
+    orch = FigureOrchestrator(
+        _FakeLLM(),
+        FigureAgentConfig(use_docker=False, nano_banana_enabled=False, max_iterations=2),
+    )
+    charts = tmp_path / "charts"
+
+    def step(agent, build):
+        agent.execute = lambda ctx: agent._make_result(True, data=build(ctx))
+
+    def render(ctx):
+        for script in ctx["scripts"]:
+            (charts / f"{script['figure_id']}.png").write_bytes(b"png")
+        return {
+            "rendered": [
+                {"figure_id": s["figure_id"], "success": True, "output_path": ""}
+                for s in ctx["scripts"]
+            ]
+        }
+
+    def review(ctx):
+        reviews = [
+            {"figure_id": r["figure_id"], "passed": r["figure_id"] == "good", "issues": []}
+            for r in ctx["rendered"]
+        ]
+        return {"reviews": reviews, "all_passed": all(r["passed"] for r in reviews)}
+
+    step(orch._decision, lambda ctx: {"code_figures": [{}], "image_figures": []})
+    step(orch._planner, lambda ctx: {"figures": [{"figure_id": "good"}, {"figure_id": "bad"}]})
+    step(orch._codegen, lambda ctx: {"scripts": ctx["figures"]})
+    step(orch._renderer, render)
+    step(orch._critic, review)
+
+    with caplog.at_level("WARNING"):
+        plan = orch.orchestrate({"output_dir": str(charts)})
+
+    assert [f["figure_id"] for f in plan.manifest] == ["good"]
+    assert [p.name for p in charts.glob("*.png")] == ["good.png"]
+    assert (charts / "rejected" / "bad.png").exists()
+    assert "Dropping figures the critic rejected: ['bad']" in caplog.text

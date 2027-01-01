@@ -342,3 +342,14 @@ class TestDetectionAccuracy:
         assert accuracy > 0.90, (
             f"Full detection accuracy: {accuracy:.1%} ({correct}/{total}). Expected > 90%."
         )
+
+
+def test_keyword_inside_another_word_is_not_a_domain():
+    assert _keyword_detect("Disease progression in patients") is None
+    assert _keyword_detect("Organ segmentation in scans") is None
+    assert _keyword_detect("Behavioural economics of saving") == "economics_general"
+
+
+def test_compound_words_keep_their_domain():
+    assert _keyword_detect("Proteomics of ageing tissue") == "biology_general"
+    assert _keyword_detect("Predicting druggable pockets") == "chemistry_molprop"

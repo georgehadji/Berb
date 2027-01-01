@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+from berb.utils.keywords import mentions
+
 _DOMAIN_KEYWORDS: dict[str, tuple[list[str], str, str]] = {
     # domain_id: (keywords, display_name, top_venues)
     "ml": (
@@ -205,17 +207,16 @@ def _detect_domain(topic: str, domains: tuple[str, ...] = ()) -> tuple[str, str,
     for d in domains:
         d_lower = d.lower().strip()
         for did, (kws, dname, venues) in _DOMAIN_KEYWORDS.items():
-            if d_lower in (did, dname) or any(k in d_lower for k in kws[:3]):
+            if d_lower in (did, dname) or any(mentions(d, k) for k in kws[:3]):
                 return did, dname, venues
 
     # Auto-detect from topic text
-    topic_lower = topic.lower()
     best_did, best_score = "ml", 0
     # BUG-101: Explicit theoretical intent words boost non-empirical domain scores.
     # Topics like "derive the mathematical formulation of X diffusion model"
     # should classify as math, not ML, even if "diffusion model" is an ML keyword.
     _theoretical_intent = any(
-        w in topic_lower
+        mentions(topic, w)
         for w in (
             "derive",
             "prove",
@@ -226,7 +227,7 @@ def _detect_domain(topic: str, domains: tuple[str, ...] = ()) -> tuple[str, str,
         )
     )
     for did, (kws, _dname, _venues) in _DOMAIN_KEYWORDS.items():
-        score = sum(1 for k in kws if k.lower() in topic_lower)
+        score = sum(1 for k in kws if mentions(topic, k))
         # Boost non-empirical domains when theoretical intent is detected
         if _theoretical_intent and did in ("mathematics", "physics", "economics"):
             score += 1

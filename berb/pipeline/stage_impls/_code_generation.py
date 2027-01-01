@@ -36,6 +36,7 @@ from berb.pipeline.contracts import StageContract
 from berb.pipeline.registry import register_stage
 from berb.pipeline.stages import Stage, StageStatus
 from berb.prompts import PromptManager
+from berb.utils.keywords import mentions
 
 logger = logging.getLogger(__name__)
 
@@ -383,13 +384,13 @@ def _execute_code_generation(
         "qwen",
         "llama",
         "mistral",
-        "phi-",
+        "phi",
         "gemma",
         "pretraining",
         "tokeniz",
     )
-    topic_lower = config.research.topic.lower()
-    is_llm_topic = any(kw in topic_lower for kw in _llm_keywords)
+    topic = config.research.topic
+    is_llm_topic = any(mentions(topic, kw) for kw in _llm_keywords)
 
     # --- I-08: RL topic detection and step guidance ---
     _rl_keywords = (
@@ -419,7 +420,7 @@ def _execute_code_generation(
         "gym",
         "gymnasium",
     )
-    is_rl_topic = any(kw in topic_lower for kw in _rl_keywords)
+    is_rl_topic = any(mentions(topic, kw) for kw in _rl_keywords)
     if is_rl_topic:
         try:
             extra_guidance += _pm.block("rl_step_guidance")

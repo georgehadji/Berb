@@ -21,6 +21,8 @@ from typing import Any
 
 import yaml
 
+from berb.utils.keywords import mentions
+
 logger = logging.getLogger(__name__)
 
 _PROFILES_DIR = Path(__file__).parent / "profiles"
@@ -414,6 +416,7 @@ _KEYWORD_RULES: list[tuple[list[str], str]] = [
             "rdkit",
             "fingerprint",
             "drug",
+            "druggab",
             "binding affinity",
             "admet",
         ],
@@ -448,7 +451,19 @@ _KEYWORD_RULES: list[tuple[list[str], str]] = [
         ["protein", "alphafold", "protein folding", "amino acid", "esm"],
         "biology_protein",
     ),
-    (["biology", "bioinformatics", "omics"], "biology_general"),
+    (
+        [
+            "biology",
+            "bioinformatics",
+            "omics",
+            "multiomics",
+            "proteomics",
+            "transcriptomics",
+            "metabolomics",
+            "lipidomics",
+        ],
+        "biology_general",
+    ),
     # Economics
     (
         [
@@ -530,10 +545,9 @@ _KEYWORD_RULES: list[tuple[list[str], str]] = [
 
 def _keyword_detect(text: str) -> str | None:
     """Match text against keyword rules. Returns domain_id or None."""
-    lower = text.lower()
     for keywords, domain_id in _KEYWORD_RULES:
         for kw in keywords:
-            if kw in lower:
+            if mentions(text, kw):
                 return domain_id
     return None
 

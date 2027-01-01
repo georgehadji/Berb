@@ -16,6 +16,8 @@ import logging
 from typing import Any
 
 from berb.agents.base import AgentStepResult, BaseAgent
+from berb.utils.keywords import mentions
+from berb.utils.sanitize import sanitize_figure_id
 
 logger = logging.getLogger(__name__)
 
@@ -82,7 +84,14 @@ _DOMAIN_KEYWORDS: dict[str, list[str]] = {
     ],
     "knowledge_distillation": ["distill", "teacher", "student", "knowledge transfer"],
     "nlp": ["bleu", "rouge", "language model", "translation", "summariz"],
-    "graph_neural_networks": ["graph", "node classif", "gnn", "gcn", "message passing"],
+    "graph_neural_networks": [
+        "graph",
+        "hypergraph",
+        "node classif",
+        "gnn",
+        "gcn",
+        "message passing",
+    ],
     "meta_learning": ["meta-learn", "few-shot", "maml", "prototyp"],
     "continual_learning": [
         "continual",
@@ -170,10 +179,9 @@ class PlannerAgent(BaseAgent):
 
     def _detect_domain(self, topic: str) -> str:
         """Detect research domain from topic string."""
-        topic_lower = topic.lower()
         scores: dict[str, int] = {}
         for domain, keywords in _DOMAIN_KEYWORDS.items():
-            score = sum(1 for kw in keywords if kw in topic_lower)
+            score = sum(1 for kw in keywords if mentions(topic, kw))
             if score > 0:
                 scores[domain] = score
         if scores:
@@ -327,10 +335,9 @@ class PlannerAgent(BaseAgent):
         # BUG-36: LLM may return figures as list of strings instead of dicts
         figures = [f for f in figures if isinstance(f, dict)]
 
-        # Assign IDs if missing
+        # Renderer and critic use the sanitized ID, so plan with it from the start
         for i, fig in enumerate(figures):
-            if not fig.get("figure_id"):
-                fig["figure_id"] = f"fig_{i + 1}"
+            fig["figure_id"] = sanitize_figure_id(str(fig.get("figure_id") or f"fig_{i + 1}"))
 
         return figures
 
