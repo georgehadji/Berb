@@ -369,6 +369,25 @@ class TestOpenCodeBridge:
         assert "main.py" in result.files
         assert result.elapsed_sec == 5.0
 
+    def test_invoke_opencode_passes_only_its_own_key(self, tmp_path, monkeypatch):
+        for name in ("OPENAI_API_KEY", "ANTHROPIC_API_KEY", "GITHUB_TOKEN", "DATABASE_URL"):
+            monkeypatch.setenv(name, "other-secret")
+        monkeypatch.setenv("OPENROUTER_API_KEY", "own-key")
+        monkeypatch.setenv("HTTPS_PROXY", "http://proxy:8080")
+        bridge = OpenCodeBridge(model="gpt-5.2", api_key_env="OPENROUTER_API_KEY")
+
+        with patch(
+            "berb.pipeline.opencode_bridge.subprocess.run",
+            return_value=MagicMock(returncode=0, stdout="", stderr=""),
+        ) as run:
+            bridge._invoke_opencode(tmp_path, "test prompt")
+
+        env = run.call_args.kwargs["env"]
+        assert "other-secret" not in env.values()
+        assert env["OPENROUTER_API_KEY"] == env["OPENAI_API_KEY"] == "own-key"
+        assert env["HTTPS_PROXY"] == "http://proxy:8080"
+        assert "PATH" in env
+
     def test_invoke_opencode_uses_resolved_path(self, tmp_path):
         bridge = OpenCodeBridge(model="gpt-5.2", timeout_sec=10)
         mock_result = MagicMock()

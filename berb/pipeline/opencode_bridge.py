@@ -23,7 +23,31 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
+from berb.experiment.sandbox import safe_subprocess_env
+
 logger = logging.getLogger(__name__)
+
+# What OpenCode needs beyond safe_subprocess_env(): its config and login files,
+# the Windows command shell, and access to the network behind a proxy.
+_OPENCODE_ENV_KEYS = frozenset(
+    {
+        "COMSPEC",
+        "PATHEXT",
+        "LOCALAPPDATA",
+        "XDG_CONFIG_HOME",
+        "XDG_DATA_HOME",
+        "XDG_CACHE_HOME",
+        "XDG_STATE_HOME",
+        "OPENCODE_CONFIG",
+        "OPENCODE_CONFIG_DIR",
+        "HTTP_PROXY",
+        "HTTPS_PROXY",
+        "ALL_PROXY",
+        "NO_PROXY",
+        "NODE_EXTRA_CA_CERTS",
+        "SSL_CERT_FILE",
+    }
+)
 
 # ---------------------------------------------------------------------------
 # Complexity scoring
@@ -527,7 +551,10 @@ class OpenCodeBridge:
         prompt: str,
     ) -> tuple[bool, str, float]:
         """Run ``opencode run`` in the workspace. Returns (success, log, elapsed)."""
-        env = os.environ.copy()
+        # OpenCode runs commands, and its prompt holds text from downloaded
+        # papers, so it gets the one key it needs and no other secret.
+        env = safe_subprocess_env()
+        env.update({k: v for k, v in os.environ.items() if k.upper() in _OPENCODE_ENV_KEYS})
 
         # Resolve model (maps to OpenCode-compatible identifier)
         resolved_model = self._resolve_opencode_model()
@@ -539,6 +566,7 @@ class OpenCodeBridge:
             api_key = os.environ.get(self._api_key_env, "")
             if api_key:
                 env["OPENAI_API_KEY"] = api_key
+                env[self._api_key_env] = api_key  # opencode.json refers to this name
                 logger.debug("OpenCode using API key from %s", self._api_key_env)
 
         # Use -m flag to specify model (more reliable than opencode.json)
