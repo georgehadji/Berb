@@ -25,7 +25,7 @@ NEW = Paper(paper_id="n", title="New work on maps", abstract="The web is crossed
 @pytest.fixture
 def model(monkeypatch):
     """A model that costs $0.10 a call, with fixed literature."""
-    state = SimpleNamespace(calls=0, years=[])
+    state = SimpleNamespace(calls=0, years=[], reranked_with=set())
 
     def chat(messages, **_options):
         state.calls += 1
@@ -48,7 +48,10 @@ def model(monkeypatch):
     config = SimpleNamespace(llm=SimpleNamespace(s2_api_key="", base_url=""))
     monkeypatch.setattr(backtest.RCConfig, "load", lambda *_a, **_k: config)
     monkeypatch.setattr(backtest, "routes_by_stage", lambda _config: False)
-    monkeypatch.setattr(backtest, "create_llm_client", lambda _c: SimpleNamespace(chat=chat))
+    monkeypatch.setattr(
+        backtest, "create_llm_client", lambda _c: SimpleNamespace(chat=chat, config="client")
+    )
+    monkeypatch.setattr(backtest, "try_rerank", lambda config, *_a: state.reranked_with.add(config))
     monkeypatch.setattr(
         backtest, "get_cost_tracker", lambda: SimpleNamespace(total_usd=lambda: state.calls * 0.1)
     )
@@ -72,6 +75,7 @@ def test_writes_a_blind_list_and_a_separate_key(model, tmp_path, capsys):
     rows = json.loads((tmp_path / "results.json").read_text("utf-8"))
     assert {r["until_cutoff"] for r in rows} == {"none"}
     assert set(model.years) == {(0, 0), (0, 2024), (2025, 0)}
+    assert model.reranked_with == {"client"}
     assert "1 topics" in capsys.readouterr().out
 
 

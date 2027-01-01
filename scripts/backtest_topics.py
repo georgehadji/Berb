@@ -113,7 +113,7 @@ class Models:
         """Order papers by relevance to a claim."""
         self._check_budget()
         documents = [f"{p.title}. {p.abstract}"[:2000] for p in papers]
-        order = try_rerank(self._config.llm, claim, documents)
+        order = try_rerank(getattr(self._llm, "config", None), claim, documents)
         return papers if order is None else [papers[i] for i in order]
 
 
