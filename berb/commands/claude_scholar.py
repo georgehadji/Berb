@@ -596,7 +596,10 @@ def cmd_anti_ai_editing(args: argparse.Namespace) -> int:
                 print(f"  - {sug}")
 
         # Write revised text
-        output_file = Path(args.output) if args.output else input_file
+        # The edit puts placeholders in the text, so never default to the original.
+        output_file = (
+            Path(args.output) if args.output else input_file.with_stem(f"{input_file.stem}.revised")
+        )
         output_file.parent.mkdir(parents=True, exist_ok=True)
         output_file.write_text(result.revised_text, encoding="utf-8")
 
@@ -879,7 +882,7 @@ def setup_claude_scholar_commands(parser: argparse._SubParsersAction) -> None:
         help="Remove AI phrasing from text",
     )
     cmd.add_argument("--input", "-i", required=True, help="Input file")
-    cmd.add_argument("--output", "-o", help="Output file")
+    cmd.add_argument("--output", "-o", help="Output file (default: <input>.revised.<ext>)")
     cmd.add_argument("--sensitivity", type=float, default=0.7, help="Detection sensitivity")
 
     # Obsidian init

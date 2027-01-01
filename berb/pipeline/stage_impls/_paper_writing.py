@@ -3121,8 +3121,11 @@ def _extract_numeric_claims(
             except ValueError:
                 pass
 
-        if evidence_ids:
+        if len(evidence_ids) == len(meaningful):
             verdict = ClaimVerdict.SUPPORTED
+        elif evidence_ids:
+            # One known number does not vouch for the others; stage 20 adjudicates these.
+            verdict = ClaimVerdict.CANNOT_DETERMINE
         elif claim_type in (ClaimType.EMPIRICAL, ClaimType.COMPARATIVE):
             verdict = ClaimVerdict.UNSUPPORTED
 

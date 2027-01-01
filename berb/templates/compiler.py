@@ -589,7 +589,7 @@ def remove_missing_figures(tex_text: str, stage_dir: Path) -> tuple[str, list[st
                 if parent.exists():
                     candidates = sorted(parent.glob(f"{stem}*.png"))
                     if len(candidates) == 1:
-                        new_rel = str(candidates[0].relative_to(stage_dir))
+                        new_rel = candidates[0].relative_to(stage_dir).as_posix()
                         logger.info(
                             "Auto-mapped missing figure: %s → %s",
                             img_rel,

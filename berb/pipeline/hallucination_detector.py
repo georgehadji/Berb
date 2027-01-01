@@ -576,7 +576,7 @@ class HallucinationDetector:
         # Extract numeric claims
         numeric_claims = []
         pattern = re.compile(
-            r"(\w+(?:\s+\w+){0,5})\s+(?:is|are|was|were|achieves?|obtains?)\s+([\d.]+%?)"
+            r"(\w+(?:\s+\w+){0,5})\s+(?:is|are|was|were|achieves?|obtains?)\s+(\d*\.?\d+%?)"
         )
 
         for match in pattern.finditer(paper_text):

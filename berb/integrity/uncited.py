@@ -121,7 +121,8 @@ _STRUCTURAL_CUES: Final = (
     "\u00a7",  # section sign
 )
 
-# Berb paper drafts cite with LaTeX \cite{key1, key2}. The `berb-cite`
+# Markdown drafts cite with [key1, key2] (see _has_citation), exported papers
+# with LaTeX \cite{key1, key2}. The `berb-cite`
 # marker is the locator-anchor form from tasks/ars_integration_plan.md W1;
 # recognised here too so this check does not regress once anchors ship.
 _RE_LATEX_CITE: Final = re.compile(r"\\cite[a-zA-Z]*\{[^}]{1,500}\}")
@@ -182,8 +183,15 @@ def _has_quantifier(sentence: str) -> bool:
 
 
 def _has_citation(sentence: str, adjacent_text: str) -> bool:
+    # Imported here: revision_guard imports this module.
+    from berb.integrity.revision_guard import bracket_cite_keys
+
     combined = f"{adjacent_text} {sentence}"
-    return bool(_RE_LATEX_CITE.search(combined) or _RE_BERB_CITE_MARKER.search(combined))
+    return bool(
+        _RE_LATEX_CITE.search(combined)
+        or _RE_BERB_CITE_MARKER.search(combined)
+        or bracket_cite_keys(combined)
+    )
 
 
 def _is_definitional(sentence: str) -> bool:

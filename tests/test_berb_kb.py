@@ -280,3 +280,17 @@ def test_generate_weekly_report_ignores_missing_summary_files(tmp_path: Path):
     report = generate_weekly_report(kb_root, [run_ok, run_empty], week_label="2026-W13")
     text = report.read_text(encoding="utf-8")
     assert "Pipeline runs: 1" in text
+
+
+def test_write_stage_to_kb_keeps_entry_with_binary_artifact(tmp_path: Path):
+    """Stage 22 lists paper.pdf beside its text artifacts."""
+    stage_dir = tmp_path / "stage-22"
+    stage_dir.mkdir()
+    (stage_dir / "paper.tex").write_text("the paper text", encoding="utf-8")
+    (stage_dir / "paper.pdf").write_bytes(b"%PDF-1.5\n%\xd0\xd4\xc5\xd8")
+    (path,) = write_stage_to_kb(
+        _kb_root(tmp_path), 22, "export_publish", "run-a", ["paper.tex", "paper.pdf"], stage_dir
+    )
+    text = path.read_text(encoding="utf-8")
+    assert "the paper text" in text
+    assert "stage-22/paper.pdf" in text

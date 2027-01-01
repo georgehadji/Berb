@@ -14,6 +14,7 @@ from berb.templates.compiler import (
     _is_fatal_error,
     _sanitize_tex_unicode,
     fix_common_latex_errors,
+    remove_missing_figures,
 )
 
 # ---------------------------------------------------------------------------
@@ -323,3 +324,13 @@ def test_missing_dollar_fix_leaves_math_and_labels_alone():
     )
     fixed, _ = fix_common_latex_errors(keep + "raw_name", ["! Missing $ inserted."])
     assert fixed == keep + r"raw\_name"
+
+
+def test_remapped_figure_path_uses_forward_slashes(tmp_path):
+    """A backslash in \\includegraphics is a LaTeX command, on Windows too."""
+    (tmp_path / "charts").mkdir()
+    (tmp_path / "charts" / "fig_main_comparison.png").write_bytes(b"x")
+    tex = r"\begin{figure}\includegraphics{charts/fig_main.png}\end{figure}"
+    fixed, removed = remove_missing_figures(tex, tmp_path)
+    assert r"\includegraphics{charts/fig_main_comparison.png}" in fixed
+    assert removed == []

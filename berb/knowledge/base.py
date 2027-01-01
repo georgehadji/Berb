@@ -169,12 +169,15 @@ def write_stage_to_kb(
     for artifact_name in artifacts:
         artifact_path = stage_dir / artifact_name.rstrip("/")
         if artifact_path.is_file():
-            text = artifact_path.read_text(encoding="utf-8")
+            evidence.append(f"stage-{stage_id:02d}/{artifact_name}")
+            try:
+                text = artifact_path.read_text(encoding="utf-8")
+            except UnicodeDecodeError:  # paper.pdf, images: listed, not quoted
+                continue
             # Truncate very large files for KB entry
             if len(text) > 5000:
                 text = text[:5000] + "\n\n... (truncated, see full artifact)\n"
             content_parts.append(text)
-            evidence.append(f"stage-{stage_id:02d}/{artifact_name}")
         elif artifact_path.is_dir():
             files = sorted(artifact_path.iterdir())
             content_parts.append(

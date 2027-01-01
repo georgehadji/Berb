@@ -8,6 +8,8 @@ from unittest.mock import MagicMock, patch
 
 import pytest
 
+from berb import cli
+from berb.config import OverleafConfig
 from berb.overleaf.conflict import (
     ConflictResolver,
     _extract_conflicts,
@@ -270,3 +272,15 @@ class TestOverleafSync:
         mock_run.assert_called_once()
         args = mock_run.call_args[0][0]
         assert "clone" in args
+
+
+def test_cli_sync_says_the_paper_was_not_uploaded(tmp_path: Path, capsys) -> None:
+    config = MagicMock(overleaf=OverleafConfig(enabled=True, git_url="https://example.invalid/x"))
+    args = MagicMock(sync=True, status=False, run_dir=str(tmp_path), config="c.yaml")
+    with (
+        patch("berb.cli.RCConfig.load", return_value=config),
+        patch.object(OverleafSync, "setup"),
+        patch.object(OverleafSync, "pull_changes", return_value=["main.tex"]),
+    ):
+        assert cli.cmd_overleaf(args) == 0
+    assert "Pulled 1 changed file(s)" in capsys.readouterr().out
