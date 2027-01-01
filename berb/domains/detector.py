@@ -21,7 +21,7 @@ from typing import Any
 
 import yaml
 
-from berb.utils.keywords import mentions
+from berb.utils.keywords import DYNAMICS_KEYWORDS, mentions
 
 logger = logging.getLogger(__name__)
 
@@ -348,6 +348,7 @@ _KEYWORD_RULES: list[tuple[list[str], str]] = [
         "ml_generic",
     ),
     # Physics
+    (list(DYNAMICS_KEYWORDS), "physics_chaos"),
     (
         [
             "molecular dynamics",
@@ -569,6 +570,7 @@ Available domains:
 - ml_generative: Generative models (GANs, diffusion, VAE)
 - ml_compression: Model compression (distillation, pruning, quantization)
 - ml_generic: Other ML/AI research
+- physics_chaos: Chaos, Hamiltonian and conservative systems, maps, celestial mechanics
 - physics_simulation: Molecular dynamics, N-body, classical simulations
 - physics_pde: PDE solvers (FEM, FDM, spectral methods)
 - physics_quantum: Quantum mechanics, quantum chemistry
@@ -666,7 +668,8 @@ def detect_domain(
     combined_text = f"{topic} {hypotheses} {literature}"
 
     # Level 1: Keyword matching
-    domain_id = _keyword_detect(combined_text)
+    # The topic decides; hypotheses and papers may mention other fields in passing.
+    domain_id = _keyword_detect(topic) or _keyword_detect(combined_text)
     if domain_id:
         profile = get_profile(domain_id)
         if profile:
@@ -709,7 +712,8 @@ async def detect_domain_async(
     combined_text = f"{topic} {hypotheses} {literature}"
 
     # Level 1: Keyword matching
-    domain_id = _keyword_detect(combined_text)
+    # The topic decides; hypotheses and papers may mention other fields in passing.
+    domain_id = _keyword_detect(topic) or _keyword_detect(combined_text)
     if domain_id:
         profile = get_profile(domain_id)
         if profile:
@@ -744,7 +748,7 @@ def detect_domain_id(topic: str, hypotheses: str = "", literature: str = "") -> 
     Useful for lightweight checks where a full profile isn't needed.
     """
     combined = f"{topic} {hypotheses} {literature}"
-    return _keyword_detect(combined) or "generic"
+    return _keyword_detect(topic) or _keyword_detect(combined) or "generic"
 
 
 def is_ml_domain(domain: DomainProfile) -> bool:

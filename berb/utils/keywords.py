@@ -4,6 +4,59 @@ from __future__ import annotations
 
 import re
 
+# One list for the two domain tables, so they cannot disagree on this field.
+# No bare "hamiltonian": quantum mechanics and Hamiltonian Monte Carlo use it too.
+DYNAMICS_KEYWORDS: tuple[str, ...] = (
+    "dynamical system",
+    "nonlinear dynamic",
+    "celestial mechanic",
+    "chaos",
+    "chaotic",
+    "Lyapunov",
+    "attractor",
+    "Lorenz",
+    "Hénon",
+    "Henon",
+    "Poincaré",
+    "bifurcation diagram",
+    "bifurcation analysis",
+    "hamiltonian system",
+    "hamiltonian dynamic",
+    "hamiltonian mechanic",
+    "hamiltonian flow",
+    "near-integrable",
+    "nearly integrable",
+    "non-integrable",
+    "nonintegrable",
+    "symplectic map",
+    "symplectic integrat",
+    "area-preserving",
+    "volume-preserving",
+    "standard map",
+    "twist map",
+    "logistic map",
+    "coupled map",
+    "conservative map",
+    "iterated map",
+    "invariant tor",
+    "invariant manifold",
+    "KAM",
+    "Arnold diffusion",
+    "periodic orbit",
+    "escape basin",
+    "basins of attraction",
+    "orbital resonance",
+    "mean-motion resonance",
+    "mean motion resonance",
+    "secular resonance",
+    "three-body problem",
+    "n-body problem",
+    "the solar system",
+    "solar system dynamic",
+    "orbital dynamic",
+    "asteroid",
+)
+
 
 def mentions(text: str, keyword: str) -> bool:
     """True if *text* contains *keyword*, ignoring case.

@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from berb.utils.keywords import mentions
+from berb.utils.keywords import DYNAMICS_KEYWORDS, mentions
 
 _DOMAIN_KEYWORDS: dict[str, tuple[list[str], str, str]] = {
     # domain_id: (keywords, display_name, top_venues)
@@ -69,6 +69,11 @@ _DOMAIN_KEYWORDS: dict[str, tuple[list[str], str, str]] = {
         "physics",
         "Physical Review Letters, Nature Physics, JHEP",
     ),
+    "dynamics": (
+        list(DYNAMICS_KEYWORDS),
+        "dynamical systems and celestial mechanics",
+        "Celestial Mechanics and Dynamical Astronomy, Physica D, Chaos, Physical Review E, Icarus",
+    ),
     "chemistry": (
         [
             "molecular",
@@ -126,11 +131,6 @@ _DOMAIN_KEYWORDS: dict[str, tuple[list[str], str, str]] = {
             "category theory",
             "graph theory",
             "neural ODE",
-            "dynamical system",
-            "Lorenz",
-            "chaotic",
-            "Lyapunov",
-            "attractor",
             "ODE solver",
             "trajectory prediction",
             "mathematical formulation",
@@ -207,7 +207,9 @@ def _detect_domain(topic: str, domains: tuple[str, ...] = ()) -> tuple[str, str,
     for d in domains:
         d_lower = d.lower().strip()
         for did, (kws, dname, venues) in _DOMAIN_KEYWORDS.items():
-            if d_lower in (did, dname) or any(mentions(d, k) for k in kws[:3]):
+            # Dynamics has no few words that name it: users write "chaos" or "hamiltonian dynamics".
+            named_by = kws if did == "dynamics" else kws[:3]
+            if d_lower in (did, dname) or any(mentions(d, k) for k in named_by):
                 return did, dname, venues
 
     # Auto-detect from topic text
