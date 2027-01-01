@@ -31,6 +31,7 @@ pip_packages:
   - numpy
   - scipy
   - matplotlib
+  - scikit-learn
 
 metric_types:
   - scalar
@@ -89,6 +90,9 @@ code_generation_hints: |
   3. Validate before the main run: the standard map's maximal Lyapunov exponent approaches ln(K/2) for large K
   4. Use the same initial conditions for every method
   5. Output all results to results.json
+  6. If the method is machine learning: train on orbits you integrate yourself, and split them by
+     initial condition, never by time step of the same orbit
+  7. Compare a learned method with a classical indicator at the same computing cost, training included
 
 result_analysis_hints: |
   Dynamical systems result analysis:
@@ -96,3 +100,4 @@ result_analysis_hints: |
   - Report how many orbits stay unclassified; do not force them into regular or chaotic
   - A finite-time indicator does not prove that an orbit is regular
   - Individual chaotic trajectories are not reproducible; compare statistics over many orbits
+  - For a learned method, test it on parameters and systems outside its training set

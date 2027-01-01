@@ -209,6 +209,7 @@ def search_papers(
                     query,
                     limit=limit,
                     year_min=year_min,
+                    year_max=year_max,
                     raise_on_failure=True,
                 )
                 all_papers.extend(papers)

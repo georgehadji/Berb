@@ -21,7 +21,7 @@ from typing import Any
 
 import yaml
 
-from berb.utils.keywords import DYNAMICS_KEYWORDS, mentions
+from berb.utils.keywords import DYNAMICS_KEYWORDS, DYNAMICS_SUBJECTS, mentions
 
 logger = logging.getLogger(__name__)
 
@@ -202,6 +202,8 @@ def get_generic_profile() -> DomainProfile:
 
 # Ordered list: first match wins (more specific patterns first).
 _KEYWORD_RULES: list[tuple[list[str], str]] = [
+    # Before the ML rules: machine learning can be the method for these subjects.
+    (list(DYNAMICS_SUBJECTS), "physics_chaos"),
     # ML sub-domains (most specific first)
     (
         [
@@ -570,7 +572,7 @@ Available domains:
 - ml_generative: Generative models (GANs, diffusion, VAE)
 - ml_compression: Model compression (distillation, pruning, quantization)
 - ml_generic: Other ML/AI research
-- physics_chaos: Chaos, Hamiltonian and conservative systems, maps, celestial mechanics
+- physics_chaos: Chaos, Hamiltonian and conservative systems, maps, celestial mechanics (also when the method is machine learning)
 - physics_simulation: Molecular dynamics, N-body, classical simulations
 - physics_pde: PDE solvers (FEM, FDM, spectral methods)
 - physics_quantum: Quantum mechanics, quantum chemistry

@@ -5,13 +5,14 @@ from __future__ import annotations
 import argparse
 import hashlib
 import json
+import os
 import shutil
 import subprocess
 import sys
-from collections.abc import Callable, Mapping
+from collections.abc import Callable, Mapping, Sequence
 from datetime import UTC, datetime
 from pathlib import Path
-from typing import cast
+from typing import TYPE_CHECKING, cast
 
 from berb.adapters import create_adapters
 from berb.commands import (
@@ -31,6 +32,11 @@ from berb.config import (
     validate_server_bind,
 )
 from berb.health import print_doctor_report, run_doctor, write_doctor_report
+
+if TYPE_CHECKING:
+    from berb.literature.models import Paper
+    from berb.trends.topic_finder import Topic
+    from berb.trends.topic_ranking import RankingReport
 
 try:
     from dotenv import load_dotenv
@@ -872,6 +878,55 @@ def cmd_report(args: argparse.Namespace) -> int:
 # ── Research Enhancement commands (Agent D) ───────────────────────
 
 
+def _check_topics(
+    config: RCConfig,
+    topics: Sequence[Topic],
+    ask: Callable[[str], str],
+    year_min: int,
+    until: int,
+    top: int,
+) -> RankingReport:
+    """Check topics against published work and the journals of their field, and rank them."""
+    from functools import partial
+
+    from berb.literature.novelty import find_web_overlaps
+    from berb.literature.openalex_client import search_openalex
+    from berb.literature.search import search_papers_multi_query
+    from berb.llm.rerank import try_rerank
+    from berb.pipeline._domain import _detect_domain
+    from berb.trends.topic_ranking import DYNAMICS_JOURNALS, rank_topics
+
+    # A web search cannot be held to a cutoff year.
+    web = config.perplexity.enabled and not until
+    web_key = os.environ.get(config.perplexity.api_key_env, "") if web else ""
+
+    def rank(claim: str, papers: list[Paper]) -> list[Paper]:
+        order = try_rerank(config.llm, claim, [f"{p.title}. {p.abstract}"[:2000] for p in papers])
+        return papers if order is None else [papers[i] for i in order]
+
+    subject = " ".join(f"{t.title} {t.question}" for t in topics)
+    return rank_topics(
+        topics,
+        ask=ask,
+        search=lambda queries: search_papers_multi_query(
+            queries,
+            limit_per_query=15,
+            year_max=until,
+            s2_api_key=config.llm.s2_api_key,
+            perplexity_top_up=web,
+            perplexity_api_key=web_key,
+        ),
+        search_journals=partial(
+            search_openalex, limit=30, year_min=year_min, year_max=until, raise_on_failure=True
+        ),
+        journals=DYNAMICS_JOURNALS if _detect_domain(subject)[0] == "dynamics" else (),
+        rank=rank,
+        web_check=partial(find_web_overlaps, api_key=web_key) if web else None,
+        year_max=until,
+        top=top,
+    )
+
+
 def _suggest_topics(config: RCConfig, domains: list[str], args: argparse.Namespace) -> int:
     """Propose topics from what recent papers leave open. Calls a paid model."""
     from datetime import date
@@ -884,10 +939,14 @@ def _suggest_topics(config: RCConfig, domains: list[str], args: argparse.Namespa
 
     until = cast(int, args.until_year)
     count, max_hours = cast(int, args.count), cast(float, args.max_hours)
-    if count < 1 or max_hours <= 0 or until < 0:
-        print("Error: --count, --max-hours and --until-year must be positive", file=sys.stderr)
+    top = cast(int, args.top)
+    if count < 1 or top < 1 or max_hours <= 0 or until < 0:
+        print(
+            "Error: --count, --top, --max-hours and --until-year must be positive", file=sys.stderr
+        )
         return 1
     llm = create_llm_client(config)
+    year_min = (until or date.today().year) - 2
 
     def asker(task: str) -> Callable[[str], str]:
         model = resolve(task, config) if routes_by_stage(config) else None
@@ -903,7 +962,7 @@ def _suggest_topics(config: RCConfig, domains: list[str], args: argparse.Namespa
         search=lambda field: search_papers(
             field,
             limit=40,
-            year_min=(until or date.today().year) - 2,
+            year_min=year_min,
             year_max=until,
             s2_api_key=config.llm.s2_api_key,
         ),
@@ -913,18 +972,22 @@ def _suggest_topics(config: RCConfig, domains: list[str], args: argparse.Namespa
         max_hours=max_hours,
         year_max=until,
     )
-    text = report.to_markdown()
+    checked = None
+    if report.topics and not args.no_check:
+        checked = _check_topics(config, report.topics, asker("review"), year_min, until, top)
+    text = (checked or report).to_markdown()
     print(text)
     if args.output:
         out = Path(cast(str, args.output))
         out.mkdir(parents=True, exist_ok=True)
         (out / "topics.md").write_text(text, encoding="utf-8")
         (out / "topics.json").write_text(
-            json.dumps(report.to_dict(), indent=2, ensure_ascii=False), encoding="utf-8"
+            json.dumps((checked or report).to_dict(), indent=2, ensure_ascii=False),
+            encoding="utf-8",
         )
         print(f"Written to {out}")
     print(f"Model cost: ${get_cost_tracker().total_usd():.2f}")
-    return 0 if report.topics else 1
+    return 0 if (checked.ranked if checked else report.topics) else 1
 
 
 def cmd_trends(args: argparse.Namespace) -> int:
@@ -1194,7 +1257,6 @@ def cmd_survey(args: argparse.Namespace) -> int:
     pipeline — sonar-deep-research already does autonomous multi-step
     search and produces a cited report directly.
     """
-    import os
 
     from berb.config import load_config
 
@@ -1413,6 +1475,10 @@ def main(argv: list[str] | None = None) -> int:
         help="Suggest topics from what recent papers leave open (calls a paid model)",
     )
     _ = trends_p.add_argument("--count", type=int, default=8, help="Most topics to suggest")
+    _ = trends_p.add_argument("--top", type=int, default=5, help="Most topics to keep after checks")
+    _ = trends_p.add_argument(
+        "--no-check", action="store_true", help="Skip the novelty and journal checks"
+    )
     _ = trends_p.add_argument(
         "--max-hours", type=float, default=24, help="Computing time a topic may need"
     )

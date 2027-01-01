@@ -55,6 +55,8 @@ You are a senior researcher in: {fields}.
 
 Propose up to {count} research topics that answer the gaps below. Each topic must:
 - be a numerical study: computation and simulation, not a proof or a laboratory experiment
+- be about the field itself. Machine learning may be the method, if it is compared with an
+  established method of the field
 - finish within {max_hours:g} hours on one ordinary computer, all runs included
 - ask one question, with a prediction that the computation can show to be wrong
 - name the system or map, the quantity that is measured and the parameter range
@@ -70,6 +72,12 @@ Reply with JSON only:
 "hours": <number>, "if_confirmed": "what we learn", "if_refuted": "what we learn",
 "gaps": [<gap numbers>]}}]}}
 """
+
+
+def cite(paper: Paper) -> str:
+    """The paper's title with its year, venue and link."""
+    source = ", ".join(str(x) for x in (paper.year, paper.venue, paper.url) if x)
+    return paper.title + (f" ({source})" if source else "")
 
 
 @dataclass(frozen=True)
@@ -95,6 +103,42 @@ class Topic:
     if_refuted: str
     gaps: tuple[Gap, ...]
 
+    def to_dict(self) -> dict[str, Any]:
+        """Return the topic as JSON-ready data."""
+        return {
+            "title": self.title,
+            "question": self.question,
+            "prediction": self.prediction,
+            "method": self.method,
+            "estimated_hours": self.hours,
+            "if_confirmed": self.if_confirmed,
+            "if_refuted": self.if_refuted,
+            "gaps": [
+                {
+                    "kind": g.kind,
+                    "gap": g.text,
+                    "sources": [{"paper": p.to_dict(), "quote": q} for p, q in g.quotes],
+                }
+                for g in self.gaps
+            ],
+        }
+
+    def to_lines(self) -> list[str]:
+        """Return the topic as Markdown lines, without its title."""
+        lines = [
+            f"\n{self.question}\n",
+            f"- **Prediction:** {self.prediction}",
+            f"- **Method:** {self.method}",
+            f"- **Estimated computing time:** {self.hours:g} hours (the model's estimate)",
+            f"- **If confirmed:** {self.if_confirmed}",
+            f"- **If refuted:** {self.if_refuted}",
+            "\nWhat is open:\n",
+        ]
+        for gap in self.gaps:
+            lines.append(f"- {gap.text} ({gap.kind.replace('_', ' ')})")
+            lines += [f'  - "{quote}" {cite(paper)}' for paper, quote in gap.quotes]
+        return lines
+
 
 @dataclass(frozen=True)
 class TopicReport:
@@ -112,26 +156,7 @@ class TopicReport:
             "papers_read": self.papers_read,
             "gaps_found": len(self.gaps),
             "novelty": "not checked",
-            "topics": [
-                {
-                    "title": t.title,
-                    "question": t.question,
-                    "prediction": t.prediction,
-                    "method": t.method,
-                    "estimated_hours": t.hours,
-                    "if_confirmed": t.if_confirmed,
-                    "if_refuted": t.if_refuted,
-                    "gaps": [
-                        {
-                            "kind": g.kind,
-                            "gap": g.text,
-                            "sources": [{"paper": p.to_dict(), "quote": q} for p, q in g.quotes],
-                        }
-                        for g in t.gaps
-                    ],
-                }
-                for t in self.topics
-            ],
+            "topics": [t.to_dict() for t in self.topics],
         }
 
     def to_markdown(self) -> str:
@@ -144,23 +169,7 @@ class TopicReport:
         if not self.topics:
             lines.append("\nNo topic found.")
         for number, t in enumerate(self.topics, 1):
-            lines += [
-                f"\n## {number}. {t.title}",
-                f"\n{t.question}\n",
-                f"- **Prediction:** {t.prediction}",
-                f"- **Method:** {t.method}",
-                f"- **Estimated computing time:** {t.hours:g} hours (the model's estimate)",
-                f"- **If confirmed:** {t.if_confirmed}",
-                f"- **If refuted:** {t.if_refuted}",
-                "\nWhat is open:\n",
-            ]
-            for gap in t.gaps:
-                lines.append(f"- {gap.text} ({gap.kind.replace('_', ' ')})")
-                for paper, quote in gap.quotes:
-                    source = ", ".join(str(x) for x in (paper.year, paper.venue, paper.url) if x)
-                    lines.append(
-                        f'  - "{quote}" {paper.title}' + (f" ({source})" if source else "")
-                    )
+            lines += [f"\n## {number}. {t.title}", *t.to_lines()]
         return "\n".join(lines) + "\n"
 
 

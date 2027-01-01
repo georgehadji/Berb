@@ -371,6 +371,7 @@ berb/
 ├── trends/                    ← Research trends analysis
 │   ├── trend_analyzer.py      ← Trend analysis
 │   ├── topic_finder.py        ← Topics from open questions in recent papers
+│   ├── topic_ranking.py       ← Novelty, journal fit and ranking of those topics
 │   ├── daily_digest.py        ← Daily research digest
 │   └── feeds.py               ← RSS feeds
 │

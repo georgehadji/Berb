@@ -6,18 +6,13 @@ import re
 
 # One list for the two domain tables, so they cannot disagree on this field.
 # No bare "hamiltonian": quantum mechanics and Hamiltonian Monte Carlo use it too.
-DYNAMICS_KEYWORDS: tuple[str, ...] = (
-    "dynamical system",
-    "nonlinear dynamic",
+#
+# These name a system or a question of the field. A topic with one of them belongs
+# here even if its method is machine learning.
+DYNAMICS_SUBJECTS: tuple[str, ...] = (
     "celestial mechanic",
-    "chaos",
-    "chaotic",
-    "Lyapunov",
-    "attractor",
-    "Lorenz",
     "Hénon",
     "Henon",
-    "Poincaré",
     "bifurcation diagram",
     "bifurcation analysis",
     "hamiltonian system",
@@ -39,8 +34,6 @@ DYNAMICS_KEYWORDS: tuple[str, ...] = (
     "conservative map",
     "iterated map",
     "invariant tor",
-    "invariant manifold",
-    "KAM",
     "Arnold diffusion",
     "periodic orbit",
     "escape basin",
@@ -62,13 +55,32 @@ DYNAMICS_KEYWORDS: tuple[str, ...] = (
     "Kozai",
     "near-Earth object",
     "near Earth object",
-    "near-Earth asteroid",
-    "near Earth asteroid",
-    "asteroid dynamic",
-    "asteroid orbit",
-    "solar system dynamic",
-    "orbital dynamic",
     "asteroid",
+    "Lyapunov exponent",
+    "chaos indicator",
+    "chaos detection",
+    "detection of chaos",
+    "weak chaos",
+    "stable chaos",
+    "chaotic orbit",
+    "chaotic diffusion",
+    "hamiltonian neural network",
+    "symplectic neural network",
+)
+
+# The others also occur in machine learning topics, where they do not decide.
+DYNAMICS_KEYWORDS: tuple[str, ...] = (
+    "dynamical system",
+    "nonlinear dynamic",
+    "chaos",
+    "chaotic",
+    "Lyapunov",
+    "attractor",
+    "Lorenz",
+    "Poincaré",
+    "invariant manifold",
+    "KAM",
+    *DYNAMICS_SUBJECTS,
 )
 
 
