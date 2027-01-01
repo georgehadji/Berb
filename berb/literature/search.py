@@ -254,7 +254,8 @@ def search_papers(
                 failure_counter[cache_source] = failure_counter.get(cache_source, 0) + 1
             cached = cache_get(query, cache_source, limit)
             if cached:
-                papers = _dicts_to_papers(cached)
+                # The key holds no year, so an earlier search may have allowed older papers.
+                papers = [p for p in _dicts_to_papers(cached) if p.year == 0 or p.year >= year_min]
                 all_papers.extend(papers)
                 cache_hits += len(papers)
                 logger.info("[cache] HIT: %d papers for %s/%r", len(papers), src, query)
@@ -412,7 +413,7 @@ def _perplexity_top_up(
 def _normalise_title(title: str) -> str:
     """Lower-case, strip punctuation, collapse whitespace."""
     t = title.lower()
-    t = re.sub(r"[^a-z0-9\s]", "", t)
+    t = re.sub(r"[^\w\s]|_", "", t)
     return re.sub(r"\s+", " ", t).strip()
 
 

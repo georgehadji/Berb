@@ -140,6 +140,9 @@ STAGE_TASKS: dict[int, str] = {
 _FIXED_TEMPERATURE_PATTERNS: tuple[re.Pattern[str], ...] = (
     re.compile(r"^(?:openai/)?o\d"),  # o1, o3, o3-mini, o4-mini, ...
     re.compile(r"^(?:openai/)?gpt-5.*(-pro|-codex)"),  # gpt-5 reasoning variants
+    # Claude 4.7 and later answer 400 to any temperature but the default. Bare ids
+    # only: OpenRouter drops the parameter for them itself.
+    re.compile(r"^claude-(?:fable|mythos|(?:opus|sonnet|haiku)-(?:4[.-][7-9]|[5-9]))(?!\d)"),
 )
 
 # Reasoning models also renamed the output-budget field: they take

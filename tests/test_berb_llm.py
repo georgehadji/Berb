@@ -743,3 +743,31 @@ def test_chat_uses_fallback_after_first_model_error(monkeypatch: pytest.MonkeyPa
     response = client.chat([{"role": "user", "content": "x"}])
     assert calls == ["gpt-5.2", "gpt-5.1"]
     assert response.model == "gpt-5.1"
+
+
+@pytest.mark.parametrize(
+    ("fallback", "env_var", "uses_messages_api"),
+    [("anthropic", "ANTHROPIC_API_KEY", True), ("deepseek", "DEEPSEEK_API_KEY", False)],
+)
+def test_fallback_provider_speaks_its_own_api(
+    monkeypatch: pytest.MonkeyPatch, fallback: str, env_var: str, uses_messages_api: bool
+) -> None:
+    """An Anthropic fallback was posted to /chat/completions, which it does not have."""
+    from berb.llm.client import MultiProviderLLMClient
+
+    monkeypatch.setenv(env_var, "k")
+    llm = SimpleNamespace(
+        provider="openai",
+        api_key="",
+        api_key_env="NOPE",
+        base_url="",
+        wire_api="chat_completions",
+        primary_model="gpt-4o",
+        fallback_models=(),
+        fallback_providers=(fallback,),
+        fallback_provider_models=(),
+        max_retries=1,
+    )
+    client = MultiProviderLLMClient.from_rc_config(SimpleNamespace(llm=llm))
+    assert client._clients[0]._anthropic is None
+    assert (client._clients[1]._anthropic is not None) is uses_messages_api

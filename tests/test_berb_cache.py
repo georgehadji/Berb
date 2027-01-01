@@ -261,3 +261,22 @@ class TestAtomicCacheWrite:
         # No .tmp file should survive after the failure
         remaining_tmp = list(tmp_path.glob("*.tmp"))
         assert remaining_tmp == [], f"Temp files leaked: {remaining_tmp}"
+
+
+def test_cache_fallback_honours_year_min(monkeypatch, tmp_path):
+    """The cache key holds no year, so an outage could return papers older than asked for."""
+    search_mod = importlib.import_module("berb.literature.search")
+    papers = [
+        Paper(paper_id=str(year), title=f"Paper {year}", year=year) for year in (0, 2005, 2022)
+    ]
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setattr(search_mod.time, "sleep", lambda s: None)
+    monkeypatch.setattr(search_mod, "search_openalex", lambda *a, **k: papers)
+    search_papers("q", sources=("openalex",), limit=40)
+
+    def down(*a, **k):
+        raise RuntimeError("down")
+
+    monkeypatch.setattr(search_mod, "search_openalex", down)
+    found = search_papers("q", sources=("openalex",), limit=40, year_min=2022)
+    assert sorted(p.year for p in found) == [0, 2022]

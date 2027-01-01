@@ -205,3 +205,24 @@ def test_stage_model_needs_the_switch_and_openrouter(
     cfg = _Cfg(_parse_models_config({"by_stage": by_stage}))
     cfg.llm.provider = provider  # type: ignore[attr-defined]
     assert stage_model(int(Stage.CODE_GENERATION), cfg) == expected  # type: ignore[arg-type]
+
+
+@pytest.mark.parametrize(
+    ("model_id", "pinned"),
+    [
+        ("claude-3-5-sonnet-20241022", False),
+        ("claude-opus-4-20250514", False),
+        ("claude-sonnet-4-6", False),
+        ("claude-haiku-4-5-20251001", False),
+        ("anthropic/claude-opus-5", False),  # OpenRouter drops the parameter itself
+        ("claude-opus-4-7", True),
+        ("claude-opus-4-8", True),
+        ("claude-opus-5", True),
+        ("claude-sonnet-5-6", True),
+        ("claude-haiku-5-5", True),
+        ("claude-fable-5-2", True),
+    ],
+)
+def test_claude_4_7_and_later_pin_temperature(model_id: str, pinned: bool) -> None:
+    """The Messages API answers 400 when one of these is sent a temperature."""
+    assert model_pins_temperature(model_id) is pinned

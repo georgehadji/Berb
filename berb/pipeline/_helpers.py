@@ -61,7 +61,7 @@ from berb.pipeline._prompt_helpers import (
     wrap_untrusted,
 )
 from berb.pipeline.stages import Stage, StageStatus
-from berb.utils.json_parse import parse_llm_json  # noqa: F401  (re-exported)
+from berb.utils.json_parse import parse_llm_json
 
 logger = logging.getLogger(__name__)
 
@@ -126,18 +126,8 @@ def _utcnow_iso() -> str:
 
 
 def _safe_json_loads(text: str, default: Any) -> Any:
-    """Safely parse JSON, returning *default* on failure."""
-    try:
-        text_s = text.strip()
-        if text_s == "" or text_s == "null":
-            return default
-        result = json.loads(text_s)
-        # Accept: dicts, lists, strings, numbers, bools, None
-        if not isinstance(result, dict | list | str | int | float | bool | None):
-            return default
-        return result
-    except (json.JSONDecodeError, ValueError, TypeError, AttributeError):
-        return default
+    """Safely parse JSON, fenced or not, returning *default* on failure."""
+    return parse_llm_json(text, default) if isinstance(text, str) else default
 
 
 def _write_stage_meta(

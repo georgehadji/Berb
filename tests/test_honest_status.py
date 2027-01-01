@@ -530,3 +530,33 @@ def test_stages_completed_skips_rollback_archives(tmp_path: Path):
     snap = DashboardCollector(artifacts_dir=str(tmp_path)).collect_run(run_dir)
 
     assert snap.stages_completed == ["stage-08"]
+
+
+def test_quality_gate_reads_a_fenced_verdict(tmp_path: Path) -> None:
+    """A fenced reply was read as empty, so the gate recorded its fallback, not the verdict."""
+    from types import SimpleNamespace
+
+    from berb.config import RCConfig
+    from berb.pipeline.stage_impls._review import _execute_quality_gate
+
+    reply = '```json\n{"score_1_to_10": 9, "verdict": "proceed"}\n```'
+    llm = SimpleNamespace(
+        chat=lambda *a, **k: SimpleNamespace(content=reply, model="m", finish_reason="stop")
+    )
+    cfg = RCConfig.load(
+        Path(__file__).resolve().parent.parent / "config.berb.yaml", check_paths=False
+    )
+    stage_dir = tmp_path / "stage-20"
+    stage_dir.mkdir()
+    (tmp_path / "stage-19").mkdir()
+    (tmp_path / "stage-19" / "paper_revised.md").write_text("# T\n\n## Abstract\ntext\n")
+    _execute_quality_gate(stage_dir, tmp_path, cfg, None, llm=llm)
+    report = json.loads((stage_dir / "quality_report.json").read_text(encoding="utf-8"))
+    assert report.get("verdict") == "proceed"
+
+
+@pytest.mark.parametrize("text", ["", "null", "not json", "```json\nbroken\n```", None])
+def test_unreadable_json_gives_the_default(text: Any) -> None:
+    from berb.pipeline._helpers import _safe_json_loads
+
+    assert _safe_json_loads(text, {"d": 1}) == {"d": 1}
