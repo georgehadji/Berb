@@ -977,3 +977,10 @@ class TestCacheTTL:
 
 
 import urllib.error  # noqa: E402
+
+
+def test_different_non_latin_titles_are_not_merged() -> None:
+    """Only "bert" survived normalisation, so the second paper was dropped as a duplicate."""
+    a = Paper(paper_id="a", title="基于BERT的情感分析", doi="10.1/a")
+    b = Paper(paper_id="b", title="BERT模型压缩研究", doi="10.1/b")
+    assert len(_deduplicate([a, b])) == 2

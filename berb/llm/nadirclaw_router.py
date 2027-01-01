@@ -379,8 +379,8 @@ class ContextOptimizer:
 
             # Compact multiple newlines
             new_content = re.sub(r"\n{3,}", "\n\n", content)
-            # Compact multiple spaces
-            new_content = re.sub(r" {2,}", " ", new_content)
+            # Compact multiple spaces, but keep indentation: it is syntax in code and YAML
+            new_content = re.sub(r"(?<=\S) {2,}", " ", new_content)
 
             if new_content != content:
                 changed = True

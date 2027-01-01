@@ -308,3 +308,17 @@ def test_every_factory_wrapper_has_preflight() -> None:
 
     assert callable(getattr(SmartLLMClient, "preflight", None))
     assert callable(getattr(CascadingLLMClient, "preflight", None))
+
+
+def test_context_compaction_keeps_indentation() -> None:
+    from berb.config import NadirClawConfig
+
+    base = _FakeBase()
+    client = SmartLLMClient(
+        config=None, nadirclaw_config=NadirClawConfig(enabled=True), base_client=base
+    )
+    client.chat(
+        [{"role": "user", "content": "Fix   this:\ndef f(x):\n    for i in x:\n        g(i)"}]
+    )
+    sent = base.calls[0]["messages"][0]["content"]
+    assert sent == "Fix this:\ndef f(x):\n    for i in x:\n        g(i)"

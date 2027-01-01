@@ -165,7 +165,7 @@ def title_similarity(a: str, b: str) -> float:
     """
 
     def _words(t: str) -> set[str]:
-        return set(re.sub(r"[^a-z0-9\s]", "", t.lower()).split()) - {""}
+        return set(re.sub(r"[^\w\s]|_", "", t.lower()).split())
 
     wa, wb = _words(a), _words(b)
     if not wa or not wb:
@@ -546,8 +546,10 @@ _CACHE_DIR = Path.home() / ".cache" / "berb" / "citation_verify"
 # Bump when the meaning of a cached verdict changes. v2: entries written
 # before it may be outage artefacts (a HALLUCINATED recorded while every
 # source was down), so they are never read again. v3: OpenAlex verdicts written
-# before it lack the DOI that retraction screening needs.
-_CACHE_VERSION = "v3"
+# before it lack the DOI that retraction screening needs. v4: title matching
+# ignored every non-Latin letter, so real papers were recorded as HALLUCINATED
+# and different ones as VERIFIED.
+_CACHE_VERSION = "v4"
 
 
 def _cache_key(title: str, doi: str = "", arxiv_id: str = "") -> str:

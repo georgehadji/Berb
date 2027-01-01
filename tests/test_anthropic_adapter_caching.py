@@ -91,3 +91,33 @@ class TestAnthropicAdapterCaching:
             )
 
         assert result["usage"]["cached_tokens"] == 7
+
+
+def _request_body(model: str) -> dict:
+    return AnthropicAdapter("https://api.anthropic.com", "k")._build_message_body(
+        model, [{"role": "user", "content": "hi"}], 100, 0.3, False
+    )
+
+
+def test_temperature_is_sent_only_to_models_that_take_it() -> None:
+    assert "temperature" not in _request_body("claude-opus-5-6")
+    assert _request_body("claude-sonnet-4-6")["temperature"] == 0.3
+
+
+def test_prompt_tokens_include_cache_writes_and_reads() -> None:
+    """Anthropic's input_tokens leaves them out, so they were never billed for."""
+    usage = AnthropicAdapter._parse_message_response(
+        {
+            "content": [{"type": "text", "text": "ok"}],
+            "usage": {
+                "input_tokens": 100,
+                "output_tokens": 10,
+                "cache_creation_input_tokens": 50_000,
+                "cache_read_input_tokens": 7,
+            },
+        },
+        "claude-sonnet-4-6",
+    )["usage"]
+    assert usage["prompt_tokens"] == 50_107
+    assert usage["total_tokens"] == 50_117
+    assert usage["cached_tokens"] == 7

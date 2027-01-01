@@ -593,15 +593,17 @@ class LLMClient:
         if routes_by_stage(rc_config) and "openrouter.ai" in base_url:
             client._route_config = rc_config
 
-        # Detect Anthropic or Kimi-Anthropic provider — use original URL/key (not the
-        # MetaClaw proxy URL which is OpenAI-compatible only).
+        # Use original URL/key (not the MetaClaw proxy URL which is
+        # OpenAI-compatible only).
+        client._attach_anthropic(provider, original_base_url, original_api_key)
+        return client
+
+    def _attach_anthropic(self, provider: str, base_url: str, api_key: str) -> None:
+        """Route calls through the Messages API when *provider* speaks it."""
         if provider in ("anthropic", "kimi-anthropic"):
             from .anthropic_adapter import AnthropicAdapter
 
-            client._anthropic = AnthropicAdapter(
-                original_base_url, original_api_key, config.timeout_sec
-            )
-        return client
+            self._anthropic = AnthropicAdapter(base_url, api_key, self.config.timeout_sec)
 
     def chat(
         self,
@@ -1420,7 +1422,9 @@ class MultiProviderLLMClient:
                 fallback_models=chain_models,
                 provider_name=fallback_provider,
             )
-            clients.append(LLMClient(fallback_config))
+            fallback_client = LLMClient(fallback_config)
+            fallback_client._attach_anthropic(fallback_provider, preset_base_url, api_key)
+            clients.append(fallback_client)
             provider_names.append(fallback_provider)
             logger.info(
                 "Multi-provider failover: added '%s' as fallback (env var: %s)",

@@ -6,6 +6,8 @@ import textwrap
 from typing import Any
 from unittest.mock import MagicMock, patch
 
+import pytest
+
 from berb.literature.models import Author, Paper
 from berb.literature.verify import (
     CitationResult,
@@ -630,3 +632,23 @@ class TestStage23Integration:
         from berb.pipeline.resolution import resolve_stage_order
 
         assert len(resolve_stage_order()) == 23
+
+
+@pytest.mark.parametrize(
+    "title", ["基于深度学习的情感分析", "Глубокое обучение для анализа", "Βαθιά μάθηση για ανάλυση"]
+)
+def test_non_latin_titles_can_match(title: str) -> None:
+    """Every non-Latin letter was dropped, so a real paper scored 0 and read as invented."""
+    assert title_similarity(title, title) == 1.0
+    assert title_similarity(title, "Attention Is All You Need") == 0.0
+
+
+def test_verdicts_cached_before_the_title_fix_are_not_reused(tmp_path, monkeypatch) -> None:
+    from berb.literature import verify
+
+    monkeypatch.setattr(verify, "_CACHE_DIR", tmp_path)
+    title = "基于深度学习的情感分析"
+    with monkeypatch.context() as old:
+        old.setattr(verify, "_CACHE_VERSION", "v3")
+        stale = verify._cache_key(title)
+    assert verify._cache_key(title) != stale

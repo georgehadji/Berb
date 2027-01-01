@@ -6,6 +6,7 @@ import logging
 import urllib.error
 from typing import Any
 
+from berb.llm.registry import model_pins_temperature
 from berb.llm.vision import content_to_text, to_anthropic_content
 
 try:
@@ -135,8 +136,9 @@ class AnthropicAdapter:
             "model": model,
             "messages": user_messages,
             "max_tokens": max_tokens,
-            "temperature": temperature,
         }
+        if not model_pins_temperature(model):
+            body["temperature"] = temperature
         if cached_prefix:
             from berb.llm.prompt_cache import build_cached_system_blocks
 
@@ -182,6 +184,15 @@ class AnthropicAdapter:
         raw_stop_reason = data.get("stop_reason", "end_turn")
         finish_reason = _STOP_REASON_MAP.get(raw_stop_reason, "stop")
 
+        usage = data.get("usage", {})
+        # Anthropic counts tokens written to and read from the prompt cache apart
+        # from input_tokens; OpenAI's prompt_tokens, the shape here, is the total.
+        prompt_tokens = sum(
+            usage.get(key) or 0
+            for key in ("input_tokens", "cache_creation_input_tokens", "cache_read_input_tokens")
+        )
+        output_tokens = usage.get("output_tokens") or 0
+
         return {
             "choices": [
                 {
@@ -190,12 +201,9 @@ class AnthropicAdapter:
                 }
             ],
             "usage": {
-                "prompt_tokens": data.get("usage", {}).get("input_tokens", 0),
-                "completion_tokens": data.get("usage", {}).get("output_tokens", 0),
-                "total_tokens": (
-                    data.get("usage", {}).get("input_tokens", 0)
-                    + data.get("usage", {}).get("output_tokens", 0)
-                ),
+                "prompt_tokens": prompt_tokens,
+                "completion_tokens": output_tokens,
+                "total_tokens": prompt_tokens + output_tokens,
                 # Pre-normalized (Anthropic uses cache_read_input_tokens, not
                 # OpenAI's prompt_tokens_details.cached_tokens) — see
                 # LLMClient._parse_chat_completions_response.

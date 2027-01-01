@@ -10,6 +10,8 @@ import json
 from typing import Any
 from unittest.mock import MagicMock, patch
 
+import pytest
+
 from berb.integrity.findings import CheckId, Severity
 from berb.literature.retraction import (
     RETRACTION_TTL_SEC,
@@ -237,7 +239,7 @@ def test_cache_expiry(tmp_path, monkeypatch) -> None:
 def test_cache_survives_corrupt_record(tmp_path) -> None:
     from berb.literature import cache as cache_mod
 
-    cache_mod.put_cache("k1", "retraction_status", 1, [{"cite_key": "k1"}], cache_base=tmp_path)
+    cache_mod.put_cache("k1", "retraction_status_v2", 1, [{"cite_key": "k1"}], cache_base=tmp_path)
     result = cached_lookup("k1", cache_base=tmp_path)
     # Missing "state" key falls back to UNKNOWN via RetractionRecord.from_dict,
     # not a crash.
@@ -319,3 +321,27 @@ def test_resolve_retraction_doi_is_percent_encoded_not_injected(tmp_path) -> Non
         # actual network-request host — netloc must stay the fixed API host.
         netloc = urllib.parse.urlparse(url).netloc
         assert netloc in {"api.crossref.org", "api.openalex.org"}
+
+
+@pytest.mark.parametrize(
+    ("event", "state"),
+    [
+        ("withdrawal", RetractionState.RETRACTED),
+        ("removal", RetractionState.RETRACTED),
+        ("partial_retraction", RetractionState.CONCERN),
+        ("correction", RetractionState.NONE),
+    ],
+)
+def test_crossref_withdrawn_or_removed_is_adverse(event: str, state: RetractionState) -> None:
+    record = parse_retraction(
+        "k", crossref={"updated-by": [{"type": event}]}, openalex={"is_retracted": False}
+    )
+    assert record.state is state
+
+
+def test_clean_record_from_before_withdrawals_counted_is_not_reused(tmp_path) -> None:
+    from berb.literature import cache
+
+    stale = RetractionRecord("10.1/a", RetractionState.NONE).to_dict()
+    cache.put_cache("10.1/a", "retraction_status", 1, [stale], cache_base=tmp_path)
+    assert cached_lookup("10.1/a", cache_base=tmp_path) is None

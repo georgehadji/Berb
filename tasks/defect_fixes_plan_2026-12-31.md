@@ -1,6 +1,6 @@
 # Plan: fix the 39 defects of the 2026-12-31 hunt
 
-Written 2026-12-31. Status: approved, PRs 1 and 2 are merged, PR 3 is built. Starting point: `main` at
+Written 2026-12-31. Status: approved, PRs 1 to 3 are merged, PR 4 is built. Starting point: `main` at
 `dc9bf36`.
 
 The defects, their evidence and a tested patch are in
@@ -86,7 +86,7 @@ None is needed to fix a defect.
       `audit/reproducibility.py` and call it on
       `json.loads(json.dumps(config, default=str))`, just before the file is
       written. The tuple case then disappears, and `packaging.py` stays unchanged.
-- [ ] **A4.** Add one private method to `LLMClient` that attaches the adapter.
+- [x] **A4.** Add one private method to `LLMClient` that attaches the adapter.
       `from_rc_config` and the fallback loop both call it, instead of repeating
       the block.
 - [x] **B1.** In `_citations.py` and in the bibliography pruning of `_export.py`
@@ -95,7 +95,7 @@ None is needed to fix a defect.
       positions.
 - [x] **Gap 3.** Use `bracket_cite_keys` in `_paper_writing.py:1340`. The file
       already imports it.
-- [ ] **B2.** Raise `_CACHE_VERSION` to `v4` and extend the comment above it.
+- [x] **B2.** Raise `_CACHE_VERSION` to `v4` and extend the comment above it.
 - [ ] **Gap 2.** Use `mentions` in the four places. Two keywords need care:
       `phi-` must become `phi`, or "Phi-3" is no longer found, and `omics` no
       longer matches inside "genomics". That word has its own entry; check that
@@ -178,9 +178,9 @@ Changed while building:
 
 A1, A3, A4, A5, A6, B2, B4, B5 and gap 1.
 
-- [ ] Take over the `llm/` and `literature/` files and `_helpers.py`; adapt A4
+- [x] Take over the `llm/` and `literature/` files and `_helpers.py`; adapt A4
       and B2 as described above.
-- [ ] Tests: `test_model_registry.py` and `test_anthropic_adapter_caching.py`
+- [x] Tests: `test_model_registry.py` and `test_anthropic_adapter_caching.py`
       (A1, A6), `test_smart_client_seam.py` (A3), `test_berb_llm.py` (A4),
       `test_honest_status.py` (A5), `test_berb_citation_verify.py` (B2 and the
       cache version), `test_literature_retraction.py` (B4),
@@ -188,6 +188,15 @@ A1, A3, A4, A5, A6, B2, B4, B5 and gap 1.
 - [ ] Optional, with your approval: one short call to a current Claude model
       through the direct Anthropic provider. It is the only way to confirm A1,
       and it needs an Anthropic key.
+
+Changed while building:
+
+- **B4 had the same gap as B2.** Resolved retraction records are cached for 30
+  days, so a withdrawn paper already looked up would have stayed "clean". The
+  cache name is now `retraction_status_v2`.
+- **B2 on the saved runs.** Of 886 saved titles one contains non-Latin text; no
+  comparison of two saved titles changes its result. All 5,311 saved JSON texts
+  are read the same as before A5.
 
 ### PR 5: topic detection and figures, `fix/topic-and-figures`
 

@@ -40,7 +40,9 @@ logger = logging.getLogger(__name__)
 # "clean" reading is the failure mode we most want to avoid — so this gets
 # its own, longer TTL rather than the default per-source ones in cache.py.
 RETRACTION_TTL_SEC = 86400 * 30  # 30 days
-_CACHE_SOURCE = "retraction_status"
+# Rename when the meaning of a cached record changes. v2: records written before
+# it call withdrawn and removed papers clean.
+_CACHE_SOURCE = "retraction_status_v2"
 
 # Fixed https:// API bases — same hosts berb/literature/verify.py and
 # berb/literature/openalex_client.py already call. DOI is percent-encoded
@@ -88,6 +90,9 @@ _STATE_SEVERITY: dict[RetractionState, Severity] = {
 # with multiple events reports its worst one.
 _ADVERSE_TYPES: dict[str, RetractionState] = {
     "retraction": RetractionState.RETRACTED,
+    "withdrawal": RetractionState.RETRACTED,
+    "removal": RetractionState.RETRACTED,
+    "partial_retraction": RetractionState.CONCERN,
     "expression of concern": RetractionState.CONCERN,
     "expression_of_concern": RetractionState.CONCERN,
 }
