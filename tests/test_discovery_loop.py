@@ -373,8 +373,8 @@ def _write_slice(task_dir: Path, decision: str, metric: float | None = 0.87) -> 
     )
     if metric is not None:
         (task_dir / "stage-14").mkdir(parents=True, exist_ok=True)
-        (task_dir / "stage-14" / "metrics.json").write_text(
-            json.dumps({"accuracy": metric}), encoding="utf-8"
+        (task_dir / "stage-14" / "experiment_summary.json").write_text(
+            json.dumps({"metrics_summary": {"accuracy": {"mean": metric}}}), encoding="utf-8"
         )
 
 
@@ -382,7 +382,7 @@ def test_proceed_becomes_an_established_finding(tmp_path: Path) -> None:
     from berb.pipeline.discovery import _outcome_from_slice
 
     _write_slice(tmp_path, "PROCEED")
-    outcome = _outcome_from_slice("investigate X", 1, tmp_path, [])
+    outcome = _outcome_from_slice("investigate X", 1, tmp_path, metric_key="accuracy")
 
     assert len(outcome.findings) == 1
     assert outcome.findings[0].verdict == FindingVerdict.SUPPORTED
@@ -394,7 +394,7 @@ def test_pivot_becomes_a_refutation_plus_a_question(tmp_path: Path) -> None:
     from berb.pipeline.discovery import _outcome_from_slice
 
     _write_slice(tmp_path, "PIVOT")
-    outcome = _outcome_from_slice("investigate X", 1, tmp_path, [])
+    outcome = _outcome_from_slice("investigate X", 1, tmp_path)
 
     assert not outcome.findings
     assert outcome.rejected[0].verdict == FindingVerdict.REFUTED
@@ -404,7 +404,7 @@ def test_pivot_becomes_a_refutation_plus_a_question(tmp_path: Path) -> None:
 def test_a_slice_with_no_decision_settles_nothing(tmp_path: Path) -> None:
     from berb.pipeline.discovery import _outcome_from_slice
 
-    outcome = _outcome_from_slice("investigate X", 1, tmp_path, [])
+    outcome = _outcome_from_slice("investigate X", 1, tmp_path)
     assert outcome.is_empty()
 
 
@@ -414,28 +414,17 @@ def test_a_malformed_decision_file_settles_nothing(tmp_path: Path) -> None:
     (tmp_path / "stage-15").mkdir(parents=True)
     (tmp_path / "stage-15" / "decision_structured.json").write_text("not json", encoding="utf-8")
 
-    assert _outcome_from_slice("x", 1, tmp_path, []).is_empty()
+    assert _outcome_from_slice("x", 1, tmp_path).is_empty()
 
 
 def test_metrics_are_optional(tmp_path: Path) -> None:
     from berb.pipeline.discovery import _outcome_from_slice
 
     _write_slice(tmp_path, "PROCEED", metric=None)
-    finding = _outcome_from_slice("x", 1, tmp_path, []).findings[0]
+    finding = _outcome_from_slice("x", 1, tmp_path).findings[0]
 
     assert finding.metric_key == ""
     assert finding.effect_size == 0.0
-
-
-def test_slice_cost_sums_stage_results(tmp_path: Path) -> None:
-    from types import SimpleNamespace
-
-    from berb.pipeline.discovery import _outcome_from_slice
-
-    _write_slice(tmp_path, "PROCEED")
-    results = [SimpleNamespace(cost_usd=1.5), SimpleNamespace(cost_usd=0.5), SimpleNamespace()]
-
-    assert _outcome_from_slice("x", 1, tmp_path, results).cost_usd == pytest.approx(2.0)
 
 
 def test_promote_picks_the_largest_effect(tmp_path: Path) -> None:
