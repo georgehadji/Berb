@@ -15,6 +15,7 @@ import yaml  # noqa: F401 — available for downstream use
 from berb.adapters import AdapterBundle
 from berb.config import RCConfig
 from berb.integrity.anchors import strip_markers
+from berb.integrity.revision_guard import bracket_cite_keys
 from berb.llm.client import LLMClient
 from berb.llm.cross_model import (
     build_adversarial_client_config,
@@ -923,14 +924,14 @@ def _execute_export_publish(
 
             # Step 1: Convert multi-key brackets [key1, key2] → \cite{key1, key2}
             def _replace_multi_cite(m: _re.Match[str]) -> str:
-                keys = [k.strip() for k in m.group(1).split(",")]
+                keys = [k.strip() for k in _re.split(r"[,;]", m.group(1))]
                 matched = [k for k in keys if k in valid_keys]
                 if matched:
                     return "\\cite{" + ", ".join(matched) + "}"
                 return m.group(0)
 
             final_paper_latex = _re.sub(
-                rf"\[({_CITE_KEY_PAT}(?:\s*,\s*{_CITE_KEY_PAT})+)\]",
+                rf"\[({_CITE_KEY_PAT}(?:\s*[,;]\s*{_CITE_KEY_PAT})+)\]",
                 _replace_multi_cite,
                 final_paper,
             )
@@ -960,9 +961,8 @@ def _execute_export_publish(
         # IMP-1: Prune uncited bibliography entries — keep only keys
         # that actually appear in the paper text (bracket or \cite form).
         if valid_keys:
-            _all_cited: set[str] = set()
-            # Bracket-format citations [key]
-            _all_cited.update(_re.findall(r"\[([a-zA-Z]+\d{4}[a-zA-Z0-9_-]*)\]", final_paper))
+            # Bracket-format citations [key], [key1, key2], [key1; key2]
+            _all_cited = bracket_cite_keys(final_paper)
             # \cite{key, key2} format (original + latex-converted)
             for _src in (
                 final_paper,

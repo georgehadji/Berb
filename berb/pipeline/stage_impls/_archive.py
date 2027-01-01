@@ -323,10 +323,12 @@ def _sanitize_fabricated_data(
     # to avoid creating unintended character ranges in the class.
     _HYPH = "\u2010\u2011\u2013\\-"  # U+2010 + U+2011 + U+2013 + ASCII hyphen
     num_pat = _re_san.compile(
-        f"(?<![a-zA-Z_{_HYPH}])"  # not preceded by letter/underscore/any-hyphen
-        r"(-?\d+\.?\d*(?:[eE][+-]?\d+)?)"
+        # not preceded by letter/underscore/digit/any-hyphen, unless the hyphen is a
+        # range dash ("0.81-0.85")
+        f"(?<![a-zA-Z_\\d])(?:(?<![{_HYPH}])|(?<=[\\d%][{_HYPH}]))"
+        r"((?:(?<![\d%])[-\u2212])?(?:[1-9]\d{0,2}(?:,\d{3})+(?!\d)|\d+)\.?\d*(?:[eE][+-]?\d+)?)"
         r"(%?)"  # optional percent
-        f"(?![a-zA-Z_{_HYPH}])"  # not followed by letter/underscore/any-hyphen
+        f"(?![a-zA-Z_\\d]|[{_HYPH}](?!\\d))"  # not followed by those either
     )
 
     numbers_replaced = 0
@@ -334,26 +336,32 @@ def _sanitize_fabricated_data(
     tables_processed = 0
     replaced_values: list[str] = []
 
+    def _is_known(num_str: str) -> bool:
+        val = float(num_str)
+        return (
+            # BUG-175: Always allow common constants / hyperparameters
+            val in _SANITIZER_ALWAYS_ALLOWED
+            # BUG-175: Small integer exemption — counts, indices,
+            # epoch numbers, etc. (≤ 20 auto-pass)
+            or (val == int(val) and abs(val) <= 20)
+            or registry.matches_as_printed(num_str, table_holm)
+        )
+
     # Shared helper — verifies a single number match, replaces if unverified.
     # Used by both markdown-table and LaTeX-tabular sanitizers.
     def _replace_num(m: _re_san.Match[str]) -> str:
         nonlocal numbers_replaced, numbers_kept
-        num_str = m.group(1)
+        written = m.group(1).replace("\u2212", "-")
+        around = m.string[m.start() - 1 : m.start()] + m.string[m.end() : m.end() + 1]
+        if "." not in written and _re_san.search(f"[{_HYPH}]", around):
+            return m.group(0)  # seeds 21-25, a date: no measured range
+        num_str = written.replace(",", "")
         pct = m.group(2)
-        try:
-            val = float(num_str)
-        except ValueError:
-            return m.group(0)
-        # BUG-175: Always allow common constants / hyperparameters
-        if val in _SANITIZER_ALWAYS_ALLOWED:
-            numbers_kept += 1
-            return m.group(0)
-        # BUG-175: Small integer exemption — counts, indices,
-        # epoch numbers, etc. (≤ 20 auto-pass)
-        if val == int(val) and abs(val) <= 20:
-            numbers_kept += 1
-            return m.group(0)
-        if registry.matches_as_printed(num_str, table_holm):
+        # A whole number may be a count ("10,000 samples"): judge its parts, as
+        # the number check in paper_verifier does.
+        if _is_known(num_str) or (
+            "." not in written and "," in written and all(map(_is_known, written.split(",")))
+        ):
             numbers_kept += 1
             return m.group(0)
         numbers_replaced += 1

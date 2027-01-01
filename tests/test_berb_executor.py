@@ -5822,6 +5822,12 @@ class TestValidateDraftQuality:
         bal = [w for w in result["overall_warnings"] if "imbalance" in w.lower()]
         assert len(bal) >= 1, f"Expected balance warning, got: {result['overall_warnings']}"
 
+    def test_grouped_citations_are_all_counted(self) -> None:
+        keys = ["abcdefghijklmnop"[i] + "uthor2025topic" for i in range(16)]
+        groups = f"[{keys[0]}], [{', '.join(keys[1:8])}] and [{'; '.join(keys[8:])}]"
+        result = rc_executor._validate_draft_quality(_build_draft() + f"\n\nSee {groups}.\n")
+        assert not any("unique citations" in w for w in result["overall_warnings"])
+
     def test_writes_json_to_stage_dir(self, tmp_path: Path) -> None:
         """Quality report is written as draft_quality.json."""
         draft = _build_draft(Method=_make_prose(200))

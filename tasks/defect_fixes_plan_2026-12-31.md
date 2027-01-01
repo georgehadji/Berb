@@ -1,6 +1,6 @@
 # Plan: fix the 39 defects of the 2026-12-31 hunt
 
-Written 2026-12-31. Status: approved, PR 1 is built. Starting point: `main` at
+Written 2026-12-31. Status: approved, PR 1 is merged, PR 2 is built. Starting point: `main` at
 `dc9bf36`.
 
 The defects, their evidence and a tested patch are in
@@ -89,11 +89,11 @@ None is needed to fix a defect.
 - [ ] **A4.** Add one private method to `LLMClient` that attaches the adapter.
       `from_rc_config` and the fallback loop both call it, instead of repeating
       the block.
-- [ ] **B1.** In `_citations.py` and in the bibliography pruning of `_export.py`
+- [x] **B1.** In `_citations.py` and in the bibliography pruning of `_export.py`
       (line 965), use `bracket_cite_keys` instead of a regular expression of
       their own. The two places that rewrite text keep theirs, because they need
       positions.
-- [ ] **Gap 3.** Use `bracket_cite_keys` in `_paper_writing.py:1340`. The file
+- [x] **Gap 3.** Use `bracket_cite_keys` in `_paper_writing.py:1340`. The file
       already imports it.
 - [ ] **B2.** Raise `_CACHE_VERSION` to `v4` and extend the comment above it.
 - [ ] **Gap 2.** Use `mentions` in the four places. Two keywords need care:
@@ -129,16 +129,26 @@ G1, G2, B3, D2, D3, D4, D5, D6.
 
 B1, F1, F2, F3, F5, F6, F7 and gap 3.
 
-- [ ] Take over `converter.py`, `paper_verifier.py` and `_archive.py`; adapt
+- [x] Take over `converter.py`, `paper_verifier.py` and `_archive.py`; adapt
       `_citations.py`, `_export.py` and `_paper_writing.py` as described above.
-- [ ] Use one table of number notations (range, typographic minus, thousands
+- [x] Use one table of number notations (range, typographic minus, thousands
       separator, invented value) for the tests of F2 and F3, so the check and
       the table cleaning cannot disagree.
-- [ ] Tests: `test_berb_templates.py` (F1, F5, F6, F7), `test_paper_verifier.py`
-      (F2), `test_stage_export.py` (B1, F3), `test_berb_citation_verify.py`
+- [x] Tests: `test_berb_templates.py` (F1, F5, F6, F7), `test_paper_verifier.py`
+      (F2), `test_stage_export.py` (B1, F3), `test_early_stage_artifacts.py`
       (stage 23 part of B1), `test_berb_executor.py` (gap 3).
-- [ ] Convert the saved papers of runs A, A2, B, B2 and C with the old and the
+- [x] Convert the saved papers of runs A, A2, B, B2 and C with the old and the
       new converter and read every difference. This costs nothing.
+
+Changed while building:
+
+- The patch read `10,000` as one unknown number. That would have blocked the
+  export of run B and removed the number from the tables of run A2. A whole
+  number is now joined only if the run produced it; otherwise its parts are
+  judged, as before.
+- The patch did not cover ranges in table cells: a correct `0.8123-0.8456`
+  was still damaged. The table cleaning now checks both ends. Ranges of whole
+  numbers, such as seeds 21-25, are left alone.
 
 ### PR 3: generated experiment code, `fix/generated-code`
 

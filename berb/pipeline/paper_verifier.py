@@ -86,9 +86,29 @@ _ALWAYS_ALLOWED: set[float] = {
 # must still be extracted.  We only exclude letters, underscore, and backslash.
 _NUMBER_RE = re.compile(
     r"(?<![a-zA-Z_\\])"  # Not preceded by letter, underscore, or backslash
-    r"(-?\d+\.?\d*(?:[eE][+-]?\d+)?)"
+    r"((?:(?<![\d%-])-)?\d+\.?\d*(?:[eE][+-]?\d+)?)"  # the dash of a range is no sign
     r"(?![a-zA-Z_])"  # Not followed by letter or underscore
 )
+_THOUSANDS_RE = re.compile(r"(?<![\w.,])-?[1-9]\d{0,2}(?:,\d{3})+(?!,?\d)(?:\.\d+)?")
+
+
+def _plain_numbers(text: str, registry: VerifiedRegistry) -> str:
+    """Write typeset minus signs and thousands separators as code would.
+
+    A whole number that no run produced ("10,000 samples") stays as it is and is
+    judged by its parts. The length stays the same, so positions in *text* remain
+    valid.
+    """
+
+    def _join(m: re.Match[str]) -> str:
+        plain = m.group().replace(",", "")
+        if "." in plain or registry.matches_as_printed(plain):
+            return plain.rjust(len(m.group()))
+        return m.group()
+
+    text = re.sub(r"(?<![\d%])\$-\$(?=\d)", "  -", text.replace("\u2212", "-"))
+    return _THOUSANDS_RE.sub(_join, text)
+
 
 # Section header patterns (LaTeX)
 _SECTION_RE = re.compile(
@@ -231,6 +251,8 @@ def verify_paper(
 
     result = VerificationResult(passed=True, severity="PASS")
 
+    tex_text = _plain_numbers(tex_text, registry)
+
     # 1. Parse sections
     sections = _parse_sections(tex_text)
 
@@ -256,7 +278,7 @@ def verify_paper(
 
         for m in _NUMBER_RE.finditer(line):
             num_str = m.group(1)
-            char_pos = _line_offset(lines, line_idx) + m.start()
+            char_pos = _line_offset(lines, line_idx) + m.end(1) - 1
 
             # Skip if inside a skip zone
             if skip_mask[char_pos]:
@@ -447,7 +469,7 @@ def holm_p_values(rows: list[str], registry: VerifiedRegistry) -> list[float]:
     """
     family: list[float] = []
     for row in rows:
-        texts = [t for t in _NUMBER_RE.findall(row) if "." in t]
+        texts = [t for t in _NUMBER_RE.findall(_plain_numbers(row, registry)) if "." in t]
         tests = [
             p
             for diff, p in registry.paired_tests

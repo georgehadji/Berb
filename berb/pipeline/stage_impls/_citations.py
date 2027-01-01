@@ -15,6 +15,7 @@ from berb.config import RCConfig
 from berb.integrity import Anchor, ClaimManifest
 from berb.integrity.anchors import verify_anchors
 from berb.integrity.findings import gates as _integrity_gates
+from berb.integrity.revision_guard import bracket_cite_keys
 from berb.literature.retraction import (
     RetractionRecord,
     resolve_retraction,
@@ -669,8 +670,7 @@ def _execute_citation_verify(
     # The Markdown version may use [key] notation while LaTeX uses \cite{key}.
     if paper_text.strip():
         _vbib_keys = set(re.findall(r"@\w+\{([^,]+),", verified_bib))
-        _cited_in_paper: set[str] = set()
-        _cited_in_paper.update(re.findall(r"\[([a-zA-Z]+\d{4}[a-zA-Z0-9_-]*)\]", paper_text))
+        _cited_in_paper = bracket_cite_keys(paper_text)
         for _cm in re.finditer(r"\\cite\{([^}]+)\}", paper_text):
             _cited_in_paper.update(k.strip() for k in _cm.group(1).split(","))
         # BUG-182: Also read stage-22/paper.tex for \cite{} keys

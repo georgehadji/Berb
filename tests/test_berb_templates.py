@@ -779,3 +779,42 @@ class TestAlgorithmEscaping:
         )
         tex = markdown_to_latex(f"# T\n\n## Method\n\n{body}\n", NEURIPS_2024)
         assert "\\FOR{$k$}\n\\STATE $x$\n\\ENDFOR\n\\RETURN $x$" in tex
+
+
+class TestMarkupUnits:
+    """Code blocks, table rows, formulas and identifiers keep their own symbols."""
+
+    @staticmethod
+    def _tex(body: str) -> str:
+        return markdown_to_latex(f"# T\n\n## A\n\n{body}\n", NEURIPS_2024)
+
+    def test_hash_in_a_table_header_keeps_the_table(self) -> None:
+        tex = self._tex("| Model | # Params |\n|---|---|\n| A | 7 |")
+        assert "\\begin{tabular}" in tex
+
+    def test_comment_in_a_code_block_is_not_a_heading(self) -> None:
+        tex = self._tex("```python\nx = 1  # set seed\n# run it\n```")
+        assert "section{" not in tex.split("\\section{A}")[1]
+        assert "x = 1  # set seed\n# run it" in tex
+
+    def test_headings_on_one_line_are_still_split(self) -> None:
+        tex = markdown_to_latex("Intro text ## Methods We do. ## Results It works.\n", NEURIPS_2024)
+        assert "\\section{Methods" in tex and "\\section{Results" in tex
+
+    def test_bars_in_a_formula_do_not_split_the_cell(self) -> None:
+        tex = self._tex("| sym | val |\n|---|---|\n| $|S|$ | 4711 |\n|$x$|$y$|")
+        assert "$|S|$ & 4711" in tex and "$x$ & $y$" in tex
+
+    def test_prices_in_a_row_are_not_a_formula(self) -> None:
+        tex = self._tex("| p | q | r |\n|---|---|---|\n| $5 | $6 | $7 |")
+        row = next(line for line in tex.splitlines() if "6" in line and "&" in line)
+        assert row.count("&") == 2, row
+
+    def test_symbols_in_a_formula_do_not_open_another_one(self) -> None:
+        tex = self._tex("We use $32\u00d732$ crops, \u03b1 = 1 and $\u03b2 \u2264 2$.")
+        assert "$32\\times 32$" in tex
+        assert "$\\alpha$" in tex and "$\\beta" in tex and "$\\leq$" not in tex
+
+    def test_identifiers_are_not_rounded_but_metrics_are(self) -> None:
+        tex = self._tex("Acc 0.9717036975, see arXiv:2301.07041 and 10.48550/arXiv.2301.07041.")
+        assert "0.9717," in tex and "arXiv:2301.07041" in tex and "10.48550/" in tex
