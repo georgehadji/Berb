@@ -16,16 +16,10 @@ from berb.adapters import create_adapters
 from berb.commands import (
     cmd_analyze_results,
     cmd_anti_ai_editing,
-    cmd_mine_writing_patterns,
-    cmd_obsidian_ingest,
     cmd_obsidian_init,
     cmd_rebuttal_enhanced,
-    cmd_research_init,
     cmd_run_orchestrator,
     cmd_run_reasoner,
-    cmd_verify_citations,
-    cmd_zotero_notes,
-    cmd_zotero_review,
     setup_claude_scholar_commands,
 )
 from berb.config import (
@@ -1489,22 +1483,10 @@ def main(argv: list[str] | None = None) -> int:
     elif command == "eval":
         return cmd_eval(args)
     # Claude Scholar commands
-    elif command == "research-init":
-        return cmd_research_init(args)
-    elif command == "zotero-review":
-        return cmd_zotero_review(args)
-    elif command == "zotero-notes":
-        return cmd_zotero_notes(args)
-    elif command == "obsidian-ingest":
-        return cmd_obsidian_ingest(args)
     elif command == "analyze-results":
         return cmd_analyze_results(args)
     elif command == "rebuttal-enhanced":
         return cmd_rebuttal_enhanced(args)
-    elif command == "mine-writing-patterns":
-        return cmd_mine_writing_patterns(args)
-    elif command == "verify-citations":
-        return cmd_verify_citations(args)
     elif command == "anti-ai-editing":
         return cmd_anti_ai_editing(args)
     elif command == "obsidian-init":

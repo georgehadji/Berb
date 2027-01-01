@@ -25,7 +25,7 @@ All of these live in `berb/literature/`.
 | `targeted` (not in `__all__`) | stage 16, `berb/pipeline/stage_impls/_paper_writing.py`, `_resolve_citation_hints` |
 | `perplexity_search` | `search`, lazily |
 | `arxiv_client`, `semantic_scholar`, `openalex_client` | `search`, and `berb/trends/feeds.py` |
-| `zotero_integration` | `berb/commands/claude_scholar.py`; the command line path was not traced |
+| `zotero_integration` | none; parked in `.reachability-allowlist` |
 | `citation_classifier`, `evidence_map`, `citation_graph`, `section_analysis`, `structured_notes`, `recency_filter`, `multimodal_search` | nothing in `berb/` outside this package; live only by contract |
 | `fs_processor`, `fs_query` | `berb/pipeline/optimization_integration/literature_integration.py` (its package is parked) and `berb/benchmarks/performance_suite.py` |
 | `grey_search`, `searxng_client`, `full_text`, `specification`, `trends` | no one; parked in `.reachability-allowlist` with revisit date 2026-12-01, strike 1 |

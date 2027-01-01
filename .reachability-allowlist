@@ -154,3 +154,9 @@ berb.writing.reporting_guidelines # Parked — revisit 2026-12-01 (strike 1). Un
 berb.voice.commands              # Parked — revisit 2026-12-01 (strike 1). Un-park: voice input becoming a product feature. Pairs with the parked voice/synthesizer.py.
 berb.integrity.eval              # Parked — revisit 2026-12-01 (strike 1). Package shim; its only submodule hidden_eval.py is parked under D-05.
 berb.experiment.evaluators       # Parked — revisit 2026-12-01 (strike 1). Package shim; its only submodule convergence.py is parked under D-05.
+
+# ---------------------------------------------------------------------------
+# PARK. Lost their only caller when the broken claude_scholar commands were removed (2027-01-02).
+# ---------------------------------------------------------------------------
+berb.literature.zotero_integration # Parked — revisit 2027-04-02 (strike 1). Un-park: a working Zotero import command or stage.
+berb.pipeline.citation_verification # Parked — revisit 2027-04-02 (strike 1). Un-park: a caller that literature/verify.py (stage 23) does not already serve. Fix first: its arXiv lookup drops the first author.

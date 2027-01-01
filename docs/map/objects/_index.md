@@ -52,7 +52,7 @@ One line per noun: name, owner, universe, status. The clusters `pipeline-core`, 
 - 5 reviewers and Area Chair ensemble: `berb/review/ensemble.py`. live, stub
 - score-gated revision loop: `berb/review/refinement.py`. live, stub
 - claim manifests, evidence, citation anchors: `berb/integrity/`. live, stub
-- paper verifier, hallucination detector, citation verifier of the command line: `berb/pipeline/paper_verifier.py`, `berb/pipeline/hallucination_detector.py`, `berb/pipeline/citation_verification.py`. live, stub
+- paper verifier, hallucination detector, citation verifier (parked): `berb/pipeline/paper_verifier.py`, `berb/pipeline/hallucination_detector.py`, `berb/pipeline/citation_verification.py`. live, stub
 - hidden evaluation (HCE): `berb/integrity/eval/hidden_eval.py`. leftover, stub
 
 ## config-prompts
