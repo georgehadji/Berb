@@ -917,7 +917,9 @@ def run_experiment_diagnosis(run_dir: Path, config: RCConfig, run_id: str) -> No
             code: dict[str, str] = {}
             for _glob_pat in (
                 "stage-13*/experiment_final/*.py",
+                "stage-13*/experiment_final/*.jl",
                 "stage-10*/experiment/*.py",
+                "stage-10*/experiment/*.jl",
                 "stage-10*/*.py",
             ):
                 for candidate in sorted(run_dir.glob(_glob_pat)):

@@ -14,6 +14,7 @@ import yaml  # noqa: F401 — available for downstream use
 
 from berb.adapters import AdapterBundle
 from berb.config import RCConfig
+from berb.experiment.julia import JULIA_MAIN, read_sources
 from berb.integrity.anchors import strip_markers
 from berb.integrity.revision_guard import bracket_cite_keys
 from berb.llm.client import LLMClient
@@ -129,16 +130,30 @@ def _package_code_release(
         code_dir.mkdir(parents=True, exist_ok=True)
         all_code_combined = ""
         code_file_names: list[str] = []
-        for src in sorted(Path(exp_final_dir_path).glob("*.py")):
-            (code_dir / src.name).write_bytes(src.read_bytes())
-            all_code_combined += src.read_text(encoding="utf-8") + "\n"
-            code_file_names.append(src.name)
+        for name, text in read_sources(Path(exp_final_dir_path)).items():
+            (code_dir / name).write_text(text, encoding="utf-8")
+            if name.endswith(".py"):
+                all_code_combined += text + "\n"
+            code_file_names.append(name)
 
         requirements = _detect_dependencies(all_code_combined)
-        (code_dir / "requirements.txt").write_text(
-            "\n".join(requirements) + ("\n" if requirements else ""),
-            encoding="utf-8",
-        )
+        if JULIA_MAIN in code_file_names:
+            how_to_run = (
+                "`julia --threads=auto main.jl`\n\n"
+                "## Dependencies\n"
+                "Julia 1.10 or newer. Packages outside its standard library are named in the "
+                "`using` lines.\n"
+            )
+        else:
+            (code_dir / "requirements.txt").write_text(
+                "\n".join(requirements) + ("\n" if requirements else ""),
+                encoding="utf-8",
+            )
+            how_to_run = (
+                "`python main.py`\n\n"
+                "## Dependencies\n"
+                "Install dependencies with `pip install -r requirements.txt` if needed.\n"
+            )
         paper_title = _extract_paper_title(final_paper)
         file_list_md = "\n".join(f"- `{f}`" for f in code_file_names)
         readme = (
@@ -147,10 +162,7 @@ def _package_code_release(
             "This directory contains the experiment project used for the paper.\n\n"
             "## Project Files\n"
             f"{file_list_md}\n\n"
-            "## How to Run\n"
-            "`python main.py`\n\n"
-            "## Dependencies\n"
-            "Install dependencies with `pip install -r requirements.txt` if needed.\n"
+            f"## How to Run\n{how_to_run}"
         )
         (code_dir / "README.md").write_text(readme, encoding="utf-8")
         logger.info(

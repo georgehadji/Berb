@@ -20,6 +20,8 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
+from berb.config import ExperimentConfig
+from berb.experiment.julia import JULIA_MAIN, entry_point, read_sources, rules
 from berb.pipeline._io_helpers import _is_archived_stage_path, _run_crashed, _stage_rank
 from berb.pipeline.experiment_diagnosis import (
     DeficiencyType,
@@ -36,12 +38,12 @@ MAX_REPAIR_CYCLES = 3
 
 # Regex for extracting ```python filename.py\n...\n``` blocks from LLM output
 _CODE_BLOCK_RE = re.compile(
-    r"```(?:python)?\s*([\w./\\-]+\.(?:py|txt))\s*\n(.*?)```",
+    r"```(?:python|julia)?\s*(?:filename:)?([\w./\\-]+\.(?:py|jl|txt))\s*\n(.*?)```",
     re.DOTALL,
 )
 # Fallback: unnamed python blocks
 _UNNAMED_BLOCK_RE = re.compile(
-    r"```python\s*\n(.*?)```",
+    r"```(?:python|julia)\s*\n(.*?)```",
     re.DOTALL,
 )
 
@@ -159,7 +161,9 @@ def build_repair_prompt(
     sections.append("\n## CURRENT CODE (fix in-place)\n")
     for filename, content in sorted(original_code.items()):
         # Whole files: the reply replaces each file, so a cut one would lose its tail.
-        sections.append(f"### {filename}\n```python\n{content}\n```\n")
+        sections.append(
+            f"### {filename}\n```{'julia' if filename.endswith('.jl') else 'python'}\n{content}\n```\n"
+        )
 
     # Constraints
     sections.append(
@@ -562,6 +566,7 @@ def _load_experiment_code(run_dir: Path) -> dict[str, str]:
     """Load experiment code from the most recent stage directory.
 
     Prefers: stage-13/experiment_final/ → stage-10/experiment/ → stage-10/*.py
+    (or the same with .jl files).
     """
     code: dict[str, str] = {}
 
@@ -570,11 +575,7 @@ def _load_experiment_code(run_dir: Path) -> dict[str, str]:
         run_dir.glob("stage-13*/experiment_final"), key=_stage_rank, reverse=True
     ):
         if refine_dir.is_dir():
-            for py_file in sorted(refine_dir.glob("*.py")):
-                try:
-                    code[py_file.name] = py_file.read_text(encoding="utf-8")
-                except (OSError, UnicodeDecodeError):
-                    pass
+            code.update(read_sources(refine_dir))
             # Also grab requirements.txt, setup.py
             for extra in ("requirements.txt", "setup.py"):
                 extra_path = refine_dir / extra
@@ -589,11 +590,7 @@ def _load_experiment_code(run_dir: Path) -> dict[str, str]:
     # Fall back to stage-10 experiment directory
     for exp_dir in sorted(run_dir.glob("stage-10*/experiment"), key=_stage_rank, reverse=True):
         if exp_dir.is_dir():
-            for py_file in sorted(exp_dir.glob("*.py")):
-                try:
-                    code[py_file.name] = py_file.read_text(encoding="utf-8")
-                except (OSError, UnicodeDecodeError):
-                    pass
+            code.update(read_sources(exp_dir))
             for extra in ("requirements.txt", "setup.py"):
                 extra_path = exp_dir / extra
                 if extra_path.exists():
@@ -671,15 +668,19 @@ def _get_repaired_code(
     """
     repair_cfg = config.experiment.repair
 
-    # Try OpenCode first if enabled
-    if repair_cfg.use_opencode and config.experiment.opencode.enabled:
+    # Try OpenCode first if enabled (it writes Python only)
+    if (
+        JULIA_MAIN not in current_code
+        and repair_cfg.use_opencode
+        and config.experiment.opencode.enabled
+    ):
         result = _repair_via_opencode(repair_prompt, current_code, config, run_dir, cycle)
         if result:
             return result
         logger.info("OpenCode repair unavailable, falling back to LLM")
 
     # LLM repair
-    return _repair_via_llm(repair_prompt, current_code, llm)
+    return _repair_via_llm(repair_prompt, current_code, llm, config.experiment)
 
 
 def _repair_via_opencode(
@@ -736,6 +737,7 @@ def _repair_via_llm(
     repair_prompt: str,
     current_code: dict[str, str],
     llm: Any,
+    experiment: Any = None,
 ) -> dict[str, str] | None:
     """Repair experiment code via LLM chat."""
     system = (
@@ -748,6 +750,11 @@ def _repair_via_llm(
         "Include ALL files that need changes (main.py, requirements.txt, etc.). "
         "Output the COMPLETE file content, not just the changed parts."
     )
+    if JULIA_MAIN in current_code:
+        system = system.replace("```python filename.py", "```julia filename.jl").replace(
+            "main.py, requirements.txt, etc.", "main.jl, etc."
+        )
+        repair_prompt += "\n" + rules(experiment or ExperimentConfig())
 
     try:
         resp = llm.chat(
@@ -764,7 +771,7 @@ def _repair_via_llm(
         return None
 
     # Extract code blocks from response
-    files = _extract_code_blocks(content)
+    files = _extract_code_blocks(content, entry_point(current_code))
 
     if not files:
         logger.warning("LLM repair: no code blocks found in response")
@@ -781,7 +788,7 @@ def _repair_via_llm(
     return merged
 
 
-def _extract_code_blocks(text: str) -> dict[str, str]:
+def _extract_code_blocks(text: str, main: str = "main.py") -> dict[str, str]:
     """Extract named code blocks from LLM response.
 
     Matches patterns like:
@@ -800,12 +807,12 @@ def _extract_code_blocks(text: str) -> dict[str, str]:
             fname = Path(fname).name
             files[fname] = code
 
-    # If no named blocks, try unnamed and assume main.py
+    # If no named blocks, try unnamed and assume the entry point
     if not files:
         for match in _UNNAMED_BLOCK_RE.finditer(text):
             code = match.group(1).strip()
             if code and len(code) > 50:  # Skip tiny snippets
-                files["main.py"] = code
+                files[main] = code
                 break
 
     return files

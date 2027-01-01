@@ -12,6 +12,7 @@ from typing import Any
 
 from berb.adapters import AdapterBundle
 from berb.config import RCConfig, RelatedWorkConfig
+from berb.experiment.julia import read_sources
 from berb.integrity import (
     Anchor,
     ClaimManifest,
@@ -507,7 +508,7 @@ def _reported_version(run_dir: Path) -> tuple[Path | None, str]:
         box = _safe_json_loads(path.read_text(encoding="utf-8"), {}).get("best_run", {})
         if metrics and box.get("metrics") == metrics:
             version, output = path.parent / "experiment", str(box.get("stdout") or "")
-    return version if version and any(version.glob("*.py")) else None, output
+    return version if version and read_sources(version) else None, output
 
 
 def _collect_experiment_setup(run_dir: Path) -> str:
@@ -515,7 +516,7 @@ def _collect_experiment_setup(run_dir: Path) -> str:
     from berb.pipeline.experiment_repair import _load_experiment_code
 
     version, output = _reported_version(run_dir)
-    code = {p.name: p.read_text(encoding="utf-8") for p in version.glob("*.py")} if version else {}
+    code = read_sources(version) if version else {}
     code = code or _load_experiment_code(run_dir)
     if not code:
         return ""
@@ -526,7 +527,9 @@ def _collect_experiment_setup(run_dir: Path) -> str:
     for name, text in sorted(code.items(), key=lambda item: len(item[1])):
         if room <= 0:
             break
-        blocks.append(f"### {name}\n```python\n{text[:room]}\n```")
+        blocks.append(
+            f"### {name}\n```{'julia' if name.endswith('.jl') else 'python'}\n{text[:room]}\n```"
+        )
         room -= len(text)
     if len(output) > 3000:
         output = output[:2000] + "\n[...]\n" + output[-1000:]

@@ -9,18 +9,18 @@ condition_terminology:
   input: quantum system
   metric: energy / fidelity
 typical_file_structure:
-  config.py: "System parameters (potential, basis, grid)"
-  system.py: "Quantum system definition"
-  solver.py: "Solver implementation"
-  main.py: "Entry point: setup → solve → analyze → report"
-entry_point: main.py
-core_libraries: [numpy, scipy, matplotlib]
+  config.jl: "System parameters (potential, basis, grid)"
+  system.jl: "Quantum system definition"
+  solver.jl: "Solver implementation"
+  main.jl: "Entry point: setup → solve → analyze → report"
+entry_point: main.jl
+core_libraries: [LinearAlgebra, Random, Statistics, Printf]
 docker_image: researchclaw/sandbox-physics:latest
 gpu_required: false
-pip_packages: [numpy, scipy, matplotlib]
+pip_packages: []
 metric_types: [scalar, convergence]
 standard_baselines: [Exact diagonalization, Variational method, Perturbation theory]
 evaluation_protocol: "Compare methods on standard quantum systems. Report energy accuracy, fidelity."
 statistical_tests: [relative_error, convergence_order_fit]
-github_search_terms: [quantum mechanics python, schrodinger equation solver]
+github_search_terms: [quantum mechanics julia, schrodinger equation solver]
 paper_keywords: [quantum mechanics, Schrodinger equation]

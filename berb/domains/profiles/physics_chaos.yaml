@@ -11,27 +11,20 @@ condition_terminology:
   metric: chaos indicator or error
 
 typical_file_structure:
-  config.py: "Parameters (energy, perturbation, timestep, grid of initial conditions)"
-  system.py: "Equations of motion or map, with the variational equations or tangent map"
-  integrator.py: "Symplectic integrator or map iteration"
-  indicators.py: "Chaos indicators (Lyapunov exponents, SALI, GALI, FLI)"
-  main.py: "Entry point: setup → integrate → classify orbits → report"
+  config.jl: "Parameters (energy, perturbation, timestep, grid of initial conditions)"
+  system.jl: "Equations of motion or map, with the variational equations or tangent map"
+  integrator.jl: "Symplectic integrator or map iteration"
+  indicators.jl: "Chaos indicators (Lyapunov exponents, SALI, GALI, FLI)"
+  main.jl: "Entry point: setup → integrate → classify orbits → report"
 
-entry_point: main.py
+entry_point: main.jl
 
-core_libraries:
-  - numpy
-  - scipy
-  - matplotlib
+core_libraries: [LinearAlgebra, Random, Statistics, Printf]
 
 docker_image: researchclaw/sandbox-physics:latest
 gpu_required: false
 
-pip_packages:
-  - numpy
-  - scipy
-  - matplotlib
-  - scikit-learn
+pip_packages: []
 
 metric_types:
   - scalar
@@ -58,10 +51,10 @@ figure_types:
   - indicator_time_evolution
 
 github_search_terms:
-  - lyapunov exponent python
-  - symplectic integrator python
-  - standard map chaos numpy
-  - rebound n-body python
+  - lyapunov exponent julia
+  - symplectic integrator julia
+  - standard map chaos julia
+  - rebound n-body julia
 
 paper_keywords:
   - Hamiltonian system
@@ -72,7 +65,7 @@ paper_keywords:
 
 compute_budget_guidance: |
   Time budget considerations for dynamical systems:
-  - Iterate all initial conditions together as numpy arrays, not one orbit at a time
+  - Iterate all initial conditions together in preallocated arrays, orbits in parallel with Threads.@threads
   - Maps are far cheaper than flows; use them first to test an idea
   - Time a small grid first, then choose grid size and integration time to fit the budget
   - Chaotic orbits near regular regions can stay there for a long time; spend budget on time before grid size
@@ -89,7 +82,6 @@ code_generation_hints: |
   2. Evolve deviation vectors with the variational equations or the tangent map, and renormalize them
   3. Validate before the main run: the standard map's maximal Lyapunov exponent approaches ln(K/2) for large K
   4. Use the same initial conditions for every method
-  5. Output all results to results.json
   6. If the method is machine learning: train on orbits you integrate yourself, and split them by
      initial condition, never by time step of the same orbit
   7. Compare a learned method with a classical indicator at the same computing cost, training included

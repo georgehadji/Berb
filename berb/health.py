@@ -19,6 +19,7 @@ from typing import Any, cast
 import yaml
 
 from berb.config import RCConfig, validate_config
+from berb.experiment.julia import INSTALL_HELP
 
 logger = logging.getLogger(__name__)
 
@@ -507,6 +508,18 @@ def check_sandbox_python(python_path: str) -> CheckResult:
     )
 
 
+def check_julia() -> CheckResult:
+    path = shutil.which("julia")
+    if path is None:
+        return CheckResult(
+            name="julia",
+            status="warn",
+            detail="Not found; physics and mathematics experiments are written in Julia",
+            fix=INSTALL_HELP,
+        )
+    return CheckResult(name="julia", status="pass", detail=f"Julia found: {path}")
+
+
 def check_matplotlib() -> CheckResult:
     try:
         _ = importlib.import_module("matplotlib")
@@ -699,6 +712,7 @@ def run_doctor(config_path: str | Path) -> DoctorReport:
         checks.append(check_api_key_valid(base_url, api_key))
         checks.append(check_model_chain(base_url, api_key, model, fallback_models))
     checks.append(check_sandbox_python(sandbox_python_path))
+    checks.append(check_julia())
     checks.append(check_matplotlib())
     checks.append(check_experiment_mode(experiment_mode))
 
