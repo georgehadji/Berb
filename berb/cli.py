@@ -919,6 +919,7 @@ def _check_topics(
             s2_api_key=config.llm.s2_api_key,
             perplexity_top_up=web,
             perplexity_api_key=web_key,
+            required_source="openalex",
         ),
         search_journals=partial(
             search_openalex, limit=30, year_min=year_min, year_max=until, raise_on_failure=True

@@ -8,7 +8,8 @@ cutoff (already done?) and after it (published later?).
 
 It calls paid models. Before each call it stops if the money spent so far comes
 within a reserve of --max-cost. Replies are saved, so a second run with the same
---output continues without paying for them again.
+--output continues without paying for them again. It keeps the topics of the first
+run and checks them anew, so only checks whose search now finds other papers cost money.
 
 blind.md holds all topics in mixed order, to be rated without knowing their
 origin. key.json says which is which.
@@ -28,7 +29,14 @@ from typing import Any
 
 from berb.config import RCConfig
 from berb.literature.models import Paper
-from berb.literature.novelty import NoveltyReport, Overlap, _ask_json, _entries, check_novelty
+from berb.literature.novelty import (
+    NoveltyReport,
+    Overlap,
+    _ask_json,
+    _entries,
+    _extract_json_object,
+    check_novelty,
+)
 from berb.literature.openalex_client import search_openalex
 from berb.literature.search import search_papers, search_papers_multi_query
 from berb.llm import create_llm_client
@@ -98,7 +106,7 @@ class Models:
 
         def ask(prompt: str) -> str:
             key = hashlib.sha256(f"{model}\n{prompt}".encode()).hexdigest()
-            if key not in self._replies:
+            if not _is_json(self._replies.get(key, "")):
                 self._check_budget()
                 messages = [{"role": "user", "content": prompt}]
                 reply = self._llm.chat(messages, model=model, max_tokens=8192, json_mode=True)
@@ -115,6 +123,11 @@ class Models:
         documents = [f"{p.title}. {p.abstract}"[:2000] for p in papers]
         order = try_rerank(getattr(self._llm, "config", None), claim, documents)
         return papers if order is None else [papers[i] for i in order]
+
+
+def _is_json(reply: str) -> bool:
+    """False for a saved reply that is worth paying for again."""
+    return _extract_json_object(reply) is not None
 
 
 def _load(path: Path, default: Any) -> Any:
@@ -138,6 +151,7 @@ def check(
             year_max=until,
             s2_api_key=config.llm.s2_api_key,
             perplexity_top_up=False,
+            required_source="openalex",
         )
         return [p for p in papers if p.year > after and (not until or 0 < p.year <= until)]
 
@@ -186,28 +200,13 @@ def control_topics(
     return [replace(t, gaps=()) for t in topics if t][:count]
 
 
-def main(argv: list[str] | None = None) -> int:
-    """Run the back-test and write its files."""
-    parser = argparse.ArgumentParser(description="Back-test the topic finder (paid calls)")
-    parser.add_argument("--config", "-c", required=True)
-    parser.add_argument("--output", "-o", required=True)
-    parser.add_argument("--max-cost", type=float, required=True, help="Dollars, all runs together")
-    parser.add_argument("--cutoff", type=int, default=2024)
-    parser.add_argument("--count", type=int, default=8, help="Topics in each set")
-    parser.add_argument("--calibration", type=int, default=4, help="Published papers to check")
-    parser.add_argument("--max-hours", type=float, default=24)
-    parser.add_argument("--fields", nargs="+", default=list(FIELDS))
-    args = parser.parse_args(argv)
-
-    config = RCConfig.load(Path(args.config), check_paths=False)
-    out = Path(args.output)
-    out.mkdir(parents=True, exist_ok=True)
-    models = Models(config, out, args.max_cost)
-
-    calibration = calibrate(models, config, args.cutoff, args.calibration)
-    _save(out / "calibration.json", calibration)
-    print(f"Calibration done, ${models.spent:.2f} spent")
-
+def _propose(
+    models: Models, config: RCConfig, out: Path, args: argparse.Namespace
+) -> list[tuple[str, dict[str, Any]]]:
+    """Both sets of topics, each with its origin."""
+    earlier = _load(out / "results.json", [])
+    if earlier:
+        return [(r["origin"], r["topic"]) for r in earlier]
     found = find_topics(
         args.fields,
         search=lambda field: search_papers(
@@ -226,24 +225,54 @@ def main(argv: list[str] | None = None) -> int:
     _save(out / "berb_topics.json", found.to_dict())
     control = control_topics(args.fields, args.count, args.max_hours, models.asker("reasoning"))
     print(f"{len(found.topics)} topics from Berb, {len(control)} from the model alone")
+    return [("berb", t.to_dict()) for t in found.topics] + [
+        ("control", t.to_dict()) for t in control
+    ]
+
+
+def main(argv: list[str] | None = None) -> int:
+    """Run the back-test and write its files."""
+    parser = argparse.ArgumentParser(description="Back-test the topic finder (paid calls)")
+    parser.add_argument("--config", "-c", required=True)
+    parser.add_argument("--output", "-o", required=True)
+    parser.add_argument("--max-cost", type=float, required=True, help="Dollars, all runs together")
+    parser.add_argument("--cutoff", type=int, default=2024)
+    parser.add_argument("--count", type=int, default=8, help="Topics in each set")
+    parser.add_argument("--calibration", type=int, default=4, help="Published papers to check")
+    parser.add_argument("--max-hours", type=float, default=24)
+    parser.add_argument("--fields", nargs="+", default=list(FIELDS))
+    args = parser.parse_args(argv)
+
+    config = RCConfig.load(Path(args.config), check_paths=False)
+    out = Path(args.output)
+    out.mkdir(parents=True, exist_ok=True)
+    models = Models(config, out, args.max_cost)
+
+    if not (out / "calibration.json").exists():
+        rows = calibrate(models, config, args.cutoff, args.calibration)
+        _save(out / "calibration.json", rows)
+        print(f"Calibration done, ${models.spent:.2f} spent")
+
+    if not (out / "topics.json").exists():
+        _save(out / "topics.json", _propose(models, config, out, args))
+    proposed = _load(out / "topics.json", [])
 
     rows = []
-    for origin, topics in (("berb", found.topics), ("control", control)):
-        for topic in topics:
-            text = f"{topic.question} {topic.prediction}"
-            before = check(models, config, topic.title, text, until=args.cutoff)
-            later = check(models, config, topic.title, text, after=args.cutoff)
-            rows.append(
-                {
-                    "origin": origin,
-                    "topic": topic.to_dict(),
-                    "until_cutoff": _overlap(before),
-                    "after_cutoff": _overlap(later),
-                    "before": before.to_dict(),
-                    "later": later.to_dict(),
-                }
-            )
-            _save(out / "results.json", rows)
+    for origin, topic in proposed:
+        text = f"{topic['question']} {topic['prediction']}"
+        before = check(models, config, topic["title"], text, until=args.cutoff)
+        later = check(models, config, topic["title"], text, after=args.cutoff)
+        rows.append(
+            {
+                "origin": origin,
+                "topic": topic,
+                "until_cutoff": _overlap(before),
+                "after_cutoff": _overlap(later),
+                "before": before.to_dict(),
+                "later": later.to_dict(),
+            }
+        )
+        _save(out / "results.json", rows)
 
     order = list(range(len(rows)))
     random.Random(args.cutoff).shuffle(order)

@@ -93,3 +93,18 @@ def test_second_run_pays_for_nothing_it_already_has(model, tmp_path):
     backtest.main(_args(tmp_path, "10"))
     assert model.calls == 0
     assert json.loads((tmp_path / "cost.json").read_text("utf-8"))["usd"] == pytest.approx(spent)
+
+
+def test_second_run_keeps_the_topics_and_asks_again_after_a_broken_reply(model, tmp_path):
+    backtest.main(_args(tmp_path, "10"))
+    (tmp_path / "topics.json").unlink()  # as written by the first version of the script
+    titles = [r["topic"]["title"] for r in json.loads((tmp_path / "results.json").read_text())]
+    replies = json.loads((tmp_path / "replies.json").read_text("utf-8"))
+    (tmp_path / "replies.json").write_text(json.dumps({**replies, list(replies)[-1]: ""}))
+    model.calls = 0
+
+    backtest.main(_args(tmp_path, "10"))
+    assert model.calls == 1
+    assert titles == [
+        r["topic"]["title"] for r in json.loads((tmp_path / "results.json").read_text())
+    ]
