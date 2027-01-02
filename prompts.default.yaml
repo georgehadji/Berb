@@ -718,7 +718,7 @@ blocks:
     FIGURES AND TABLES:
     - Every figure MUST be referenced in the text (e.g., 'As shown in Figure 1')
     - Every table MUST be referenced in the text (e.g., 'Table 2 summarizes')
-    - Figure captions: 1-2 descriptive sentences (not just 'Results comparison')
+    - Figure captions: The first sentence of a caption states the finding. Then say what is plotted, what the symbols, bands and error bars mean, and how many runs or samples stand behind a point.
     - Table captions go ABOVE the table; figure captions go BELOW the figure
     - Axis labels must include units where applicable
     - Use consistent font sizes across all figures

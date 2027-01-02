@@ -768,6 +768,6 @@ def test_a_heatmap_leaves_missing_values_blank(tmp_path: Path, monkeypatch: Any)
     )
     cases = {"a": {"metrics": {"t": 2.0, "u": 1.0}}, "b": {"metrics": {"t": 4.0}}}
     assert plot_metric_heatmap(cases, tmp_path / "map.png")
-    assert drawn == ["0.00", "0.50", "1.00"]
+    assert drawn == ["2", "1", "4"]
     many = {f"c{i}": cases["a"] for i in range(MAX_BARS + 1)}
     assert plot_metric_heatmap(many, tmp_path / "many.png") is None

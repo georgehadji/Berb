@@ -1332,13 +1332,15 @@ def _execute_export_publish(
             # Copy FigureAgent charts from stage-14 (any version)
             _fa_charts_found = False
             for _fa_dir in sorted(run_dir.glob("stage-14*/charts"), key=_stage_rank, reverse=True):
-                _fa_pngs = list(_fa_dir.glob("fig_*.png"))
+                _fa_pngs = list(_fa_dir.glob("*.png"))
                 if _fa_pngs:
                     import shutil
 
                     for _fa_png in _fa_pngs:
                         dest = chart_dir / _fa_png.name
                         shutil.copy2(_fa_png, dest)
+                        if _fa_png.with_suffix(".pdf").exists():
+                            shutil.copy2(_fa_png.with_suffix(".pdf"), dest.with_suffix(".pdf"))
                         charts.append(dest)
                     _fa_charts_found = True
                     logger.info(
@@ -1376,12 +1378,14 @@ def _execute_export_publish(
         try:
             tex_path = stage_dir / "paper.tex"
             if tex_path.exists():
-                from berb.templates.compiler import remove_missing_figures
+                from berb.templates.compiler import remove_missing_figures, use_vector_figures
 
                 _tex_text = tex_path.read_text(encoding="utf-8")
                 _fixed_tex, _removed_figs = remove_missing_figures(_tex_text, stage_dir)
-                if _removed_figs:
+                _fixed_tex = use_vector_figures(_fixed_tex, stage_dir)
+                if _fixed_tex != _tex_text:
                     tex_path.write_text(_fixed_tex, encoding="utf-8")
+                if _removed_figs:
                     logger.warning(
                         "Stage 22: Removed %d figure block(s) with missing images: %s",
                         len(_removed_figs),

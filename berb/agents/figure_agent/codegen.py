@@ -19,16 +19,22 @@ from pathlib import Path
 from typing import Any
 
 from berb.agents.base import AgentStepResult, BaseAgent
-from berb.agents.figure_agent.style_config import TIMING_TERMS, get_style_preamble, is_result_metric
+from berb.agents.figure_agent.style_config import (
+    DEFAULT_FIGURE_HEIGHT,
+    FIGURE_RULES,
+    FIGURE_WIDTH,
+    MAX_BARS,
+    SENIOR_ROLE,
+    get_style_preamble,
+    is_result_metric,
+    metric_value,
+)
 from berb.utils.sanitize import sanitize_figure_id
 from berb.utils.thinking_tags import strip_thinking_tags
 
 logger = logging.getLogger(__name__)
 
-
-def _esc(s: str) -> str:
-    """Escape curly braces in user-provided strings for str.format()."""
-    return s.replace("{", "{{").replace("}", "}}")
+MAX_NAMES = 200  # condition names shown to the model
 
 
 # ---------------------------------------------------------------------------
@@ -88,318 +94,46 @@ def _humanize_label(raw: str) -> str:
 # Built-in chart templates
 # ---------------------------------------------------------------------------
 
-_TEMPLATE_BAR_COMPARISON = """
-{style_preamble}
-
-# Data
+# A template is the data and one call, so a figure can be redrawn or restyled by hand.
+_CALLS = {
+    "comparison": """
 conditions = {conditions}
 values = {values}
 ci_low = {ci_low}
 ci_high = {ci_high}
 
-# Plot
-fig, ax = plt.subplots(figsize=({width}, {height}), constrained_layout=True)
-x = np.arange(len(conditions))
-bar_colors = [COLORS[i % len(COLORS)] for i in range(len(conditions))]
-
-yerr_lo = [max(0, v - lo) for v, lo in zip(values, ci_low)]
-yerr_hi = [max(0, hi - v) for v, hi in zip(values, ci_high)]
-
-bars = ax.bar(x, values, color=bar_colors, alpha=0.85, edgecolor="white", linewidth=0.5)
-ax.errorbar(x, values, yerr=[yerr_lo, yerr_hi],
-            fmt="none", ecolor="#333", capsize=4, capthick=1.2, linewidth=1.2)
-
-# Value labels
-offset = max(yerr_hi) * 0.08 if yerr_hi and max(yerr_hi) > 0 else max(values) * 0.02
-for i, v in enumerate(values):
-    ax.text(i, v + offset, f"{{v:.4f}}", ha="center", va="bottom", fontweight="bold")
-
-ax.set_xlabel("{x_label}")
-ax.set_ylabel("{y_label}")
-ax.set_title("{title}")
-ax.set_xticks(x)
-ax.set_xticklabels([c.replace("_", " ") for c in conditions], rotation=25, ha="right")
-ax.grid(True, axis="y", alpha=0.3)
-ax.set_axisbelow(True)
-fig.savefig("{output_path}")
-plt.close(fig)
-print(f"Saved: {output_path}")
-"""
-
-_TEMPLATE_GROUPED_BAR = """
-{style_preamble}
-
-# Data: conditions x metrics
+fig = figure_kit.comparison(conditions, values, ci_low, ci_high, quantity={quantity}, width={width})
+""",
+    "small_multiples": """
 conditions = {conditions}
-metric_names = {metric_names}
-# data_matrix[i][j] = value for condition i, metric j
-data_matrix = {data_matrix}
+metrics = {metrics}
+table = {table}
 
-# Plot
-n_groups = len(conditions)
-n_bars = len(metric_names)
-fig, ax = plt.subplots(figsize=({width}, {height}), constrained_layout=True)
-x = np.arange(n_groups)
-bar_width = 0.8 / n_bars
+fig = figure_kit.small_multiples(conditions, metrics, table, width={width})
+""",
+    "heatmap": """
+conditions = {conditions}
+metrics = {metrics}
+table = {table}
 
-for j, metric in enumerate(metric_names):
-    offset = (j - n_bars / 2 + 0.5) * bar_width
-    vals = [data_matrix[i][j] for i in range(n_groups)]
-    ax.bar(x + offset, vals, bar_width, label=metric.replace("_", " "),
-           color=COLORS[j % len(COLORS)], alpha=0.85, edgecolor="white", linewidth=0.5)
-
-ax.set_xlabel("{x_label}")
-ax.set_ylabel("{y_label}")
-ax.set_title("{title}")
-ax.set_xticks(x)
-ax.set_xticklabels([c.replace("_", " ") for c in conditions], rotation=25, ha="right")
-ax.legend(loc="upper left", bbox_to_anchor=(0, 1), framealpha=0.9, edgecolor="gray")
-ax.grid(True, axis="y", alpha=0.3)
-ax.set_axisbelow(True)
-fig.savefig("{output_path}")
-plt.close(fig)
-print(f"Saved: {output_path}")
-"""
-
-_TEMPLATE_TRAINING_CURVE = """
-{style_preamble}
-
-# Data: each series is (label, epochs, values, [optional std])
-series_data = {series_data}
-
-fig, ax = plt.subplots(figsize=({width}, {height}), constrained_layout=True)
-
-for idx, series in enumerate(series_data):
-    label = series["label"]
-    epochs = series["epochs"]
-    values = series["values"]
-    color = COLORS[idx % len(COLORS)]
-    ls = LINE_STYLES[idx % len(LINE_STYLES)]
-    marker = MARKERS[idx % len(MARKERS)]
-
-    ax.plot(epochs, values, linestyle=ls, color=color, linewidth=1.5,
-            marker=marker, markersize=4, markevery=max(1, len(epochs)//10),
-            label=label.replace("_", " "))
-
-    if "std" in series and series["std"]:
-        std = series["std"]
-        lower = [v - s for v, s in zip(values, std)]
-        upper = [v + s for v, s in zip(values, std)]
-        ax.fill_between(epochs, lower, upper, alpha=0.15, color=color)
-
-ax.set_xlabel("{x_label}")
-ax.set_ylabel("{y_label}")
-ax.set_title("{title}")
-ax.legend(loc="best", framealpha=0.9, edgecolor="gray")
-ax.grid(True, alpha=0.3)
-fig.savefig("{output_path}")
-plt.close(fig)
-print(f"Saved: {output_path}")
-"""
-
-_TEMPLATE_HEATMAP = """
-{style_preamble}
-
-# Data
-row_labels = {row_labels}
-col_labels = {col_labels}
-data = np.array({data_matrix})
-
-fig, ax = plt.subplots(figsize=({width}, {height}), constrained_layout=True)
-im = ax.imshow(data, cmap="cividis", aspect="auto")
-
-ax.set_xticks(np.arange(len(col_labels)))
-ax.set_yticks(np.arange(len(row_labels)))
-ax.set_xticklabels(col_labels, rotation=45, ha="right")
-ax.set_yticklabels(row_labels)
-
-# Annotate cells
-for i in range(len(row_labels)):
-    for j in range(len(col_labels)):
-        val = data[i, j]
-        color = "white" if val > (data.max() + data.min()) / 2 else "black"
-        ax.text(j, i, f"{{val:.3f}}", ha="center", va="center", color=color)
-
-ax.set_xlabel("{x_label}")
-ax.set_ylabel("{y_label}")
-ax.set_title("{title}")
-fig.colorbar(im, ax=ax, shrink=0.8)
-fig.savefig("{output_path}")
-plt.close(fig)
-print(f"Saved: {output_path}")
-"""
-
-_TEMPLATE_LINE_MULTI = """
-{style_preamble}
-
-# Data: list of series dicts with label, x, y, [std]
-series_data = {series_data}
-
-fig, ax = plt.subplots(figsize=({width}, {height}), constrained_layout=True)
-
-for idx, series in enumerate(series_data):
-    label = series["label"]
-    x = series["x"]
-    y = series["y"]
-    color = COLORS[idx % len(COLORS)]
-    ls = LINE_STYLES[idx % len(LINE_STYLES)]
-    marker = MARKERS[idx % len(MARKERS)]
-
-    ax.plot(x, y, linestyle=ls, color=color, linewidth=1.5,
-            marker=marker, markersize=4, markevery=max(1, len(x)//8),
-            label=label.replace("_", " "))
-
-    if "std" in series and series["std"]:
-        std = series["std"]
-        lower = [v - s for v, s in zip(y, std)]
-        upper = [v + s for v, s in zip(y, std)]
-        ax.fill_between(x, lower, upper, alpha=0.15, color=color)
-
-ax.set_xlabel("{x_label}")
-ax.set_ylabel("{y_label}")
-ax.set_title("{title}")
-ax.legend(loc="best", framealpha=0.9, edgecolor="gray")
-ax.grid(True, alpha=0.3)
-fig.savefig("{output_path}")
-plt.close(fig)
-print(f"Saved: {output_path}")
-"""
-
-_TEMPLATE_SCATTER = """
-{style_preamble}
-
-# Data: list of groups with label, x, y
-groups = {groups}
-
-fig, ax = plt.subplots(figsize=({width}, {height}), constrained_layout=True)
-
-for idx, group in enumerate(groups):
-    label = group["label"]
-    x = group["x"]
-    y = group["y"]
-    color = COLORS[idx % len(COLORS)]
-    marker = MARKERS[idx % len(MARKERS)]
-    ax.scatter(x, y, c=color, marker=marker, s=40, alpha=0.7, label=label.replace("_", " "))
-
-ax.set_xlabel("{x_label}")
-ax.set_ylabel("{y_label}")
-ax.set_title("{title}")
-ax.legend(loc="best", framealpha=0.9, edgecolor="gray")
-ax.grid(True, alpha=0.3)
-fig.savefig("{output_path}")
-plt.close(fig)
-print(f"Saved: {output_path}")
-"""
+fig = figure_kit.heatmap(conditions, metrics, table, width={width})
+""",
+}
 
 _TEMPLATES: dict[str, str] = {
-    "bar_comparison": _TEMPLATE_BAR_COMPARISON,
-    "ablation_grouped": _TEMPLATE_BAR_COMPARISON,  # Same template, different data
-    "grouped_bar": _TEMPLATE_GROUPED_BAR,
-    "training_curve": _TEMPLATE_TRAINING_CURVE,
-    "loss_curve": _TEMPLATE_TRAINING_CURVE,
-    "heatmap": _TEMPLATE_HEATMAP,
-    "confusion_matrix": _TEMPLATE_HEATMAP,
-    "line_multi": _TEMPLATE_LINE_MULTI,
-    "scatter_plot": _TEMPLATE_SCATTER,
+    "bar_comparison": "comparison",
+    "ablation_grouped": "comparison",
+    "grouped_bar": "small_multiples",
+    "heatmap": "heatmap",
 }
 
-# ---------------------------------------------------------------------------
-# LaTeX / PGFPlots templates — for direct LaTeX embedding
-# ---------------------------------------------------------------------------
 
-_LATEX_TEMPLATE_BAR_COMPARISON = r"""
-\begin{{figure}}[htbp]
-\centering
-\begin{{tikzpicture}}
-\begin{{axis}}[
-    ybar,
-    bar width=15pt,
-    width={width}cm,
-    height={height}cm,
-    xlabel={{{x_label}}},
-    ylabel={{{y_label}}},
-    title={{{title}}},
-    symbolic x coords={{{x_coords}}},
-    xtick=data,
-    x tick label style={{rotate=25, anchor=east, font=\small}},
-    ymin=0,
-    nodes near coords,
-    nodes near coords align={{vertical}},
-    every node near coord/.append style={{font=\tiny}},
-    grid=major,
-    grid style={{dashed, gray!30}},
-]
-\addplot[fill=blue!60, draw=blue!80] coordinates {{{coords}}};
-\end{{axis}}
-\end{{tikzpicture}}
-\caption{{{caption}}}
-\label{{fig:{figure_id}}}
-\end{{figure}}
-"""
-
-_LATEX_TEMPLATE_LINE = r"""
-\begin{{figure}}[htbp]
-\centering
-\begin{{tikzpicture}}
-\begin{{axis}}[
-    width={width}cm,
-    height={height}cm,
-    xlabel={{{x_label}}},
-    ylabel={{{y_label}}},
-    title={{{title}}},
-    legend pos=north west,
-    grid=major,
-    grid style={{dashed, gray!30}},
-    cycle list name=color list,
-]
-{plot_commands}
-\end{{axis}}
-\end{{tikzpicture}}
-\caption{{{caption}}}
-\label{{fig:{figure_id}}}
-\end{{figure}}
-"""
-
-_LATEX_TEMPLATE_HEATMAP = r"""
-\begin{{figure}}[htbp]
-\centering
-\begin{{tikzpicture}}
-\begin{{axis}}[
-    colormap/viridis,
-    colorbar,
-    width={width}cm,
-    height={height}cm,
-    xlabel={{{x_label}}},
-    ylabel={{{y_label}}},
-    title={{{title}}},
-    point meta min={meta_min},
-    point meta max={meta_max},
-    xtick={{{xtick}}},
-    ytick={{{ytick}}},
-    xticklabels={{{xticklabels}}},
-    yticklabels={{{yticklabels}}},
-    x tick label style={{rotate=45, anchor=east, font=\small}},
-]
-\addplot[matrix plot*, mesh/cols={cols}, mesh/rows={rows},
-    point meta=explicit] coordinates {{
-{matrix_coords}
-}};
-\end{{axis}}
-\end{{tikzpicture}}
-\caption{{{caption}}}
-\label{{fig:{figure_id}}}
-\end{{figure}}
-"""
-
-_LATEX_TEMPLATES: dict[str, str] = {
-    "bar_comparison": _LATEX_TEMPLATE_BAR_COMPARISON,
-    "ablation_grouped": _LATEX_TEMPLATE_BAR_COMPARISON,
-    "training_curve": _LATEX_TEMPLATE_LINE,
-    "loss_curve": _LATEX_TEMPLATE_LINE,
-    "line_multi": _LATEX_TEMPLATE_LINE,
-    "heatmap": _LATEX_TEMPLATE_HEATMAP,
-    "confusion_matrix": _LATEX_TEMPLATE_HEATMAP,
-}
+def _script(call: str, output_path: str, **data: Any) -> str:
+    body = _CALLS[call].format(**{name: repr(value) for name, value in data.items()})
+    return (
+        f"{get_style_preamble()}\n{body}"
+        f"fig.savefig({output_path!r})\nplt.close(fig)\nprint('Saved:', {output_path!r})\n"
+    )
 
 
 class CodeGenAgent(BaseAgent):
@@ -517,8 +251,6 @@ class CodeGenAgent(BaseAgent):
         else:
             # Forward slashes: "\U" in a Windows path is a syntax error in the script.
             output_path = (Path(output_dir) / f"{figure_id}.png").resolve().as_posix()
-        title = fig_spec.get("title", "")
-        x_label = fig_spec.get("x_label", "")
         y_label = fig_spec.get("y_label", "")
         width_key = fig_spec.get("width", "single_column")
         # BUG-FIX: LLM may return data_source as a plain string (e.g.
@@ -531,32 +263,20 @@ class CodeGenAgent(BaseAgent):
         else:
             data_source = {}
 
-        from berb.agents.figure_agent.style_config import (
-            DEFAULT_FIGURE_HEIGHT,
-            FIGURE_WIDTH,
-        )
-
         width = FIGURE_WIDTH.get(width_key, FIGURE_WIDTH["single_column"])
         height = DEFAULT_FIGURE_HEIGHT
 
         # Try template-based generation first
-        template = _TEMPLATES.get(chart_type)
-        if template and not critic_feedback:
+        if chart_type in _TEMPLATES and not critic_feedback:
             script = self._fill_template(
-                template=template,
                 chart_type=chart_type,
                 data_source=data_source,
                 condition_summaries=condition_summaries,
                 metrics_summary=metrics_summary,
-                experiment_results=experiment_results,
                 metric_key=metric_key,
                 output_path=output_path,
-                title=title,
-                x_label=x_label,
                 y_label=y_label,
                 width=width,
-                height=height,
-                width_key=width_key,
             )
             if script:
                 return script
@@ -573,264 +293,103 @@ class CodeGenAgent(BaseAgent):
             width=width,
             height=height,
             critic_feedback=critic_feedback,
-            width_key=width_key,
         )
 
     def _fill_template(
         self,
         *,
-        template: str,
         chart_type: str,
         data_source: dict[str, Any],
         condition_summaries: dict[str, Any],
         metrics_summary: dict[str, Any],
-        experiment_results: dict[str, Any],
         metric_key: str,
         output_path: str,
-        title: str,
-        x_label: str,
         y_label: str,
         width: float,
-        height: float,
-        width_key: str = "single_column",
     ) -> str:
-        """Fill a template with actual data values."""
-        style_preamble = get_style_preamble(width_key=width_key)
-        source_type = data_source.get("type", "condition_comparison")
-
-        if chart_type in ("bar_comparison", "ablation_grouped"):
-            plotted = str(data_source.get("metric", metric_key)).removesuffix("_mean")
-            if plotted != metric_key.removesuffix("_mean"):
-                # The stored interval belongs to the primary metric.
-                condition_summaries = {
-                    cond: {"metrics": data.get("metrics", {})}
-                    for cond, data in condition_summaries.items()
-                    if isinstance(data, dict)
-                }
-            return self._fill_bar_template(
-                template=template,
-                condition_summaries=condition_summaries,
-                metric_key=data_source.get("metric", metric_key),
-                output_path=output_path,
-                title=title,
-                x_label=x_label,
-                y_label=y_label,
-                width=width,
-                height=height,
-                style_preamble=style_preamble,
+        """Script for a standard chart; empty if the data does not suit it."""
+        summaries = {c: d for c, d in condition_summaries.items() if isinstance(d, dict)}
+        call = _TEMPLATES[chart_type]
+        if call == "comparison":
+            metric = str(data_source.get("metric", metric_key))
+            return self._fill_comparison(
+                summaries, metric, metric_key, output_path=output_path, label=y_label, width=width
             )
 
-        if chart_type == "grouped_bar" and source_type == "multi_metric":
-            # BUG-37: LLM may return nested lists in metrics — flatten to list[str]
-            _raw_metrics = data_source.get("metrics", [])
-            _flat_metrics: list[str] = []
-            for _mi in _raw_metrics if isinstance(_raw_metrics, list) else []:
-                if isinstance(_mi, str):
-                    _flat_metrics.append(_mi)
-                elif isinstance(_mi, list):
-                    _flat_metrics.extend(str(x) for x in _mi)
-                else:
-                    _flat_metrics.append(str(_mi))
-            return self._fill_grouped_bar_template(
-                template=template,
-                condition_summaries=condition_summaries,
-                metrics=_flat_metrics,
-                output_path=output_path,
-                title=title,
-                x_label=x_label,
-                y_label=y_label,
-                width=width,
-                height=height,
-                style_preamble=style_preamble,
-            )
-
-        if chart_type in ("heatmap", "confusion_matrix"):
-            return self._fill_heatmap_template(
-                template=template,
-                condition_summaries=condition_summaries,
-                metrics_summary=metrics_summary,
-                output_path=output_path,
-                title=title,
-                x_label=x_label,
-                y_label=y_label,
-                width=width,
-                height=height,
-                style_preamble=style_preamble,
-            )
-
-        # For other types, fall through to LLM generation
-        return ""
-
-    def _fill_bar_template(
-        self,
-        *,
-        template: str,
-        condition_summaries: dict[str, Any],
-        metric_key: str,
-        output_path: str,
-        title: str,
-        x_label: str,
-        y_label: str,
-        width: float,
-        height: float,
-        style_preamble: str,
-    ) -> str:
-        """Fill bar comparison template with condition data."""
-        conditions: list[str] = []
-        values: list[float] = []
-        ci_low: list[float] = []
-        ci_high: list[float] = []
-
-        for cond, cdata in condition_summaries.items():
-            if not isinstance(cdata, dict):
-                continue
-            metrics = cdata.get("metrics", {})
-            val = metrics.get(f"{metric_key}_mean") or metrics.get(metric_key)
-            if val is None:
-                continue
-            try:
-                fval = float(val)
-            except (ValueError, TypeError):
-                continue
-
-            conditions.append(cond)
-            values.append(fval)
-            ci_low.append(float(cdata.get("ci95_low", fval)))
-            ci_high.append(float(cdata.get("ci95_high", fval)))
-
-        if not conditions:
+        if call == "small_multiples":
+            # BUG-37: the LLM may nest lists in metrics
+            raw = data_source.get("metrics", [])
+            metrics: list[str] = []
+            for item in raw if isinstance(raw, list) else []:
+                metrics.extend(map(str, item if isinstance(item, list) else [item]))
+        else:
+            metrics = [m for m in metrics_summary if is_result_metric(m)]
+        metrics = metrics[: 5 if call == "small_multiples" else 8]
+        if len(metrics) < 2 or not 2 <= len(summaries) <= MAX_BARS:
             return ""
 
-        # Skip degenerate data (all zeros, all identical)
+        # A missing value stays None and is not drawn. Zero would be a false result.
+        table = [
+            [metric_value(d.get("metrics") or {}, m) for m in metrics] for d in summaries.values()
+        ]
+        if _is_degenerate_data([v for row in table for v in row if v is not None]):
+            logger.warning("Skipping degenerate %s: all values are identical or zero", chart_type)
+            return ""
+        return _script(
+            call,
+            output_path,
+            conditions=list(summaries),
+            metrics=metrics,
+            table=table,
+            width=FIGURE_WIDTH["double_column"],
+        )
+
+    def _fill_comparison(
+        self,
+        summaries: dict[str, dict[str, Any]],
+        metric: str,
+        metric_key: str,
+        *,
+        output_path: str,
+        label: str,
+        width: float,
+    ) -> str:
+        """Script that compares one metric over the conditions."""
+        metric = metric.removesuffix("_mean")
+        # The stored interval belongs to the primary metric.
+        has_interval = metric == metric_key.removesuffix("_mean")
+        rows: list[tuple[str, float, float, float]] = []
+        for cond, summary in summaries.items():
+            value = metric_value(summary.get("metrics") or {}, metric)
+            if value is None:
+                continue
+            low = summary.get("ci95_low") if has_interval else None
+            high = summary.get("ci95_high") if has_interval else None
+            rows.append(
+                (
+                    cond,
+                    value,
+                    value if low is None else float(low),
+                    value if high is None else float(high),
+                )
+            )
+        if not rows or len(rows) > MAX_BARS:
+            return ""
+        conditions, values, ci_low, ci_high = (list(column) for column in zip(*rows, strict=True))
         if _is_degenerate_data(values):
-            logger.warning("Skipping degenerate bar chart: all values are identical or zero")
+            logger.warning("Skipping degenerate comparison: all values are identical or zero")
             return ""
-
-        # Humanize empty/raw labels
-        if not y_label or y_label.lower().replace("_", "") in (
-            "primarymetric",
-            "metric",
-        ):
-            y_label = _humanize_label(metric_key)
-        if not x_label:
-            x_label = "Method"
-
-        return template.format(
-            style_preamble=style_preamble,
-            conditions=repr(conditions),
-            values=repr(values),
-            ci_low=repr(ci_low),
-            ci_high=repr(ci_high),
-            output_path=output_path,
-            title=_esc(title),
-            x_label=_esc(x_label),
-            y_label=_esc(y_label),
+        if not label or label.lower().replace("_", "") in ("primarymetric", "metric"):
+            label = _humanize_label(metric)
+        return _script(
+            "comparison",
+            output_path,
+            conditions=conditions,
+            values=values,
+            ci_low=ci_low,
+            ci_high=ci_high,
+            quantity=label,
             width=width,
-            height=height,
-        )
-
-    def _fill_grouped_bar_template(
-        self,
-        *,
-        template: str,
-        condition_summaries: dict[str, Any],
-        metrics: list[str],
-        output_path: str,
-        title: str,
-        x_label: str,
-        y_label: str,
-        width: float,
-        height: float,
-        style_preamble: str,
-    ) -> str:
-        """Fill grouped bar template with multi-metric data."""
-        conditions: list[str] = list(condition_summaries.keys())
-        if not conditions or not metrics:
-            return ""
-
-        data_matrix: list[list[float]] = []
-        for cond in conditions:
-            cdata = condition_summaries.get(cond, {})
-            cmetrics = cdata.get("metrics", {}) if isinstance(cdata, dict) else {}
-            row = []
-            for m in metrics:
-                val = cmetrics.get(f"{m}_mean") or cmetrics.get(m, 0)
-                try:
-                    row.append(float(val))
-                except (ValueError, TypeError):
-                    row.append(0.0)
-            data_matrix.append(row)
-
-        return template.format(
-            style_preamble=style_preamble,
-            conditions=repr(conditions),
-            metric_names=repr(metrics),
-            data_matrix=repr(data_matrix),
-            output_path=output_path,
-            title=_esc(title),
-            x_label=_esc(x_label),
-            y_label=_esc(y_label),
-            width=width,
-            height=height,
-        )
-
-    def _fill_heatmap_template(
-        self,
-        *,
-        template: str,
-        condition_summaries: dict[str, Any],
-        metrics_summary: dict[str, Any],
-        output_path: str,
-        title: str,
-        x_label: str,
-        y_label: str,
-        width: float,
-        height: float,
-        style_preamble: str,
-    ) -> str:
-        """Fill heatmap template — rows=conditions, cols=metrics."""
-        conditions = list(condition_summaries.keys())
-        # Select non-timing metrics
-        metric_names = [m for m in metrics_summary if is_result_metric(m)][:8]
-
-        if not conditions or not metric_names:
-            return ""
-
-        data_matrix: list[list[float]] = []
-        for cond in conditions:
-            cdata = condition_summaries.get(cond, {})
-            cmetrics = cdata.get("metrics", {}) if isinstance(cdata, dict) else {}
-            row = []
-            for m in metric_names:
-                val = cmetrics.get(f"{m}_mean") or cmetrics.get(m, 0)
-                try:
-                    row.append(round(float(val), 4))
-                except (ValueError, TypeError):
-                    row.append(0.0)
-            data_matrix.append(row)
-
-        # Skip degenerate heatmaps (all values identical)
-        all_vals = [v for row in data_matrix for v in row]
-        if _is_degenerate_data(all_vals):
-            logger.warning("Skipping degenerate heatmap: all values are identical or zero")
-            return ""
-
-        # Also skip single-row heatmaps (meaningless)
-        if len(conditions) < 2:
-            logger.warning("Skipping heatmap with only %d row(s)", len(conditions))
-            return ""
-
-        return template.format(
-            style_preamble=style_preamble,
-            row_labels=repr(conditions),
-            col_labels=repr(metric_names),
-            data_matrix=repr(data_matrix),
-            output_path=output_path,
-            title=_esc(title),
-            x_label=_esc(x_label or "Metric"),
-            y_label=_esc(y_label or "Method"),
-            width=max(width, len(metric_names) * 0.8),
-            height=max(height, len(conditions) * 0.6),
         )
 
     # ------------------------------------------------------------------
@@ -850,7 +409,6 @@ class CodeGenAgent(BaseAgent):
         width: float,
         height: float,
         critic_feedback: dict[str, Any] | None,
-        width_key: str = "single_column",
     ) -> str:
         """Generate a plotting script using LLM."""
         if self._output_format == "latex":
@@ -865,57 +423,51 @@ class CodeGenAgent(BaseAgent):
                 critic_feedback=critic_feedback,
             )
 
-        style_preamble = get_style_preamble(width_key=width_key)
+        style_preamble = get_style_preamble()
 
         system_prompt = (
-            "You are an expert scientific visualization programmer. "
-            "Generate a standalone Python script that creates a publication-quality "
-            "matplotlib chart.\n\n"
-            "RULES:\n"
-            "- The script must be completely self-contained (no external imports "
-            "beyond matplotlib, numpy, seaborn)\n"
-            "- All data values must be hardcoded in the script (no file I/O)\n"
-            "- Use the provided style preamble at the top of the script\n"
-            "- Output format: PNG at 300 DPI\n"
-            "- Use colorblind-safe colors from the COLORS list\n"
-            "- Include descriptive axis labels and title\n"
-            "- Use constrained_layout=True in plt.subplots() — do NOT call fig.tight_layout()\n"
-            "- Call fig.savefig() and plt.close(fig) at the end\n"
-            "- Print 'Saved: <path>' after saving\n"
-            "- NEVER embed caption, description, or subtitle text inside the figure "
-            "using fig.text() or ax.text() for long descriptions. "
-            "All captions are added by LaTeX \\caption{}\n"
-            "- Place legends OUTSIDE the data area when possible. "
-            "Use bbox_to_anchor=(1.02, 1) with loc='upper left' for legends "
-            "that would overlap bars or data points\n"
-            "- Do NOT include any <think> or </think> tags\n\n"
-            "Return ONLY the Python script, no explanation."
+            f"{SENIOR_ROLE} Write one standalone Python script that draws the figure with "
+            f"matplotlib.\n\n{FIGURE_RULES}\n\n"
+            "SCRIPT RULES\n"
+            "- Import only matplotlib, numpy, seaborn, the standard library and figure_kit.\n"
+            "- Start with the given preamble. It sets fonts, sizes, colours and layout: do not "
+            "override them, and do not call tight_layout() or pass bbox_inches.\n"
+            "- `figure_kit.data()` returns the measured data as {condition: {'metrics': {name: "
+            "value}, 'ci95_low': ..., 'ci95_high': ...}} for ALL conditions. The prompt shows "
+            "only some. Read the values from it, and take parameters that are part of a "
+            "condition's name from the name. The interval belongs to the primary metric only. "
+            "Read no other file.\n"
+            "- If the data cannot show what the specification asks for, draw what it can show. "
+            "Never make up a value.\n"
+            "- End with fig.savefig(<output path>) and plt.close(fig).\n\n"
+            "Return only the script, without explanation or <think> tags."
         )
 
-        # Build data context (truncated to avoid token overflow)
-        data_context = {
-            "conditions": list(condition_summaries.keys())[:10],
-            "metric_key": metric_key,
+        # A sample is enough: the script reads the full data from figure_kit.data().
+        names = list(condition_summaries)
+        sample = {
+            cond: {
+                "metrics": {
+                    k: v
+                    for k, v in (summary.get("metrics") or {}).items()
+                    if k.startswith(metric_key) or is_result_metric(k)
+                },
+                "ci95_low": summary.get("ci95_low"),
+                "ci95_high": summary.get("ci95_high"),
+            }
+            for cond, summary in list(condition_summaries.items())[:10]
+            if isinstance(summary, dict)
         }
-        # Add condition values
-        for cond, cdata in list(condition_summaries.items())[:10]:
-            if isinstance(cdata, dict):
-                data_context[cond] = {
-                    "metrics": {
-                        k: v
-                        for k, v in (cdata.get("metrics") or {}).items()
-                        if not any(t in k.lower() for t in TIMING_TERMS)
-                    },
-                    "ci95_low": cdata.get("ci95_low"),
-                    "ci95_high": cdata.get("ci95_high"),
-                }
 
         user_prompt = (
-            f"Style preamble (paste at top of script):\n```python\n{style_preamble}\n```\n\n"
+            f"Preamble:\n```python\n{style_preamble}\n```\n\n"
             f"Figure specification:\n{json.dumps(fig_spec, indent=2)}\n\n"
-            f"Experiment data:\n{json.dumps(data_context, indent=2, default=str)}\n\n"
+            f"Primary metric: {metric_key}\n"
+            f"All {len(names)} conditions: {', '.join(names[:MAX_NAMES])}"
+            f"{' ...' if len(names) > MAX_NAMES else ''}\n\n"
+            f"Data of the first {len(sample)}:\n{json.dumps(sample, indent=2, default=str)}\n\n"
             f"Output path: {output_path}\n"
-            f"Figure size: ({width}, {height})\n"
+            f"Figure width: {width} in. Choose the height; {height} in suits one panel.\n"
         )
 
         if critic_feedback:
@@ -933,7 +485,7 @@ class CodeGenAgent(BaseAgent):
         script = self._strip_fences(raw)
 
         # Ensure style preamble is present
-        if "matplotlib" not in script:
+        if "figure_kit" not in script:
             script = style_preamble + "\n\n" + script
 
         return script
@@ -956,17 +508,12 @@ class CodeGenAgent(BaseAgent):
         includes ``\\usepackage{pgfplots}`` and ``\\usepackage{tikz}``.
         """
         system_prompt = (
-            "You are an expert scientific visualization programmer specializing "
-            "in LaTeX/TikZ/PGFPlots.\n\n"
-            "Generate LaTeX code using PGFPlots that creates a publication-quality "
-            "chart suitable for a top-tier AI conference paper.\n\n"
-            "RULES:\n"
+            f"{SENIOR_ROLE} Write LaTeX code that draws the figure with PGFPlots.\n\n"
+            f"{FIGURE_RULES}\n\n"
+            "CODE RULES\n"
             "- Use pgfplots (version ≥ 1.18) with \\pgfplotsset{compat=1.18}\n"
             "- All data values must be hardcoded in the LaTeX source\n"
-            "- Use the colorbrewer palette or viridis colormap\n"
-            "- Include descriptive axis labels and title\n"
             "- Wrap in a figure environment with \\caption and \\label\n"
-            "- Font sizes should match: title 12pt, labels 10pt, ticks 9pt\n"
             "- Width should be \\columnwidth or 0.48\\textwidth for single column\n"
             "- Do NOT include any <think> or </think> tags\n\n"
             "Return ONLY the LaTeX code, no explanation."
@@ -983,7 +530,7 @@ class CodeGenAgent(BaseAgent):
                     "metrics": {
                         k: v
                         for k, v in (cdata.get("metrics") or {}).items()
-                        if not any(t in k.lower() for t in TIMING_TERMS)
+                        if k.startswith(metric_key) or is_result_metric(k)
                     },
                 }
 

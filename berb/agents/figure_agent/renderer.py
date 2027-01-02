@@ -14,14 +14,18 @@ calling deterministic render tools instead of generating pixels directly.
 
 from __future__ import annotations
 
+import json
 import logging
 import os
+import re
+import shutil
 import subprocess
 import sys
 from pathlib import Path
 from typing import Any
 
 from berb.agents.base import AgentStepResult, BaseAgent
+from berb.agents.figure_agent import figure_kit
 from berb.experiment.docker_sandbox import DockerSandbox
 from berb.experiment.sandbox import safe_subprocess_env
 from berb.utils.sanitize import sanitize_figure_id
@@ -36,6 +40,16 @@ def _get_docker_user_id() -> str:
     else:
         # Windows: use default container user
         return "1000:1000"
+
+
+_KIT = "figure_kit.py"
+
+
+def _with_checks(script: str) -> str:
+    """*script*, with every PNG it saves checked and also saved as PDF."""
+    future = re.findall(r"^from __future__ .*$", script, re.MULTILINE)
+    body = re.sub(r"^from __future__ .*\n?", "", script, flags=re.MULTILINE)
+    return "\n".join([*future, "import figure_kit", "", "figure_kit.install()", body])
 
 
 # Minimum acceptable file size (bytes) — filters out corrupt/empty PNGs
@@ -111,6 +125,12 @@ class RendererAgent(BaseAgent):
             output_dir.mkdir(parents=True, exist_ok=True)
             scripts_dir = output_dir / "scripts"
             scripts_dir.mkdir(parents=True, exist_ok=True)
+
+            # The scripts import the kit and read the data from it, here and in the sandbox.
+            shutil.copy2(figure_kit.__file__, scripts_dir / _KIT)
+            (scripts_dir / figure_kit.DATA_FILE).write_text(
+                json.dumps(context.get("condition_summaries", {}), default=str), encoding="utf-8"
+            )
 
             results: list[dict[str, Any]] = []
 
@@ -198,7 +218,12 @@ class RendererAgent(BaseAgent):
                 script_code,
             )
 
-        script_path.write_text(script_code, encoding="utf-8")
+        script_path.write_text(_with_checks(script_code), encoding="utf-8")
+        for stale in (
+            output_dir / output_filename,
+            figure_kit.check_file(output_dir / output_filename),
+        ):
+            stale.unlink(missing_ok=True)  # a failed redraw must not pass as the old one
         result["script_path"] = str(script_path)
 
         # Choose execution backend
@@ -321,6 +346,11 @@ class RendererAgent(BaseAgent):
             "XDG_CONFIG_HOME=/tmp",
             "-v",
             f"{script_path.resolve()}:/workspace/script.py:ro",
+            "-v",
+            f"{(script_path.parent / _KIT).resolve()}:/workspace/{_KIT}:ro",
+            "-v",
+            f"{(script_path.parent / figure_kit.DATA_FILE).resolve()}"
+            f":/workspace/{figure_kit.DATA_FILE}:ro",
             "-v",
             f"{output_dir.resolve()}:/workspace/output:rw",
             "-w",

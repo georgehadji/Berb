@@ -13,6 +13,7 @@ from pathlib import Path
 from typing import Any
 
 from berb.agents.base import AgentStepResult, BaseAgent
+from berb.agents.figure_agent.style_config import CAPTION_RULE
 
 logger = logging.getLogger(__name__)
 
@@ -209,8 +210,7 @@ class IntegratorAgent(BaseAgent):
             )
 
         parts.append(
-            "\nFor each figure referenced, write a descriptive caption and "
-            "discuss what the figure shows in 2-3 sentences.\n"
+            f"\nFor each figure referenced, discuss what it shows in 2-3 sentences. {CAPTION_RULE}\n"
         )
 
         return "\n".join(parts)

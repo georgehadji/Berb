@@ -3,7 +3,8 @@
 Reviews each chart on three dimensions (inspired by PlotGen):
 1. **Numerical accuracy** — verifies plotted values match source data
 2. **Text correctness** — checks labels, legends, captions are accurate
-3. **Visual quality** — LLM-based assessment of academic publication standards
+3. **Visual quality** — checks on the drawn figure, then a model that looks at the image
+   (or reads the script, without a vision model)
 
 Outputs pass/fail per figure with specific fix suggestions.
 """
@@ -11,11 +12,15 @@ Outputs pass/fail per figure with specific fix suggestions.
 from __future__ import annotations
 
 import ast
+import json
 import logging
 import re
+from pathlib import Path
 from typing import Any
 
 from berb.agents.base import AgentStepResult, BaseAgent
+from berb.agents.figure_agent.figure_kit import check_file
+from berb.agents.figure_agent.style_config import FIGURE_RULES, SENIOR_ROLE
 
 logger = logging.getLogger(__name__)
 
@@ -81,9 +86,11 @@ class CriticAgent(BaseAgent):
         llm: Any,
         *,
         strict_mode: bool = False,
+        vision_model: str = "",
     ) -> None:
         super().__init__(llm)
         self._strict = strict_mode
+        self._vision_model = vision_model
 
     # ------------------------------------------------------------------
     # Public API
@@ -201,9 +208,11 @@ class CriticAgent(BaseAgent):
         )
         issues.extend(num_issues)
 
-        # Dimension 2: Text correctness
-        text_issues = self._check_text_correctness(script_code, fig_info)
-        issues.extend(text_issues)
+        # Dimension 2: what figure_kit measured on the drawn figure, else the script's text
+        measured = self._measured_issues(fig_info.get("output_path", ""))
+        issues.extend(
+            self._check_text_correctness(script_code, fig_info) if measured is None else measured
+        )
 
         # Dimension 3: Visual quality (LLM-based)
         quality_issues = self._check_visual_quality(script_code, fig_info)
@@ -211,13 +220,14 @@ class CriticAgent(BaseAgent):
 
         # Dimension 4: Rendered image validation (pixel-level)
         output_path = fig_info.get("output_path", "")
-        if output_path:
+        if output_path and measured is None:  # thin lines on white look blank to it
             pixel_issues = self._check_rendered_image(output_path)
             issues.extend(pixel_issues)
 
-        # Determine pass/fail
-        critical_issues = [i for i in issues if i.get("severity") == "critical"]
-        passed = len(critical_issues) == 0
+        # A critical issue misleads; a major one is ugly or hard to read but true.
+        severities = {i.get("severity") for i in issues}
+        usable = "critical" not in severities
+        passed = usable and "major" not in severities
 
         if self._strict:
             passed = len(issues) == 0
@@ -225,6 +235,7 @@ class CriticAgent(BaseAgent):
         return {
             "figure_id": figure_id,
             "passed": passed,
+            "usable": usable,  # good enough to print if no redraw is better
             "issues": issues,
             "issue_count": len(issues),
         }
@@ -289,6 +300,8 @@ class CriticAgent(BaseAgent):
         unknown = [p for p in plotted if not _is_known(p, known)]
         if plotted:
             wrong = len(unknown) > len(plotted) / 2
+        elif "figure_kit.data(" in script_code:
+            wrong = False  # the script reads the measured values themselves
         else:
             literals = {float(n) for n in re.findall(r"\d+(?:\.\d+)?(?:e[+-]?\d+)?", script_code)}
             wrong = not any(round(n, 4) in expected_values for n in literals)
@@ -306,6 +319,16 @@ class CriticAgent(BaseAgent):
             )
 
         return issues
+
+    @staticmethod
+    def _measured_issues(output_path: str) -> list[dict[str, str]] | None:
+        """The checks figure_kit made while the figure was saved; None if there are none."""
+        if not output_path:
+            return None
+        try:
+            return list(json.loads(check_file(output_path).read_text(encoding="utf-8")))
+        except (OSError, ValueError):
+            return None
 
     # ------------------------------------------------------------------
     # Dimension 2: Text correctness
@@ -325,7 +348,6 @@ class CriticAgent(BaseAgent):
         # Check for axis labels
         has_xlabel = "set_xlabel" in script_code or "xlabel" in script_code
         has_ylabel = "set_ylabel" in script_code or "ylabel" in script_code
-        has_title = "set_title" in script_code or ".title(" in script_code
 
         if not has_xlabel:
             issues.append(
@@ -341,14 +363,6 @@ class CriticAgent(BaseAgent):
                     "type": "text_correctness",
                     "severity": "warning",
                     "message": "Missing y-axis label",
-                }
-            )
-        if not has_title:
-            issues.append(
-                {
-                    "type": "text_correctness",
-                    "severity": "warning",
-                    "message": "Missing chart title",
                 }
             )
 
@@ -383,35 +397,33 @@ class CriticAgent(BaseAgent):
         script_code: str,
         fig_info: dict[str, Any],
     ) -> list[dict[str, str]]:
-        """Use LLM to assess visual quality of the chart code."""
+        """Ask a model to judge the figure: the image if it can see, else the script."""
         if not script_code:
             return []
 
         system_prompt = (
-            "You are an expert reviewer of scientific figures for AI conferences "
-            "(NeurIPS, ICML, ICLR). Review the following matplotlib script and "
-            "identify any quality issues.\n\n"
-            "Check for:\n"
-            "1. DPI setting (should be 300+ for publication)\n"
-            "2. Font sizes (readable when printed: title ≥12pt, labels ≥10pt)\n"
-            "3. Color choices (colorblind-safe, not default matplotlib)\n"
-            "4. Layout (tight_layout or constrained_layout used)\n"
-            "5. Grid and styling (clean, professional)\n"
-            "6. Legend placement (visible, not overlapping data)\n"
-            "7. Data representation (appropriate chart type for the data)\n\n"
+            f"{SENIOR_ROLE} Review one figure before it goes to print.\n\n{FIGURE_RULES}\n\n"
+            "Judge in this order: is the chart right for the question, does the main finding "
+            "stand out, can everything be read at the printed size, is anything misleading.\n"
+            "Severity of an issue:\n"
+            "- critical: the figure is false, misleading or unreadable\n"
+            "- major: it is true but must be drawn again\n"
+            "- warning: a matter of taste\n"
+            "Report only what you can point to, and say how to fix it.\n\n"
             "Return a JSON object with:\n"
-            "- quality_score: 1-10 (10 = publication ready)\n"
-            "- issues: list of objects with 'type', 'severity' ('warning' or 'critical'), 'message'\n"
-            "- If score >= 7 with no critical issues, the figure passes.\n"
+            "- quality_score: 1-10 (8 = a good journal would print it as it is)\n"
+            "- issues: list of objects with 'type', 'severity', 'message'\n"
+        )
+        about = (
+            f"Figure: {fig_info.get('title', 'Unknown')}\n"
+            f"Caption: {fig_info.get('caption', '')}\n\n"
         )
 
-        user_prompt = (
-            f"Chart title: {fig_info.get('title', 'Unknown')}\n"
-            f"Chart caption: {fig_info.get('caption', '')}\n\n"
-            f"Script:\n```python\n{script_code}\n```"
-        )
-
-        result = self._chat_json(system_prompt, user_prompt, max_tokens=2048)
+        result = self._look_at(system_prompt, about, fig_info.get("output_path", ""))
+        if result is None:
+            result = self._chat_json(
+                system_prompt, f"{about}Script:\n```python\n{script_code}\n```", max_tokens=2048
+            )
 
         issues: list[dict[str, str]] = []
         quality_score = result.get("quality_score", 5)
@@ -436,6 +448,31 @@ class CriticAgent(BaseAgent):
             )
 
         return issues
+
+    def _look_at(self, system: str, about: str, output_path: str) -> dict[str, Any] | None:
+        """Review of the image itself; None without a vision model or if the call fails."""
+        if not (self._vision_model and output_path):
+            return None
+        from berb.llm.vision import image_message
+
+        try:
+            message = image_message(f"{about}The printed figure:", [Path(output_path)])
+            with self._stats_lock:
+                self._calls += 1
+            response = self._llm.chat(
+                [message],
+                system=system,
+                model=self._vision_model,
+                max_tokens=2048,
+                temperature=0.0,
+                json_mode=True,
+            )
+        except Exception as exc:  # noqa: BLE001 - the script review still stands in
+            self.logger.warning("Could not show the figure to %s: %s", self._vision_model, exc)
+            return None
+        with self._stats_lock:
+            self._tokens += getattr(response, "total_tokens", 0)
+        return self._parse_json(response.content)
 
     # ------------------------------------------------------------------
     # Dimension 4: Rendered image validation (pixel-level)

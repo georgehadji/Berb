@@ -12,6 +12,7 @@ from pathlib import Path
 from typing import Any
 
 from berb.adapters import AdapterBundle
+from berb.agents.figure_agent.style_config import CAPTION_RULE
 from berb.config import RCConfig, RelatedWorkConfig
 from berb.experiment.julia import read_sources
 from berb.experiment.sandbox import statements_block
@@ -2737,10 +2738,7 @@ def _execute_paper_draft(
             for _cf_name in _chart_files:
                 _label = _cf_name.replace("_", " ").replace(".png", "").title()
                 _chart_block += f"- `charts/{_cf_name}` \u2014 {_label}\n"
-            _chart_block += (
-                "\nFor each figure referenced, write a descriptive caption and "
-                "discuss what the figure shows in 2-3 sentences.\n"
-            )
+            _chart_block += f"\nFor each figure referenced, discuss what it shows in 2-3 sentences. {CAPTION_RULE}\n"
             exp_metrics_instruction += _chart_block
             logger.info(
                 "Stage 17: Injected %d chart references into paper draft prompt",
