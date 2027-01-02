@@ -1445,12 +1445,7 @@ def main(argv: list[str] | None = None) -> int:
         "--output-dir", "-o", help="Output directory for generated files"
     )
     _ = orchestrator_p.add_argument(
-        "--path",
-        default=r"E:\Documents\Vibe-Coding\Ai Orchestrator",
-        help="Path to AI Orchestrator repository",
-    )
-    _ = orchestrator_p.add_argument(
-        "--quiet", action="store_true", help="Suppress progress outputs"
+        "--path", required=True, help="Path to AI Orchestrator repository"
     )
 
     # C1: Multi-project management

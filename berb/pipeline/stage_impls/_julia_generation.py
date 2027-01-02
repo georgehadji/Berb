@@ -21,6 +21,7 @@ from berb.pipeline._helpers import (
     _utcnow_iso,
 )
 from berb.pipeline._io_helpers import _extract_rewrite
+from berb.pipeline.orchestrator_bridge import write_files
 from berb.pipeline.stages import Stage, StageStatus
 
 logger = logging.getLogger(__name__)
@@ -58,6 +59,13 @@ REQUIREMENTS:
 - The whole run has {budget} seconds on one computer, Julia's compilation included. Time a small case
   first, choose sizes from that, and stop cleanly at 80% of the time with what is done.
 - `{metric}` is the primary metric: define it in a comment in main.jl. It is {direction}d.
+"""
+
+_ONE_FILE = """
+THIS TASK: write only `{name}`. Its part: {role}
+The project has exactly these files, written in this order: {names}. You see those already written;
+use their names and signatures as they are. Only main.jl includes the others, in this order, and
+handles `validate`. Reply with the code of `{name}` alone, without a filename block.
 """
 
 _REPAIR = """Fix these problems in the Julia project:
@@ -152,25 +160,48 @@ def generate_julia_project(
             problems = _problems(files, config)
         return files, problems
 
-    reply = ask(
-        _GENERATE.format(
-            topic=topic,
-            hypotheses=_read_prior_artifact(run_dir, "hypotheses.md") or "(in the plan)",
-            plan=exp_plan,
-            structure="\n".join(f"- {f}: {d}" for f, d in profile.typical_file_structure.items()),
-            guidance="\n".join(
-                (
-                    profile.code_generation_hints,
-                    profile.compute_budget_guidance,
-                    profile.dataset_guidance,
-                )
-            ),
-            budget=experiment.time_budget_sec,
-            metric=experiment.metric_key,
-            direction=experiment.metric_direction,
-        )
+    task = _GENERATE.format(
+        topic=topic,
+        hypotheses=_read_prior_artifact(run_dir, "hypotheses.md") or "(in the plan)",
+        plan=exp_plan,
+        structure="\n".join(f"- {f}: {d}" for f, d in profile.typical_file_structure.items()),
+        guidance="\n".join(
+            (
+                profile.code_generation_hints,
+                profile.compute_budget_guidance,
+                profile.dataset_guidance,
+            )
+        ),
+        budget=experiment.time_budget_sec,
+        metric=experiment.metric_key,
+        direction=experiment.metric_direction,
     )
-    files, problems = repaired(_julia_only(_extract_multi_file_blocks(reply)))
+    files: dict[str, str] = {}
+    problems = ""
+    writer = "berb"
+    if experiment.orchestrator.enabled:
+        roles = _julia_only(profile.typical_file_structure)
+        roles[julia.JULIA_MAIN] = roles.pop(julia.JULIA_MAIN, "Entry point")  # last
+        files = write_files(
+            experiment.orchestrator,
+            stage_dir / "orchestrator",
+            description=f"A Julia program for a numerical experiment. Topic: {topic}",
+            success_criteria="The program runs, reproduces a known result and tests the plan.",
+            prompts={
+                name: task
+                + rules
+                + _ONE_FILE.format(name=name, role=role, names=", ".join(f"`{n}`" for n in roles))
+                for name, role in roles.items()
+            },
+        )
+        if files:
+            files, problems = repaired(files)
+        if files and not problems:
+            writer = "AI Orchestrator"
+        else:
+            logger.warning("Stage 10: AI Orchestrator gave no usable project; Berb writes it")
+    if writer == "berb":
+        files, problems = repaired(_julia_only(_extract_multi_file_blocks(ask(task))))
     if problems:
         return failed(
             f"The Julia project still has problems after {_MAX_REPAIRS} repairs: {problems}"
@@ -216,7 +247,7 @@ def generate_julia_project(
 {topic}
 
 ## Project
-Julia, {len(files)} file(s): {", ".join(f"`{f}`" for f in sorted(files))}. Entry point: `main.jl`
+Julia, {len(files)} file(s), first version by {writer}: {", ".join(f"`{f}`" for f in sorted(files))}. Entry point: `main.jl`
 
 ## Outputs
 Lines `condition=<name> seed=<seed> {experiment.metric_key}: <value>` on standard output

@@ -504,6 +504,18 @@ class CodeAgentConfig:
 
 
 @dataclass(frozen=True)
+class OrchestratorConfig:
+    """AI Orchestrator as the first writer of Julia projects (stage 10)."""
+
+    enabled: bool = False
+    path: str = ""  # folder of its repository
+    python: str = ""  # empty = the virtual environment in that folder
+    api_key_env: str = "OPENROUTER_API_KEY"  # the only key it is given
+    budget_usd: float = 0.5  # per project
+    timeout_sec: int = 1800
+
+
+@dataclass(frozen=True)
 class OpenCodeConfig:
     """OpenCode 'Beast Mode' — external AI coding agent for complex experiments.
 
@@ -627,6 +639,7 @@ class ExperimentConfig:
     colab_drive: ColabDriveConfig = field(default_factory=ColabDriveConfig)
     code_agent: CodeAgentConfig = field(default_factory=CodeAgentConfig)
     opencode: OpenCodeConfig = field(default_factory=OpenCodeConfig)
+    orchestrator: OrchestratorConfig = field(default_factory=OrchestratorConfig)
     benchmark_agent: BenchmarkAgentConfig = field(default_factory=BenchmarkAgentConfig)
     figure_agent: FigureAgentConfig = field(default_factory=FigureAgentConfig)
     search: ExperimentSearchConfig = field(default_factory=ExperimentSearchConfig)
@@ -1630,6 +1643,7 @@ def _parse_experiment_config(data: dict[str, Any]) -> ExperimentConfig:
         ),
         code_agent=_parse_code_agent_config(data.get("code_agent") or {}),
         opencode=_parse_opencode_config(data.get("opencode") or {}),
+        orchestrator=_parse_orchestrator_config(data.get("orchestrator") or {}),
         benchmark_agent=_parse_benchmark_agent_config(data.get("benchmark_agent") or {}),
         figure_agent=_parse_figure_agent_config(data.get("figure_agent") or {}),
         search=_parse_search_config(data.get("search") or {}),
@@ -1723,6 +1737,18 @@ def _parse_code_agent_config(data: dict[str, Any]) -> CodeAgentConfig:
         tree_search_max_depth=_safe_int(data.get("tree_search_max_depth"), 2),
         tree_search_eval_timeout_sec=_safe_int(data.get("tree_search_eval_timeout_sec"), 120),
         review_max_rounds=_safe_int(data.get("review_max_rounds"), 2),
+    )
+
+
+def _parse_orchestrator_config(data: dict[str, Any]) -> OrchestratorConfig:
+    default = OrchestratorConfig()
+    return OrchestratorConfig(
+        enabled=bool(data.get("enabled", False)),
+        path=str(data.get("path") or ""),
+        python=str(data.get("python") or ""),
+        api_key_env=str(data.get("api_key_env") or default.api_key_env),
+        budget_usd=_safe_float(data.get("budget_usd"), default.budget_usd),
+        timeout_sec=_safe_int(data.get("timeout_sec"), default.timeout_sec),
     )
 
 
