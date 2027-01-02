@@ -563,6 +563,29 @@ def _collect_experiment_setup(run_dir: Path) -> str:
     )
 
 
+_MAX_RESULT_LINES = 400
+
+
+def _without_short_copies(lines: list[str]) -> list[str]:
+    """*lines* without the copies of a result under a less exact name.
+
+    One printed line `condition=c seed=s m: 1` arrives as `c/s/m`, `c/m`, `m` and the line itself.
+    The short names hold only the last value, and the copies push later results over the limit.
+    """
+    names = {line.strip().rsplit(":", 1)[0].strip() for line in lines}
+    short: set[str] = set()
+    for name in names:
+        parts = name.split("/")
+        if len(parts) >= 3:
+            short |= {f"{parts[0]}/{parts[-1]}", parts[-1]}
+    return [
+        line
+        for line in lines
+        if (name := line.strip().rsplit(":", 1)[0].strip()) not in short
+        and not (name.startswith("condition=") and name.split()[-1] in short)
+    ]
+
+
 def _collect_raw_experiment_metrics(run_dir: Path) -> tuple[str, bool]:
     """Collect raw experiment metric lines from stdout for paper writing.
 
@@ -733,11 +756,13 @@ def _collect_raw_experiment_metrics(run_dir: Path) -> tuple[str, bool]:
             seen.add(line)
             unique.append(line)
 
+    unique = _without_short_copies(unique)
+
     # BUG-29: Reformat raw metric lines into human-readable condition summaries
     # to prevent LLM from pasting raw path-style lines into the paper
     _grouped: dict[str, list[str]] = {}
     _ungrouped: list[str] = []
-    for line in unique[:200]:
+    for line in unique[:_MAX_RESULT_LINES]:
         stripped = line.strip()
         # Match pattern: condition/env/step/metric: value
         parts = stripped.split("/")
@@ -758,7 +783,7 @@ def _collect_raw_experiment_metrics(run_dir: Path) -> tuple[str, bool]:
 
     return (
         f"\n\nACTUAL EXPERIMENT DATA (from {run_count} run(s) — use ONLY these numbers):\n"
-        "```\n" + "\n".join(formatted_lines[:200]) + "\n```\n"
+        "```\n" + "\n".join(formatted_lines) + "\n```\n"
         "CRITICAL: Every number in the Results table MUST come from the data above. "
         "Do NOT round excessively, do NOT invent numbers, do NOT change values. "
         f"The experiment ran {run_count} time(s), and one run can cover several seeds — "

@@ -668,3 +668,23 @@ def test_the_remote_runner_keeps_no_metrics_of_a_crash(tmp_path: Path) -> None:
 
     assert (crash.metrics, crash.kept) == ({}, False)
     assert runner.history.best_result is clean
+
+
+def test_every_result_reaches_the_paper_once(run_dir: Path) -> None:
+    from berb.experiment.sandbox import parse_metrics
+
+    lines = [f"condition=case{i} seed=pooled time: {i}.5" for i in range(300)]
+    runs = run_dir / "stage-12" / "runs"
+    runs.mkdir(parents=True, exist_ok=True)
+    payload = {
+        "status": "completed",
+        "metrics": parse_metrics("\n".join(lines)),
+        "stdout": "\n".join([*lines, "total: 7"]),
+    }
+    (runs / "run-1.json").write_text(json.dumps(payload), encoding="utf-8")
+
+    block, real = rc_executor._collect_raw_experiment_metrics(run_dir)
+    assert real
+    assert block.count("case299") == 2  # the heading and its value
+    assert "pooled/time: 299.5" in block
+    assert "total: 7" in block
