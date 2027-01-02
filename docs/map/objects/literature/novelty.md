@@ -17,7 +17,7 @@ This card was checked with uncommitted edits to `berb/literature/novelty.py`, `b
 
 - The model reads, the code decides. A model copies the sentence that proves each criterion. `_verified_quotes` drops a quote that is not in the title or abstract, and `_overlap` derives the verdict from the quotes that remain.
 - Whole hypotheses have up to several hundred words, so matching them against abstracts found nothing. The check compares one-sentence claims instead.
-- Non-blocking: a crash is logged and stage 8 still succeeds.
+- Non-blocking: a crash is logged and stage 8 still succeeds. A refusal at the spending limit is raised, so that a resumed run checks the hypotheses.
 - Only `full` triggers a rewrite, because `partial` can rest on one criterion that many papers meet.
 
 ## Shape
@@ -46,14 +46,14 @@ Perplexity (`find_web_overlaps`) runs only if `perplexity.enabled`. Its reasons 
 ## Connected to
 
 - **joins:** [[search-cascade]], [[literature-stages]] (candidates input), stage 8.
-- **shares:** `_split_hypotheses` with the falsification critic of stage 8, `try_rerank` with stage 5, and `berb/integrity/anchors.py`, `normalize_text`, with the citation anchors.
+- **shares:** `_split_hypotheses` with the falsification critic of stage 8, `try_rerank` with stage 5, and `berb/integrity/anchors.py`, `normalize_text`, with the citation anchors. It shares `quote_in_text` there and the JSON readers of `berb/utils/model_json.py` with the topic finder.
 - **looks-like-but-is-not:** `novelty_score` in `berb/trends/`, `berb/presets/` and the export stage. Those are unrelated numbers.
 
 ## If you change this
 
 - **Hits:** `tests/test_berb_novelty.py`. The check makes one model call plus one per hypothesis before the critic of stage 8, and up to three more per rewrite, which matters to tests that script the replies.
 - **Hits:** `_split_hypotheses`: the critic replaces the text it returns inside `hypotheses.md`, so the text must stay verbatim. The rewrite of a covered hypothesis relies on the same thing.
-- **Does not hit:** stage success; a failure here never fails stage 8.
+- **Does not hit:** stage success; a failure here never fails stage 8, except at the spending limit.
 
 ## See
 

@@ -19,13 +19,11 @@ from berb.literature.novelty import (
     Match,
     NoveltyReport,
     Overlap,
-    _ask_json,
-    _number,
     _pool,
-    _strings,
     check_novelty,
 )
 from berb.trends.topic_finder import Topic, cite
+from berb.utils.model_json import ask_json, read_number, read_strings
 from berb.utils.sanitize import wrap_untrusted
 
 logger = logging.getLogger(__name__)
@@ -245,19 +243,19 @@ def _assess(
         else "",
     )
     # An empty reply happens, and would throw away a topic that was already paid for.
-    payload = _ask_json(ask, prompt) or _ask_json(ask, prompt)
+    payload = ask_json(ask, prompt) or ask_json(ask, prompt)
     scores: dict[str, tuple[int, str]] = {}
     for name in _SCORES:
         entry = payload.get(name)
-        if isinstance(entry, dict) and (score := _number(entry.get("score"), 5)):
+        if isinstance(entry, dict) and (score := read_number(entry.get("score"), 5)):
             scores[name] = (score, str(entry.get("reason") or "").strip())
     listed = payload.get("related")
     numbers = dict.fromkeys(
-        _number(n, len(papers)) for n in (listed if isinstance(listed, list) else ())
+        read_number(n, len(papers)) for n in (listed if isinstance(listed, list) else ())
     )
     return (
         scores if len(scores) == len(_SCORES) else {},
-        _strings(payload.get("risks")),
+        read_strings(payload.get("risks")),
         [papers[n - 1] for n in numbers if n],
     )
 

@@ -44,6 +44,9 @@ from berb.integrity.findings import CheckId, Finding, Severity
 # re-injected into a future prompt.
 MAX_ANCHOR_VALUE_CHARS: Final = 300
 
+# A shorter "quote" is found in almost any text.
+MIN_QUOTE_CHARS: Final = 20
+
 # Same bound as BibTeX-style cite keys elsewhere in this codebase (see
 # berb/pipeline/stage_impls/_citations.py's cite_key handling). Anchored,
 # every character class bounded — no ReDoS risk.
@@ -110,6 +113,12 @@ def normalize_text(value: str) -> str:
     "Foo  bar" and "foo bar" hash/match identically."""
     normalized = unicodedata.normalize("NFKC", value).casefold()
     return _RE_WHITESPACE.sub(" ", normalized).strip()
+
+
+def quote_in_text(quote: str, text: str) -> bool:
+    """True if *quote* really occurs in *text* and is long enough to prove something."""
+    wanted = normalize_text(quote).strip(" .\"'\u201c\u201d")
+    return len(wanted) >= MIN_QUOTE_CHARS and wanted in normalize_text(text)
 
 
 def _derive_anchor_id(cite_key: str, kind: AnchorKind, normalized_value: str) -> str:

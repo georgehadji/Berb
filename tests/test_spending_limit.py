@@ -156,3 +156,17 @@ async def test_a_run_stops_at_the_limit_and_a_resume_counts_what_was_spent(
     assert ran == [Stage.SEARCH_STRATEGY] * 2 + [Stage.LITERATURE_COLLECT]
     report = json.loads((tmp_path / "cost_report.json").read_text())
     assert report["total_cost_usd"] + report["earlier_cost_usd"] == pytest.approx(1.2)
+
+
+def test_asking_whether_a_step_fits_refuses_nothing() -> None:
+    tracker = CostTracker()
+    assert tracker.can_afford(1000)
+    tracker.set_limit(5, earlier_usd=1)
+    _spend(1, tracker)
+    assert tracker.can_afford(3)
+    assert not tracker.can_afford(3.1)
+    assert not tracker.can_afford(1, keep_usd=2.5)
+    assert not tracker.refused
+    with tracker.reserve(2.5):
+        assert not tracker.can_afford(1)
+    assert tracker.can_afford(1)

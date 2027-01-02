@@ -19,6 +19,7 @@ from typing import TYPE_CHECKING, Any
 from berb.adapters import AdapterBundle
 from berb.config import RCConfig
 from berb.llm.client import LLMClient
+from berb.llm.cost_tracker import SpendingLimitReachedError
 from berb.llm.registry import resolve, routes_by_stage
 from berb.llm.rerank import try_rerank
 from berb.pipeline._domain import is_numerical_study
@@ -87,7 +88,7 @@ def _check_novelty(
 
     Returns the hypotheses document and the names of the files written. If the
     check crashes, the document is unchanged and there are no files, because it
-    must never fail the stage.
+    must never fail the stage. Only a refusal at the spending limit is raised.
     """
     # Later stages read these files: an earlier run's must not outlive its hypotheses.
     for name in _NOVELTY_FILES:
@@ -143,6 +144,8 @@ def _check_novelty(
             json.dumps(report.to_dict(), indent=2, ensure_ascii=False), encoding="utf-8"
         )
         (stage_dir / "closest_work.md").write_text(report.to_markdown(), encoding="utf-8")
+    except SpendingLimitReachedError:
+        raise  # a resumed run must check the hypotheses, not go on without
     except Exception:  # noqa: BLE001
         logger.warning("Novelty check failed (non-blocking)", exc_info=True)
         return hypotheses_md, ()

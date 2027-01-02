@@ -195,6 +195,17 @@ class CostTracker:
                 self._refused or self._earlier_usd + self.total_usd() >= self._limit_usd
             )
 
+    def can_afford(self, most_usd: float, keep_usd: float = 0.0) -> bool:
+        """Whether *most_usd* fits and leaves *keep_usd* for later; ask before an optional step.
+
+        Unlike :meth:`reserve`, a "no" refuses nothing: later calls still go through.
+        """
+        with self._lock:
+            if self._limit_usd <= 0:
+                return True
+            left = self._limit_usd - self._earlier_usd - self.total_usd() - self._reserved_usd
+            return not self._refused and most_usd + keep_usd <= left
+
     @contextmanager
     def reserve(self, most_usd: float) -> Iterator[None]:
         """Hold back what a call may cost at most; refuse the call if that is too much.
