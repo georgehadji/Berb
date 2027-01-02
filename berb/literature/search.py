@@ -311,8 +311,12 @@ def search_papers_multi_query(
     perplexity_domain_filter: list[str] | None = None,
     perplexity_recency_filter: str | None = None,
     perplexity_api_key: str = "",
+    required_source: str = "",
 ) -> list[Paper]:
     """Run multiple queries and return deduplicated union.
+
+    Raises ``RuntimeError`` if *required_source* failed for any query: a caller that
+    concludes something from what is absent must not take an outage for absence.
 
     Adds a delay between queries to respect rate limits.
 
@@ -343,6 +347,8 @@ def search_papers_multi_query(
         )
         all_papers.extend(results)
         logger.info("Query %d/%d %r → %d papers", i + 1, len(queries), q, len(results))
+        if failure_counter.get(required_source):
+            raise RuntimeError(f"{required_source} could not be searched for {q!r}")
 
     deduped = _deduplicate(all_papers)
 

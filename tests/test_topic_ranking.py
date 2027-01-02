@@ -180,6 +180,9 @@ def test_command_checks_topics_up_to_the_cutoff(monkeypatch):
     from berb import cli
 
     calls = {}
+    monkeypatch.setattr(
+        "berb.llm.rerank.try_rerank", lambda config, *_a: calls.update(rerank=config)
+    )
 
     def search(_queries, **options):
         calls["all"] = options
@@ -196,10 +199,17 @@ def test_command_checks_topics_up_to_the_cutoff(monkeypatch):
         llm=SimpleNamespace(s2_api_key="", base_url=""),
     )
     report = cli._check_topics(
-        config, [topic("Arnold diffusion in symplectic maps")], judge(), 2022, 2024, 5
+        config,
+        [topic("Arnold diffusion in symplectic maps")],
+        judge(),
+        2022,
+        2024,
+        5,
+        "client config",
     )
 
     assert report.ranked
     assert calls["all"]["year_max"] == calls["journals"]["year_max"] == 2024
     assert calls["all"]["perplexity_top_up"] is False
+    assert calls["rerank"] == "client config"
     assert calls["journals"]["issns"] == [j.issn for j in DYNAMICS_JOURNALS]
