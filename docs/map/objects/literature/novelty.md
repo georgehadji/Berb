@@ -22,17 +22,18 @@ This card was checked with uncommitted edits to `berb/literature/novelty.py`, `b
 
 ## Shape
 
-1. One model call reduces every hypothesis to a `Claim`: one sentence, 2 to 4 criteria, 2 short queries.
-2. At most 6 queries go through [[search-cascade]] (15 results each). The papers join those already in `candidates.jsonl`.
+1. One model call reduces every hypothesis to a `Claim`: one sentence, 2 to 4 criteria, 6 queries of 2 to 4 words.
+2. At most 18 queries go through [[search-cascade]] (`RESULTS_PER_QUERY` results from each source). arXiv needs every word of a query of up to 4 words, and gets the plain query if that finds nothing. On 9 known papers (2027-01-02), two queries of 4 to 6 words found 2 in OpenAlex and none in arXiv; short ones found 8 in each, but they were written by someone who knew the papers. The papers join those already in `candidates.jsonl`.
 3. Per claim, `berb/literature/closest.py`, `closest_papers` chooses what one model call judges: the 40 papers that the decision model (`berb/llm/decisions.py`) scores highest on the criteria, and the first 20 of `berb/llm/rerank.py`, `try_rerank`. Without the decision model (`models.decisions: false`, too little money, or a failed call) it is the first 40 of the reranker, and without that the first 40 by keywords.
-4. The judge is the `review` model when `models.by_stage` is on, else the model of stage 8. If the review model fails, the stage's model is asked once.
+4. The judge also names the 5 nearest papers that meet no criterion, with how each differs (`NoveltyVerdict.closest`). They never change the verdict.
+5. The judge is the `review` model when `models.by_stage` is on, else the model of stage 8. If the review model fails, the stage's model is asked once.
 
 | Verdict | Meaning |
 |---|---|
 | `full` | One paper has a verified quote for every criterion. |
 | `partial` | A paper has some of them, or the web search names an overlap. |
-| `none` | The search found papers, they were judged, and none meets a criterion. |
-| `unknown` | Not checked: no model, no search result, or a failed or unreadable reply. Never treat it as novel. |
+| `none` | The search found papers, they were judged, and none meets a criterion. Read the closest papers before calling the claim new. |
+| `unknown` | Not checked: no model, no search result, or a failed or unreadable reply, or one that names no paper at all. On 2027-01-02 a model gave that reply for 11 of 11 topics. Never treat it as novel. |
 
 Perplexity (`find_web_overlaps`) runs only if `perplexity.enabled`. Its reasons have no quote to check, so it can never give `full`.
 

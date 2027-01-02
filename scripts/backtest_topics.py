@@ -30,6 +30,7 @@ from berb.config import RCConfig
 from berb.literature.closest import closest_papers
 from berb.literature.models import Paper
 from berb.literature.novelty import (
+    RESULTS_PER_QUERY,
     Claim,
     NoveltyReport,
     Overlap,
@@ -130,7 +131,7 @@ def check(
     def search(queries: list[str]) -> list[Paper]:
         papers = search_papers_multi_query(
             queries,
-            limit_per_query=15,
+            limit_per_query=RESULTS_PER_QUERY,
             year_min=after + 1 if after else 0,
             year_max=until,
             s2_api_key=config.llm.s2_api_key,

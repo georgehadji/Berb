@@ -110,7 +110,7 @@ def _check_novelty(
             ask=None if llm is None else _novelty_judge(llm, config),
             search=lambda queries: search_papers_multi_query(
                 queries,
-                limit_per_query=15,
+                limit_per_query=novelty.RESULTS_PER_QUERY,
                 s2_api_key=config.llm.s2_api_key,
                 perplexity_top_up=web,
                 perplexity_api_key=web_key,

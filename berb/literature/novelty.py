@@ -27,7 +27,11 @@ from berb.utils.sanitize import wrap_untrusted
 
 logger = logging.getLogger(__name__)
 
-_MAX_QUERIES = 6
+# Six short queries found 8 of 9 known papers where two of 4 to 6 words found 2.
+_QUERIES_PER_CLAIM = 6
+_MAX_QUERIES = 18
+# Results to ask of each source per query.
+RESULTS_PER_QUERY = 30
 # Papers the model reads per claim, unless the caller chooses them. Keyword order put a
 # known overlap at 21 and 33.
 JUDGED_PAPERS = 40
@@ -48,7 +52,8 @@ class Overlap(StrEnum):
 _MEANING = {
     Overlap.FULL: "A published paper already covers every part of this claim.",
     Overlap.PARTIAL: "Published papers cover part of this claim.",
-    Overlap.NONE: "None of the papers found covers any part of this claim.",
+    Overlap.NONE: "None of the papers found covers any part of this claim. "
+    "Work that the search missed can still cover it.",
     Overlap.UNKNOWN: "Not checked. Do not describe this claim as novel.",
 }
 
@@ -70,7 +75,7 @@ class Match:
     quotes: Mapping[int, str] = field(default_factory=dict)
     """Criterion number, from 1, to the sentence of the paper that proves it."""
     note: str = ""
-    """The web search's reason. It has no quote that could be checked."""
+    """Without quotes: the web search's reason, or how the paper differs from the claim."""
 
 
 @dataclass(frozen=True)
@@ -82,6 +87,13 @@ class NoveltyVerdict:
     matches: tuple[Match, ...] = ()
     replaces: str = ""
     """The claim of the first version, if that was covered and has been revised."""
+    closest: tuple[Match, ...] = ()
+    """The nearest papers that meet no criterion, with how each differs."""
+
+
+def _cite(paper: Paper) -> str:
+    source = ", ".join(str(x) for x in (paper.year, paper.venue, paper.url) if x)
+    return f"**{paper.title}**" + (f" ({source})" if source else "")
 
 
 @dataclass(frozen=True)
@@ -114,6 +126,7 @@ class NoveltyReport:
                         }
                         for m in v.matches
                     ],
+                    "closest": [{"paper": m.paper.to_dict(), "differs": m.note} for m in v.closest],
                 }
                 for v in self.verdicts
             ],
@@ -134,11 +147,14 @@ class NoveltyReport:
             quoted = [m for m in verdict.matches if m.quotes][:CLOSEST_PAPERS]
             for match in [*quoted, *(m for m in verdict.matches if not m.quotes)]:
                 paper = match.paper
-                source = ", ".join(str(x) for x in (paper.year, paper.venue, paper.url) if x)
-                lines.append(f"\n- **{paper.title}**" + (f" ({source})" if source else ""))
+                lines.append(f"\n- {_cite(paper)}")
                 lines += [f'  - Criterion {n}: "{q}"' for n, q in sorted(match.quotes.items())]
                 if match.note:
                     lines.append(f"  - Web search: {match.note}")
+            if verdict.closest:
+                lines.append("\nClosest papers that meet no criterion:")
+            for match in verdict.closest:
+                lines.append(f"\n- {_cite(match.paper)}\n  - Difference: {match.note}")
         return "\n".join(lines) + "\n"
 
 
@@ -276,7 +292,7 @@ check whether someone has already published it.
 
 Return ONLY this JSON object, with one entry per hypothesis:
 {{"claims": [{{"hypothesis": 1, "claim": "...", "criteria": ["...", "..."], \
-"queries": ["...", "..."]}}]}}
+"queries": ["...", "...", "..."]}}]}}
 
 Rules:
 - "claim": one sentence naming the method, the setting and the expected finding.
@@ -287,8 +303,11 @@ Rules:
 - Give the main finding or comparison its own criterion. Word it without the
   setting or the metric, so that a paper that found the same thing in another
   setting, or measured it another way, meets it.
-- "queries": 2 literature searches of 3 to 6 words, from different angles, using
-  the terms a paper's title would use."""
+- "queries": {queries} literature searches of 2 to 4 words each, in the terms a paper's
+  title would use. A search finds only papers that contain all its words, so never
+  put the whole claim in one. Cover separately: the method, the system or setting,
+  the effect or finding, the older or broader name of the subject, and other words
+  that a neighbouring field uses for the same thing."""
 
 _JUDGE_PROMPT = """Decide which of the papers below have already done this work.
 
@@ -300,7 +319,8 @@ Criteria:
 {papers}
 
 Return ONLY this JSON object:
-{{"papers": [{{"paper": 1, "quotes": {{"2": "..."}}}}]}}
+{{"papers": [{{"paper": 1, "quotes": {{"2": "..."}}}}], \
+"closest": [{{"paper": 4, "differs": "..."}}]}}
 
 Rules:
 - "paper" is the number in square brackets. "quotes" maps the number of each
@@ -310,7 +330,10 @@ Rules:
 - A related topic does not meet a criterion. If the text does not say it, leave
   the criterion out.
 - List only papers that meet at least one criterion: at most 10, those that meet
-  the most criteria first. Return an empty list if there are none."""
+  the most criteria first. Return an empty list if there are none.
+- "closest": the {closest} papers nearest to the claim that are not in "papers", nearest
+  first, even if they are far from it. "differs": one sentence on what the claim adds
+  to that paper. Never leave this list empty."""
 
 _WEB_PROMPT = """Research topic: {topic}
 
@@ -340,7 +363,9 @@ def _extract_claims(
     """One claim per hypothesis; it has no criteria if the model gave none."""
     claims = _unread_claims(hypotheses)
     listing = "\n\n".join(f"### Hypothesis {n}\n{h}" for n, h in enumerate(hypotheses, 1))
-    payload = ask_json(ask, _CLAIM_PROMPT.format(topic=topic, hypotheses=listing))
+    payload = ask_json(
+        ask, _CLAIM_PROMPT.format(topic=topic, hypotheses=listing, queries=_QUERIES_PER_CLAIM)
+    )
     for entry in read_entries(payload, "claims"):
         number = read_number(entry.get("hypothesis"), len(claims))
         text = str(entry.get("claim") or "").strip()
@@ -370,8 +395,12 @@ def _verified_quotes(quotes: object, paper: Paper, criteria: int) -> dict[int, s
 
 def _judge(
     claim: Claim, papers: Sequence[Paper], ask: Callable[[str], str]
-) -> tuple[Match, ...] | None:
-    """The papers that meet a criterion, best first; None if nothing was judged."""
+) -> tuple[tuple[Match, ...], tuple[Match, ...]] | None:
+    """The papers that meet a criterion, best first, and the closest of the others.
+
+    None if nothing was judged. A reply that names no paper at all counts as that: a model
+    that did not read the papers answers the same.
+    """
     listing = "\n\n".join(
         f"[{n}] {p.title}\n{p.abstract[:_ABSTRACT_CHARS] or '(no abstract)'}"
         for n, p in enumerate(papers, 1)
@@ -379,6 +408,7 @@ def _judge(
     payload = ask_json(
         ask,
         _JUDGE_PROMPT.format(
+            closest=CLOSEST_PAPERS,
             claim=claim.text,
             criteria="\n".join(f"{n}. {c}" for n, c in enumerate(claim.criteria, 1)),
             papers=wrap_untrusted(listing, "paper titles and abstracts"),
@@ -395,7 +425,17 @@ def _judge(
         quotes = _verified_quotes(entry.get("quotes"), paper, len(claim.criteria))
         if quotes:
             matches.append(Match(paper, quotes))
-    return tuple(sorted(matches, key=lambda m: -len(m.quotes)))
+    met = {id(m.paper) for m in matches}
+    closest: list[Match] = []
+    for entry in read_entries(payload, "closest"):
+        number = read_number(entry.get("paper"), len(papers))
+        if number and id(papers[number - 1]) not in met:
+            met.add(id(papers[number - 1]))
+            closest.append(Match(papers[number - 1], note=str(entry.get("differs") or "").strip()))
+    if not (matches or closest):
+        logger.warning("Novelty check: the model named no paper, so nothing counts as judged")
+        return None
+    return tuple(sorted(matches, key=lambda m: -len(m.quotes))), tuple(closest[:CLOSEST_PAPERS])
 
 
 def find_web_overlaps(
@@ -493,7 +533,8 @@ def check_novelty(
 
     claims = _extract_claims(topic, hypotheses, ask)
     # One query per claim before any claim gets its second.
-    queries = [c.queries[i] for i in range(2) for c in claims if i < len(c.queries)][:_MAX_QUERIES]
+    rounds = range(_QUERIES_PER_CLAIM)
+    queries = [c.queries[i] for i in rounds for c in claims if i < len(c.queries)][:_MAX_QUERIES]
     found: list[Paper] = []
     if queries:
         try:
@@ -506,6 +547,7 @@ def check_novelty(
     verdicts: list[NoveltyVerdict] = []
     for index, claim in enumerate(claims):
         judged: tuple[Match, ...] | None = None
+        closest: tuple[Match, ...] = ()
         # One criterion is too little to call a claim covered.
         if len(claim.criteria) > 1 and pool:
             keywords = _extract_keywords(claim.text)
@@ -514,10 +556,13 @@ def check_novelty(
                 key=lambda p, kw=keywords: _keyword_coverage(kw, p),
                 reverse=True,
             )
-            judged = _judge(claim, shortlist(claim, by_keyword), ask)
+            if answer := _judge(claim, shortlist(claim, by_keyword), ask):
+                judged, closest = answer
         from_web = web.get(index, ())
         overlap = _overlap(claim, judged, from_web, searched=bool(found))
-        verdicts.append(NoveltyVerdict(claim, overlap, (*(judged or ()), *from_web)))
+        verdicts.append(
+            NoveltyVerdict(claim, overlap, (*(judged or ()), *from_web), closest=closest)
+        )
     return NoveltyReport(topic, tuple(verdicts), tuple(queries), len(found))
 
 

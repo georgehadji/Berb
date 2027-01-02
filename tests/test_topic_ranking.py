@@ -52,7 +52,10 @@ def judge(*, quotes=None, scores=(4, 4, 4), related_numbers=range(1, 61)):
                 | {"risks": ["may take too long"], "related": list(related_numbers)}
             )
         papers = [{"paper": 1, "quotes": quotes}] if quotes else []
-        return json.dumps({"papers": papers, "matches": papers, "overlaps": papers})
+        closest = [{"paper": 1, "differs": "d"}]
+        return json.dumps(
+            {"papers": papers, "matches": papers, "overlaps": papers, "closest": closest}
+        )
 
     return ask
 
