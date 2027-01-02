@@ -5,6 +5,7 @@ from __future__ import annotations
 import json
 import logging
 import re
+from collections.abc import Callable
 from pathlib import Path
 from typing import Any
 
@@ -17,7 +18,8 @@ from berb.agents.benchmark_agent import (
 )
 from berb.config import RCConfig
 from berb.llm.client import LLMClient
-from berb.pipeline._domain import _detect_domain
+from berb.llm.cost_tracker import get_cost_tracker
+from berb.pipeline._domain import _detect_domain, is_numerical_study
 from berb.pipeline._helpers import (
     StageResult,
     _build_context_preamble,
@@ -32,6 +34,7 @@ from berb.pipeline.contracts import StageContract
 from berb.pipeline.registry import register_stage
 from berb.pipeline.stages import Stage, StageStatus
 from berb.prompts import PromptManager
+from berb.reasoning.pre_mortem import find_risks, revise_plan
 
 logger = logging.getLogger(__name__)
 
@@ -144,6 +147,46 @@ def _trim_plan_to_condition_budget(
         logger.info("Stage 9: Trimmed ablations %d → %d", len(ablations), ablation_budget)
 
     return plan
+
+
+# Three calls at their most expensive, and what the stages after the experiment need.
+_CHECKS_COST_AT_MOST_USD = 0.5
+_KEEP_FOR_LATER_STAGES_USD = 2.0
+
+
+def _add_checks(
+    plan: dict[str, Any], hypotheses: str, config: RCConfig, llm: LLMClient
+) -> dict[str, Any]:
+    """Have another model look for what could make the conclusion wrong, and plan its checks.
+
+    Without money or an answer the plan stays as it is.
+    """
+    if not config.experiment.design_checks or not is_numerical_study(config.research.topic):
+        return plan
+    if not get_cost_tracker().can_afford(_CHECKS_COST_AT_MOST_USD, _KEEP_FOR_LATER_STAGES_USD):
+        logger.warning("Stage 9: no checks were added to the plan, to stay within the limit")
+        return plan
+
+    def ask_as(task: str | None, max_tokens: int) -> Callable[[str], str]:
+        return lambda prompt: (
+            _chat_with_prompt(
+                llm, "", prompt, json_mode=True, max_tokens=max_tokens, task=task
+            ).content
+        )
+
+    checks = find_risks(
+        yaml.dump(plan, allow_unicode=True, sort_keys=False),
+        hypotheses,
+        ask=ask_as("review", 4096),
+    )
+    if not checks:
+        logger.warning(
+            "Stage 9: %s; the plan stays as it is",
+            "the reviewer gave no answer" if checks is None else "no risk had a usable check",
+        )
+        return plan
+    logger.info("Stage 9: %d checks fixed: %s", len(checks), ", ".join(c.name for c in checks))
+    return revise_plan(plan, checks, ask=ask_as(None, 16384))
 
 
 @register_stage(
@@ -422,6 +465,9 @@ def _execute_experiment_design(
                         logger.info("Stage 09: Strict YAML retry succeeded.")
                 except yaml.YAMLError:
                     pass
+
+    if plan is not None and llm is not None:  # a real plan, not one of the templates below
+        plan = _add_checks(plan, hypotheses, config, llm)
 
     # BUG-12: Fallback 4 — extract method/baseline names from Stage 8 hypotheses
     if plan is None:

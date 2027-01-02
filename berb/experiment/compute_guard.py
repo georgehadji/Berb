@@ -3,7 +3,7 @@
 This module provides:
 - Experiment cost estimation (GPU hours, API cost, wall-clock time)
 - Budget/time decision logic (run/skip/suggest alternative)
-- Pre-Mortem risk assessment for experiments
+- Risk assessment for experiments by fixed rules
 - Real-time experiment monitoring
 - Early failure detection
 
@@ -267,16 +267,12 @@ class ComputeGuard:
         self,
         estimate: ExperimentCostEstimate,
         experiment_design: dict[str, Any] | None = None,
-        use_pre_mortem: bool = True,
-        llm_client: Any | None = None,
     ) -> tuple[bool, str]:
         """Decide whether experiment should run.
 
         Args:
             estimate: Cost estimate
             experiment_design: Experiment design for risk assessment
-            use_pre_mortem: Whether to use pre-mortem risk assessment
-            llm_client: LLM client for pre-mortem analysis
 
         Returns:
             Tuple of (should_run, reason)
@@ -291,9 +287,8 @@ class ComputeGuard:
         if not affordable:
             return False, reason
 
-        # Pre-mortem risk assessment if enabled
-        if use_pre_mortem and experiment_design and llm_client:
-            risk_assessment = await self._pre_mortem_risk_assessment(experiment_design, llm_client)
+        if experiment_design:
+            risk_assessment = self._analyze_experiment_risks(experiment_design)
 
             if risk_assessment.get("high_risk", False):
                 return (
@@ -302,67 +297,6 @@ class ComputeGuard:
                 )
 
         return True, reason
-
-    async def _pre_mortem_risk_assessment(
-        self,
-        experiment_design: dict[str, Any],
-        llm_client: Any,
-    ) -> dict[str, Any]:
-        """Conduct pre-mortem risk assessment for experiment.
-
-        Uses pre-mortem analysis to identify potential failure modes:
-        1. Failure Narrative - Imagine the experiment failed
-        2. Root Cause Backtrack - What caused the failure?
-        3. Early Warning Signals - What would we see?
-        4. Hardened Redesign - How to prevent failure?
-
-        Args:
-            experiment_design: Experiment design dictionary
-            llm_client: LLM client for analysis
-
-        Returns:
-            Risk assessment dictionary with high_risk flag
-        """
-        from berb.reasoning.pre_mortem import PreMortemMethod
-
-        # Build pre-mortem problem statement
-        f"""Imagine this experiment has failed after consuming 80% of the allocated budget.
-
-Experiment Design:
-- Dataset size: {experiment_design.get("dataset_size", "N/A")}
-- Model: {experiment_design.get("model_size", "N/A")}
-- Epochs: {experiment_design.get("epochs", "N/A")}
-- GPU required: {experiment_design.get("gpu_required", False)}
-- API calls: {experiment_design.get("api_calls", "N/A")}
-
-Write a post-mortem analysis:
-1. What was the primary cause of failure?
-2. What early warning signals appeared in the first 30% of execution?
-3. What decision was the pivot point to failure?
-4. How could this failure have been prevented?
-
-Respond with JSON:
-{{
-    "failure_narrative": "description of how it failed",
-    "root_causes": ["cause1", "cause2"],
-    "early_signals": ["signal1", "signal2"],
-    "pivot_decision": "the decision that led to failure",
-    "risk_level": "low|medium|high",
-    "prevention_strategies": ["strategy1", "strategy2"]
-}}"""
-
-        try:
-            # Use Pre-Mortem method
-            PreMortemMethod(llm_client=llm_client)
-
-            # For now, use simplified analysis (would use full PM framework with LLM)
-            risk_assessment = self._analyze_experiment_risks(experiment_design)
-
-            return risk_assessment
-
-        except Exception as e:
-            logger.warning(f"Pre-mortem analysis failed: {e}")
-            return {"high_risk": False, "primary_risk": "Analysis failed"}
 
     def _analyze_experiment_risks(
         self,

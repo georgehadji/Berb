@@ -38,7 +38,8 @@ from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, Any
 
 if TYPE_CHECKING:
-    from berb.pipeline.contracts import Assumption, Threshold
+    from berb.experiment.checks import Threshold
+    from berb.pipeline.contracts import Assumption
 
 from .base import (
     MethodType,

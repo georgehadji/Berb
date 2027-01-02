@@ -21,6 +21,7 @@ Registration is by import side effect. `berb/pipeline/executor.py` imports every
 - `berb/pipeline/stage_impls/_refinement.py`, `run_refinement_loop` registers no stage. It is the glue for the score-gated revision loop and only `berb/pipeline/stage_impls/_review.py` imports it.
 - An implementation takes `(stage_dir, run_dir, config, adapters, *, llm=None)`, optionally also `prompts`, and returns a `StageResult`. Example: `berb/pipeline/stage_impls/_topic.py`, `_execute_topic_init`.
 - Helpers shared between stages live in `berb/pipeline/_helpers.py` and its sibling `_*_helpers` modules, not in `stage_impls/`.
+- With `experiment.design_checks` on, stage 9 adds a `checks:` list to the plan of a numerical study (`berb/reasoning/pre_mortem.py`); the program prints `check: <name> = <value>`; stage 14 decides each one (`berb/experiment/checks.py`) and writes `checks` to `experiment_summary.json`. `statements_block` shows them to stages 14, 15, 16, 17 and 18.
 - The registry carries `depends_on` and `contract` but nothing reads them at run time; see [[contract]].
 
 ## Connected to

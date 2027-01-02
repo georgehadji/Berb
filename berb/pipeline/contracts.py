@@ -119,26 +119,6 @@ class Assumption:
 
 
 @dataclass(frozen=True)
-class Threshold:
-    """A machine-checkable rejection threshold for a hypothesis.
-
-    Used in ``rejection_conditions`` to define, upfront, what empirical
-    result would refute the hypothesis — addressing the falsifiability
-    requirement from Popperian scientific method.
-    """
-
-    metric_key: str
-    """The metric this threshold applies to (e.g. 'accuracy', 'loss')."""
-
-    comparator: str = "lt"
-    """Comparison operator: 'lt' (less than), 'gt' (greater than),
-    'lte' (≤), 'gte' (≥), 'eq' (==)."""
-
-    value: float = 0.0
-    """The threshold value to compare against."""
-
-
-@dataclass(frozen=True)
 class ExperimentSummary:
     """Typed contract for ``experiment_summary.json`` — Stage 14's primary
     artifact, read back by Stages 17-23 and the iterative-refine/repair

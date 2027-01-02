@@ -312,6 +312,12 @@ class VerifiedRegistry:
             for number in _NUMBER.findall(statement):
                 reg.add_value(float(number), "statements")
 
+        # What the checks fixed in the plan measured, and their limits
+        for check in experiment_summary.get("checks") or []:
+            for field_name in ("value", "limit"):
+                if _is_finite(check.get(field_name)):
+                    reg.add_value(check[field_name], f"checks.{check.get('name')}.{field_name}")
+
         # --- 3. Extract metrics_summary (min/max/mean per key) ---
         for key, stats in experiment_summary.get("metrics_summary", {}).items():
             if key in _INFRA_KEYS:

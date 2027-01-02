@@ -24,7 +24,6 @@ class MethodType(StrEnum):
     """Type of reasoning method."""
 
     MULTI_PERSPECTIVE = "multi_perspective"
-    PRE_MORTEM = "pre_mortem"
     BAYESIAN = "bayesian"
     DEBATE = "debate"
     DIALECTICAL = "dialectical"

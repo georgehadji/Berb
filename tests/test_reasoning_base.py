@@ -21,7 +21,6 @@ class TestMethodType:
     def test_method_type_values(self):
         """Test all method type values are defined."""
         assert MethodType.MULTI_PERSPECTIVE.value == "multi_perspective"
-        assert MethodType.PRE_MORTEM.value == "pre_mortem"
         assert MethodType.BAYESIAN.value == "bayesian"
         assert MethodType.DEBATE.value == "debate"
         assert MethodType.DIALECTICAL.value == "dialectical"
@@ -135,7 +134,7 @@ class TestReasoningResult:
     def test_create_error_result(self):
         """Test creating error result."""
         result = ReasoningResult(
-            method_type=MethodType.PRE_MORTEM,
+            method_type=MethodType.JURY,
             success=False,
             error="Test error message",
         )

@@ -16,6 +16,7 @@ import yaml
 
 from berb.adapters import AdapterBundle
 from berb.config import RCConfig
+from berb.experiment.checks import evaluate, planned_checks, read_values
 from berb.experiment.sandbox import extract_statements, statements_block
 from berb.integrity import check_hypothesis_lock
 from berb.llm.client import LLMClient
@@ -77,18 +78,23 @@ def _empty_conditions(
     return found
 
 
+def _experiment_plan(run_dir: Path) -> dict[str, Any]:
+    """The plan of stage 9, or an empty one if it cannot be read."""
+    try:
+        plan = yaml.safe_load(_read_prior_artifact(run_dir, "exp_plan.yaml") or "")
+    except yaml.YAMLError:
+        logger.warning("exp_plan.yaml is not valid YAML: its baselines and checks are unknown")
+        return {}
+    return plan if isinstance(plan, dict) else {}
+
+
 def _planned_baselines(run_dir: Path, conditions: Iterable[str]) -> list[str]:
     """The conditions that the experiment plan lists as baselines, in plan order."""
 
     def key(name: object) -> str:
         return re.sub(r"[\W_]+", "", str(name)).lower()
 
-    try:
-        plan = yaml.safe_load(_read_prior_artifact(run_dir, "exp_plan.yaml") or "")
-    except yaml.YAMLError:
-        logger.warning("exp_plan.yaml is not valid YAML: its baselines are unknown")
-        return []
-    section = plan.get("baselines") if isinstance(plan, dict) else None
+    section = _experiment_plan(run_dir).get("baselines")
     if not isinstance(section, (list, dict)):
         return []
     names = [b.get("name") if isinstance(b, dict) else b for b in section]
@@ -386,6 +392,7 @@ def _execute_result_analysis(
                         exp_data["runs"] = [exp_data["best_run"]]
                         exp_data["paired_comparisons"] = _extract_paired(_sbx.get("stdout") or "")
                         exp_data["statements"] = extract_statements(_sbx.get("stdout") or "")
+                        exp_data["check_values"] = read_values(_sbx.get("stdout") or "")
                         # Store condition count for accurate reporting
                         exp_data["best_run"]["condition_count"] = len(_conditions)
                         if not context:
@@ -650,6 +657,10 @@ def _execute_result_analysis(
     }
     if exp_data.get("statements"):
         summary_payload["statements"] = exp_data["statements"]
+    if _checks := planned_checks(_experiment_plan(run_dir)):
+        summary_payload["checks"] = [
+            r.to_dict() for r in evaluate(_checks, exp_data.get("check_values") or {})
+        ]
     if _seed_insufficiency_warnings:
         summary_payload["seed_insufficiency_warnings"] = _seed_insufficiency_warnings
     # R13-1: Detect zero-variance across conditions (all conditions identical primary metric)

@@ -5,7 +5,7 @@ throughout the 23-stage research pipeline.
 
 Available Methods:
 - Multi-Perspective: 4 perspectives (constructive, destructive, systemic, minimalist)
-- Pre-Mortem Analysis: Failure identification and hardening
+- Pre-Mortem: checks for an experiment plan (functions, not in the registry)
 - Bayesian Reasoning: Probability-based belief updates
 - Debate: Pro/Con arguments with judge evaluation
 - Dialectical: Thesis/Antithesis/Aufhebung synthesis
@@ -32,7 +32,7 @@ Usage:
     result = await method.execute(context)
 
     # List available methods
-    print(list_reasoners())  # ['multi_perspective', 'pre_mortem', ...]
+    print(list_reasoners())  # ['multi_perspective', ...]
 
 # Author: Georgios-Chrysovalantis Chatzivantsidis
 """
@@ -73,10 +73,8 @@ from berb.reasoning.multi_perspective import (
     PerspectiveType,
 )
 from berb.reasoning.pre_mortem import (
-    EarlySignal,
-    FailureNarrative,
-    PreMortemMethod,
-    RootCause,
+    find_risks,
+    revise_plan,
 )
 from berb.reasoning.registry import (
     ReasonerRegistry,
@@ -122,10 +120,8 @@ __all__ = [
     "PerspectiveCandidate",
     "PerspectiveScore",
     # Pre-Mortem
-    "PreMortemMethod",
-    "FailureNarrative",
-    "RootCause",
-    "EarlySignal",
+    "find_risks",
+    "revise_plan",
     # Bayesian
     "BayesianMethod",
     "Hypothesis",
