@@ -13,7 +13,7 @@ from berb.llm.client import LLMClient, LLMConfig
 from berb.llm.cost_tracker import CostTracker
 from berb.llm.registry import DRAFT_MODEL
 from berb.trends.topic_drafts import Draft, _read, write_drafts
-from berb.trends.topic_finder import draft_topics, find_topics
+from berb.trends.topic_finder import analogous_topics, draft_topics, find_topics
 
 PAPERS = [
     Paper(paper_id=str(n), title=f"{w} in the standard map", abstract="Orbits stick. " * 40)
@@ -165,7 +165,49 @@ def test_the_command_passes_the_number_of_drafts(monkeypatch, tmp_path):
         "output": None,
     }
 
-    cli._suggest_topics(config, ["maps"], SimpleNamespace(**args, drafts=0))
+    cli._suggest_topics(config, ["maps"], SimpleNamespace(**args, drafts=0, analogies=False))
     assert asked == []
-    cli._suggest_topics(config, ["maps"], SimpleNamespace(**args, drafts=7))
+    cli._suggest_topics(config, ["maps"], SimpleNamespace(**args, drafts=7, analogies=True))
     assert asked == [7]
+
+
+ANALOGY = {
+    "field": "ecology",
+    "solved": "Two barriers in series add waiting times.",
+    "mapping": "A patch is a resonance.",
+    "breaks": "Orbits remember their past.",
+}
+
+
+def test_an_analogy_says_what_corresponds_to_what_and_comes_from_elsewhere():
+    entries = [
+        ENTRY | {"analogy": ANALOGY},
+        ENTRY | {"analogy": ANALOGY | {"mapping": ""}},
+        ENTRY | {"analogy": ANALOGY | {"field": "Maps"}},
+        ENTRY,
+    ]
+    (topic,) = analogous_topics(["maps"], lambda _prompt: json.dumps({"topics": entries}))
+
+    assert topic.to_dict()["analogy"] == ANALOGY
+    text = "\n".join(topic.to_lines())
+    assert "nothing checked" in text and "A patch is a resonance." in text
+
+
+def test_analogies_are_asked_for_only_on_request():
+    def propose(prompt):
+        carried = "by analogy" in prompt
+        entry = ENTRY | {"title": "carried" if carried else "own", "analogy": ANALOGY}
+        return json.dumps({"topics": [entry]})
+
+    def titles(**options):
+        report = find_topics(
+            ["maps"],
+            search=lambda _field: PAPERS,
+            read=lambda _prompt: '{"gaps": []}',
+            propose=propose,
+            **options,
+        )
+        return [t.title for t in report.topics]
+
+    assert titles() == ["own"]
+    assert titles(by_analogy=True) == ["own", "carried"]

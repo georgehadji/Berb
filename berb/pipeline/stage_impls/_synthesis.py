@@ -121,6 +121,7 @@ def _check_novelty(
                 if web
                 else None
             ),
+            rounds=config.research.novelty_rounds,
         )
         texts = _split_hypotheses(hypotheses_md)
         report = check(texts, seen)

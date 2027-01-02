@@ -197,6 +197,8 @@ berb doctor
 berb trends --suggest-topics --domains "symplectic maps" "solar system dynamics" --output topics/
 # The same, with ideas from 200 abstracts that the base model River-1 invents (about $1 more)
 berb trends --suggest-topics --drafts 200 --domains "symplectic maps" --output topics/
+# The same, with solved problems of distant fields carried over by analogy
+berb trends --suggest-topics --analogies --domains "symplectic maps" --output topics/
 
 # Start the REST API server
 berb serve --host 127.0.0.1 --port 8000
