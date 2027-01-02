@@ -964,6 +964,10 @@ class RefinementConfig:
     """
 
     enabled: bool = False
+    strategy: str = "score"
+    """"objections": stage 18 also has critics on several models read the paper and checks their
+    comments one by one (objections.json, objections.md). It only reports: stage 19 works as with
+    "score". Needs OpenRouter and ``models.by_stage``."""
     max_rounds: int = 2
     epsilon: float = 0.25
     loop_personas: tuple[str, ...] = ("reviewer_1", "reviewer_3", "reviewer_4")
@@ -2242,6 +2246,12 @@ def _parse_targeted_citation_config(tc: dict[str, Any]) -> TargetedCitationConfi
     )
 
 
+def _validate_refinement_strategy(value: Any) -> str:
+    if value in (None, "score", "objections"):
+        return value or RefinementConfig.strategy
+    raise ValueError(f"writing.refinement.strategy must be 'score' or 'objections', not {value!r}")
+
+
 def _parse_refinement_config(ref: dict[str, Any]) -> RefinementConfig:
     default = RefinementConfig()
     if not ref:
@@ -2251,6 +2261,7 @@ def _parse_refinement_config(ref: dict[str, Any]) -> RefinementConfig:
         personas = (personas,)
     return RefinementConfig(
         enabled=bool(ref.get("enabled", RefinementConfig.enabled)),
+        strategy=_validate_refinement_strategy(ref.get("strategy")),
         max_rounds=max(1, _safe_int(ref.get("max_rounds"), default.max_rounds)),
         epsilon=max(0.0, _safe_float(ref.get("epsilon"), default.epsilon)),
         loop_personas=tuple(str(p) for p in personas),

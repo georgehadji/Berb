@@ -10,8 +10,8 @@ from __future__ import annotations
 import pytest
 
 from berb.config import _parse_models_config
-from berb.llm.openrouter_models_data import OPENROUTER_MODELS
 from berb.llm.cross_model import provider_family
+from berb.llm.openrouter_models_data import OPENROUTER_MODELS
 from berb.llm.registry import (
     STAGE_TASKS,
     TASK_PROFILES,

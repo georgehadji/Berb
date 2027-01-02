@@ -41,6 +41,7 @@ from berb.pipeline._io_helpers import _is_archived_stage_path, _stage_rank
 from berb.pipeline.contracts import StageContract
 from berb.pipeline.paper_verifier import unsupported_in_markdown
 from berb.pipeline.registry import register_stage
+from berb.pipeline.stage_impls import _objections as _obj
 from berb.pipeline.stage_impls import _refinement as _ref
 from berb.pipeline.stages import Stage, StageStatus
 from berb.prompts import PromptManager
@@ -201,6 +202,9 @@ def _execute_peer_review(
         except Exception:  # noqa: BLE001
             pass
 
+    _objection_files = _obj.report(stage_dir, run_dir, draft, config, llm)
+    _objection_refs = tuple(f"stage-18/{name}" for name in _objection_files)
+
     if llm is not None and config.writing.refinement.enabled:
         # Score-gated loop: structured persona-subset review of the draft. The
         # report doubles as reviews.md, so stage 19's contract is unchanged.
@@ -221,8 +225,12 @@ def _execute_peer_review(
                 return StageResult(
                     stage=Stage.PEER_REVIEW,
                     status=StageStatus.DONE,
-                    artifacts=("reviews.md", "reviews.json"),
-                    evidence_refs=("stage-18/reviews.md", "stage-18/reviews.json"),
+                    artifacts=("reviews.md", "reviews.json", *_objection_files),
+                    evidence_refs=(
+                        "stage-18/reviews.md",
+                        "stage-18/reviews.json",
+                        *_objection_refs,
+                    ),
                 )
             logger.info("Stage 18: ensemble gave no signal; using single-prompt review")
         except Exception:  # noqa: BLE001 - fail open to the single-prompt review
@@ -266,8 +274,8 @@ def _execute_peer_review(
     return StageResult(
         stage=Stage.PEER_REVIEW,
         status=StageStatus.DONE,
-        artifacts=("reviews.md",),
-        evidence_refs=("stage-18/reviews.md",),
+        artifacts=("reviews.md", *_objection_files),
+        evidence_refs=("stage-18/reviews.md", *_objection_refs),
     )
 
 
