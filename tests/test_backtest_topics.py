@@ -36,7 +36,8 @@ def model(monkeypatch):
             for k in ("title", "question", "observable", "method", "if_confirmed", "if_refuted")
         } | {"hours": 2, "gaps": [1]}
         topic["predictions"] = [{"claim": "c", "refuted_if": "r", "basis": "b"}]
-        reply = {"topics": [topic], "papers": []}
+        nearest = [{"paper": 1, "differs": "d"}]
+        reply = {"topics": [topic], "papers": [], "closest": nearest}
         reply["gaps"] = [{"kind": "open_question", "gap": "g", "quotes": {"1": OPEN}}]
         if "single most important claim" in prompt:
             claim = {"hypothesis": 1, "claim": "c", "criteria": ["a", "b"], "queries": ["maps"]}

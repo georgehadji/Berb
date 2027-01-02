@@ -26,6 +26,7 @@ from enum import StrEnum
 from typing import TYPE_CHECKING, Any
 
 from berb.llm import PROVIDER_PRESETS
+from berb.llm.catalogue import find_model
 from berb.llm.registry import (
     STAGE_TASKS,
     TASK_PROFILES,
@@ -727,6 +728,10 @@ class LLMClient:
 
         for m in models:
             try:
+                if (row := find_model(m)) and not row.supports_chat:
+                    raise ValueError(
+                        f"{m} is a base model that only continues text, so it cannot chat"
+                    )
                 # Sending an image to a text-only model wastes the call and
                 # returns a confidently wrong answer about a figure the model
                 # never saw. Refuse before spending it.

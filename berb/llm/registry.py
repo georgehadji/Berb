@@ -131,6 +131,10 @@ RERANK_MODEL = "cohere/rerank-5-fast"
 # Answers yes/no questions with probabilities (llm/decisions.py).
 DECISION_MODEL = "typesafe/jev-1.16"
 
+# Base model that invents abstracts as raw ideas for topics (trends/topic_drafts.py). Not a
+# task: it only continues text, and tasks fall back to chat models.
+DRAFT_MODEL = "river/river-1-base"
+
 # Which task each pipeline stage is. Keys are pipeline Stage values; importing
 # the enum here would be circular, so tests/test_model_registry.py checks them.
 STAGE_TASKS: dict[int, str] = {
