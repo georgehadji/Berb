@@ -192,8 +192,8 @@ berb validate
 # System health check
 berb doctor
 
-# Suggest topics from what recent papers leave open, check them for novelty and
-# journal fit, and rank the best 5 (calls a paid model; --no-check skips the checks)
+# Suggest topics (the model's own, and questions that recent papers leave open),
+# check them for novelty and journal fit, and rank the best 5 (calls a paid model; --no-check skips the checks)
 berb trends --suggest-topics --domains "symplectic maps" "solar system dynamics" --output topics/
 
 # Start the REST API server
