@@ -7,7 +7,7 @@ One model writes the program and another reviews it. The same rules hold for a n
 from __future__ import annotations
 
 import logging
-from collections.abc import Callable
+from collections.abc import Callable, Mapping
 from typing import Any
 
 from berb.config import ExperimentConfig
@@ -69,7 +69,8 @@ Reply with JSON only:
 """
 
 
-def _project_text(files: dict[str, str]) -> str:
+def project_text(files: Mapping[str, str]) -> str:
+    """The files as named code blocks, the form in which a model returns them."""
     return "\n\n".join(f"```filename:{name}\n{code}\n```" for name, code in sorted(files.items()))
 
 
@@ -123,7 +124,7 @@ def repair_project(
         if not problems:
             break
         logger.info("Julia repair %d/%d: %s", attempt, MAX_REPAIRS, problems[:300])
-        reply = rewrite(_REPAIR.format(problems=problems, project=_project_text(files)))
+        reply = rewrite(_REPAIR.format(problems=problems, project=project_text(files)))
         files = only_julia({**files, **reply})
         problems = _problems(files, experiment)
     return files, problems
@@ -149,7 +150,7 @@ def review_project(
             _REVIEW.format(
                 topic=topic,
                 plan=plan,
-                project=_project_text(files),
+                project=project_text(files),
                 tolerance=experiment.sandbox.julia_validation_tolerance,
                 device_file=julia.DEVICE_FILE,
             )
@@ -162,7 +163,7 @@ def review_project(
             break
         reply = rewrite(
             _REPAIR.format(
-                problems="\n".join(f"- {fault}" for fault in faults), project=_project_text(files)
+                problems="\n".join(f"- {fault}" for fault in faults), project=project_text(files)
             )
         )
         candidate, problems = repair_project(only_julia({**files, **reply}), experiment, rewrite)

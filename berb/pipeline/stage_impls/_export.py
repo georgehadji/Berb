@@ -15,6 +15,7 @@ import yaml  # noqa: F401 — available for downstream use
 from berb.adapters import AdapterBundle
 from berb.config import RCConfig
 from berb.experiment.julia import JULIA_MAIN, read_sources
+from berb.experiment.supplement import programs_of
 from berb.integrity.anchors import strip_markers
 from berb.integrity.revision_guard import bracket_cite_keys
 from berb.llm.client import LLMClient
@@ -188,6 +189,12 @@ def _package_code_release(
             if name.endswith(".py"):
                 all_code_combined += text + "\n"
             code_file_names.append(name)
+        for number, project in enumerate(programs_of(run_dir), start=1):
+            extra = code_dir / f"extra_run_{number}"
+            extra.mkdir(exist_ok=True)
+            for name, text in read_sources(project).items():
+                (extra / name).write_text(text, encoding="utf-8")
+                code_file_names.append(f"{extra.name}/{name}")
 
         requirements = _detect_dependencies(all_code_combined)
         if JULIA_MAIN in code_file_names:

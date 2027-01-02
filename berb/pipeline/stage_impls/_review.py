@@ -14,6 +14,7 @@ import yaml  # noqa: F401 — available for downstream use
 from berb.adapters import AdapterBundle
 from berb.config import RCConfig
 from berb.experiment.sandbox import statements_block
+from berb.experiment.supplement import SUPPLEMENTS
 from berb.integrity.headline import unsupported_headline_changes
 from berb.integrity.revision_guard import (
     conserved_tokens,
@@ -606,7 +607,7 @@ def _execute_paper_revision(
     # when no llm is available for this run.
     artifacts = ["paper_revised.md"]
     evidence_refs = ["stage-19/paper_revised.md"]
-    for _name in ("open_points.md", _cor.OPEN_POINTS, _cor.LOG):
+    for _name in ("open_points.md", _cor.OPEN_POINTS, _cor.LOG, SUPPLEMENTS):
         if (stage_dir / _name).is_file():
             artifacts.append(_name)
             evidence_refs.append(f"stage-19/{_name}")

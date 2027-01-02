@@ -10,11 +10,13 @@ import dataclasses
 import hashlib
 import json
 import logging
-from collections.abc import Mapping, Sequence
+from collections.abc import Callable, Mapping, Sequence
 from pathlib import Path
 from typing import Any
 
 from berb.config import RCConfig
+from berb.experiment import julia, supplement
+from berb.experiment.factory import create_sandbox
 from berb.integrity.headline import unsupported_headline_changes
 from berb.integrity.revision_guard import added_numbers, conserved_tokens
 from berb.llm.client import LLMClient
@@ -22,17 +24,26 @@ from berb.llm.cost_tracker import SpendingLimitReachedError, get_cost_tracker
 from berb.llm.cross_model import provider_family
 from berb.llm.registry import routes_by_stage
 from berb.pipeline._helpers import _read_prior_artifact, _safe_json_loads
+from berb.pipeline._io_helpers import _extract_rewrite
 from berb.pipeline.paper_verifier import unsupported_in_markdown
 from berb.pipeline.stage_impls._objections import (
     KEEP_FOR_LATER_STAGES_USD,
     Asker,
+    Evidence,
     ReplyLog,
     collect_evidence,
     decide_serious,
     read_paper,
 )
 from berb.pipeline.stage_impls._refinement import bib_keys
-from berb.review.consensus import ConsensusResult, LoopState, Reading, Stop, reach_consensus
+from berb.review.consensus import (
+    ConsensusResult,
+    LoopState,
+    Reading,
+    Stop,
+    no_experiments,
+    reach_consensus,
+)
 from berb.review.corrections import Proposal, propose
 from berb.review.objections import (
     EvidenceKind,
@@ -47,6 +58,10 @@ LOG = "review_log.jsonl"
 OPEN_POINTS = "open_points.json"
 _REPLIES = "correction_replies.jsonl"
 _EDIT_TOKENS = 16_384
+_DESIGN_TOKENS = 4_096
+_PROGRAM_TOKENS = 16_384
+_FOR_EXPERIMENTS = 0.5
+"""The share of the loop's money that extra runs may use, so that corrections stay possible."""
 
 _WHY: dict[Stop, str] = {
     Stop.CONVERGED: "Critics of two vendors have read the final text and no serious point is open.",
@@ -118,6 +133,92 @@ def _quotes(answers: Sequence[Mapping[str, Any]]) -> str:
     return "; ".join(a["quote"] for a in answers if a.get("verified") and a.get("quote"))
 
 
+@dataclasses.dataclass
+class Laboratory:
+    """Makes the extra runs of one paper, and keeps what they measured."""
+
+    asker: Asker
+    evidence: Evidence
+    config: RCConfig
+    stage_dir: Path
+    quotes: dict[str, str]
+    results: list[dict[str, Any]] = dataclasses.field(default_factory=list)
+    tried: int = 0
+
+    @property
+    def text(self) -> str:
+        return "\n\n".join(map(supplement.describe, self.results))
+
+    def numbers_of(self, comment_id: str) -> str:
+        return next(
+            (supplement.describe(r) for r in self.results if r["comment_id"] == comment_id), ""
+        )
+
+    def measure(self, objection: Objection, why: str) -> str:
+        """An extra run for *objection*; "" if its result is there, or why there is none."""
+        try:
+            outcome = self._run(objection)
+        except SpendingLimitReachedError:
+            raise
+        except Exception as exc:  # noqa: BLE001 - the comment then goes to the person
+            logger.warning("Stage 19: an extra run failed", exc_info=True)
+            outcome = supplement.Outcome(str(exc))
+        if outcome.result is None:
+            return f"{why} No extra run: {outcome.failure}"
+        self.results.append(dict(outcome.result))
+        (self.stage_dir / supplement.SUPPLEMENTS).write_text(
+            json.dumps(self.results, indent=2, ensure_ascii=False), encoding="utf-8"
+        )
+        found = supplement.describe(outcome.result)
+        self.quotes[objection.id] = f"{self.quotes.get(objection.id, '')}\n{found}".strip()
+        return ""
+
+    def _run(self, objection: Objection) -> supplement.Outcome:
+        limits, experiment = self.config.writing.refinement, self.config.experiment
+        if self.tried >= limits.max_experiments:
+            return supplement.Outcome(f"at most {limits.max_experiments} are allowed")
+        if julia.JULIA_MAIN not in self.evidence.program:
+            return supplement.Outcome("the experiment is not a Julia project")
+        if missing := julia.unavailable(experiment):
+            return supplement.Outcome(missing)
+
+        def text_of(task: str, tokens: int, *, as_json: bool = True) -> Callable[[str], str]:
+            ask = self.asker.ask(task, tokens, whole=True, as_json=as_json)
+            return lambda prompt: ask(prompt).text
+
+        write = text_of("code", _PROGRAM_TOKENS, as_json=False)
+        review = self.asker.ask("code_review", _PROGRAM_TOKENS, whole=True)
+
+        def ask_reviewer(prompt: str) -> dict[str, Any]:
+            reply = review(prompt)
+            parsed = _safe_json_loads(reply.text, {})
+            return {**(parsed if isinstance(parsed, dict) else {}), "reviewed_by": reply.model}
+
+        folder = supplement.folder_of(self.stage_dir, objection.id)
+        plan = supplement.design(
+            objection.id,
+            f"{objection.claim}\n\nThe passage: {objection.passage}",
+            self.evidence.for_critics(),
+            text_of("reasoning", _DESIGN_TOKENS),
+            limits.experiment_timeout_sec,
+        )
+        self.tried += 1
+        if plan is None:
+            return supplement.Outcome("no run of this size with a rule fixed before it was found")
+        return supplement.carry_out(
+            folder,
+            plan,
+            self.evidence.program,
+            experiment,
+            topic=self.config.research.topic,
+            rewrite=lambda prompt: _extract_rewrite(write(prompt + julia.rules(experiment))),
+            ask_reviewer=ask_reviewer,
+            run=lambda project, seconds: create_sandbox(experiment, folder / "run").run_project(
+                project, timeout_sec=seconds
+            ),
+        )
+
+
 def run_correction_loop(
     *,
     draft: str,
@@ -162,7 +263,17 @@ def _run(
         stop_at_usd=get_cost_tracker().total_usd() + refinement.max_cost_usd,
         log=ReplyLog.open(stage_dir / _REPLIES),
     )
+    spent = get_cost_tracker().total_usd()
     quotes = {o["id"]: _quotes(o.get("answers") or ()) for o in report["objections"]}
+    # Results of an earlier start of this stage come back from their folders, when asked for again.
+    (stage_dir / supplement.SUPPLEMENTS).unlink(missing_ok=True)
+    laboratory = Laboratory(
+        dataclasses.replace(asker, stop_at_usd=spent + refinement.max_cost_usd * _FOR_EXPERIMENTS),
+        evidence,
+        config,
+        stage_dir,
+        quotes,
+    )
     known_keys = bib_keys(run_dir)
     known = "\n".join([evidence.results, *evidence.program.values()])
 
@@ -186,8 +297,15 @@ def _run(
         if lost:
             return f"it lost the citation {', '.join(lost)}"
         quote = quotes.get(objection.id, "") if objection else ""
-        if added := added_numbers(before, after, f"{known}\n{quote}"):
+        if added := added_numbers(before, after, f"{known}\n{laboratory.text}\n{quote}"):
             return f"nothing supports the new number {', '.join(added)}"
+        extra = laboratory.numbers_of(objection.id) if objection else ""
+        if (
+            extra
+            and added_numbers(before, after, known)
+            and supplement.LABEL not in " ".join(after.split()).lower()
+        ):
+            return f'the paper must say that the extra run was "{supplement.LABEL}"'
         if unsupported(after) > unsupported(before):
             return "it states a number that was not measured"
         return ""
@@ -206,8 +324,24 @@ def _run(
 
     answered: dict[str, str] = {}
 
+    def current(paper: str) -> Evidence:
+        """The evidence with what the extra runs measured."""
+        extra = {
+            f"extra run {n}": {
+                **r["best_run"]["metrics"],
+                **{c["name"]: c["value"] for c in r["checks"]},
+            }
+            for n, r in enumerate(laboratory.results, start=1)
+        }
+        return dataclasses.replace(
+            evidence,
+            paper=paper,
+            results=f"{evidence.results}\n\n{laboratory.text}".strip(),
+            values={**evidence.values, **extra},
+        )
+
     def read(state: LoopState) -> Reading:
-        now = dataclasses.replace(evidence, paper=state.paper)
+        now = current(state.paper)
         settled = [o for o in state.objections if o.status in (Status.RESOLVED, Status.REJECTED)]
         panel, raised = read_paper(now, asker, settled)
         answered.clear()
@@ -215,7 +349,7 @@ def _run(
         return Reading(panel.vendors, tuple(raised))
 
     def check(paper: str, new: Sequence[Objection]) -> Sequence[Objection]:
-        now = dataclasses.replace(evidence, paper=paper)
+        now = current(paper)
         decided, answers = decide_serious(new, now, asker, answered)
         quotes.update(
             {k: _quotes([dataclasses.asdict(a) for a in found]) for k, found in answers.items()}
@@ -238,6 +372,7 @@ def _run(
         has_money=lambda: not asker.refused,
         record=record,
         max_rounds=refinement.max_rounds,
+        measure=laboratory.measure if refinement.max_experiments else no_experiments,
     )
 
 
