@@ -256,8 +256,8 @@ def build_condition_whitelist(registry: VerifiedRegistry) -> str:
 
 
 def _find_best(conditions: list[ConditionResult], direction: str) -> int | None:
-    """Return index of best condition, or None if empty."""
-    if not conditions:
+    """Return index of best condition, or None if empty or if *direction* names no better one."""
+    if not conditions or direction not in ("maximize", "minimize"):
         return None
     best_idx = 0
     for i, c in enumerate(conditions):

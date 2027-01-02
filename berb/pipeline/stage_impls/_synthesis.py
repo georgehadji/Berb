@@ -21,6 +21,7 @@ from berb.config import RCConfig
 from berb.llm.client import LLMClient
 from berb.llm.registry import resolve, routes_by_stage
 from berb.llm.rerank import try_rerank
+from berb.pipeline._domain import is_numerical_study
 from berb.pipeline._helpers import (
     StageResult,
     _default_hypotheses,
@@ -420,7 +421,15 @@ def _execute_hypothesis_gen(
     synthesis = _read_prior_artifact(run_dir, "synthesis.md") or ""
     hypotheses_md = ""
 
-    if llm is not None:
+    if llm is not None and is_numerical_study(config.research.topic):
+        # The topic already states what to test; competing perspectives would replace it.
+        sp = (prompts or PromptManager()).for_stage(
+            "hypothesis_gen", topic=config.research.topic, synthesis=synthesis
+        )
+        hypotheses_md = llm.chat(
+            [{"role": "user", "content": sp.user}], system=sp.system, max_tokens=8192
+        ).content
+    elif llm is not None:
         try:
             logger.info("Using MultiPerspectiveMethod for hypothesis generation")
 

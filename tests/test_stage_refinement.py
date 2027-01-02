@@ -103,7 +103,7 @@ def _stage19(run_dir: Path, tmp_path: Path, llm: _LLM, scores: list[float], monk
     monkeypatch.setattr(
         ref, "review_text", lambda ens, text, src: (_card(next(it)), [_review()], None)
     )
-    monkeypatch.setattr(ref, "build_ensemble", lambda llm, rcfg: object())
+    monkeypatch.setattr(ref, "build_ensemble", lambda llm, rcfg, topic: object())
     sd = run_dir / "stage-19"
     sd.mkdir(exist_ok=True)
     result = rc_executor._execute_paper_revision(
@@ -219,7 +219,7 @@ def test_rereviews_see_the_same_evidence_as_the_baseline(run_dir, tmp_path, monk
 
     monkeypatch.setattr(_review, "_collect_experiment_evidence", lambda rd: "\n\nEVIDENCE")
     monkeypatch.setattr(ref, "review_text", fake_review)
-    monkeypatch.setattr(ref, "build_ensemble", lambda llm, rcfg: object())
+    monkeypatch.setattr(ref, "build_ensemble", lambda llm, rcfg, topic: object())
     sd = run_dir / "stage-19"
     sd.mkdir()
     rc_executor._execute_paper_revision(
@@ -247,7 +247,7 @@ def test_stage18_enabled_writes_reviews_json(tmp_path, monkeypatch) -> None:
         def generate_review_report(self, revs, meta) -> str:
             return "# Automated Peer Review Report"
 
-    monkeypatch.setattr(ref, "build_ensemble", lambda llm, rcfg: _Ens())
+    monkeypatch.setattr(ref, "build_ensemble", lambda llm, rcfg, topic: _Ens())
     monkeypatch.setattr(ref, "review_text", lambda e, t, s: (_card(6.0), [_review()], None))
     sd = run / "stage-18"
     sd.mkdir()

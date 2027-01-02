@@ -33,7 +33,7 @@ from berb.literature.novelty import CLOSEST_PAPERS
 from berb.literature.search import _dicts_to_papers, _normalise_title, search_papers
 from berb.literature.verify import parse_bibtex_entries
 from berb.llm.client import LLMClient
-from berb.pipeline._domain import _detect_domain
+from berb.pipeline._domain import _detect_domain, is_numerical_study
 from berb.pipeline._helpers import (
     StageResult,
     _build_context_preamble,
@@ -815,6 +815,7 @@ def _write_paper_sections(
     related_work_instruction: str = "",
     outline_parts: Sequence[str] | None = None,
     plan_figures: bool = False,
+    numerical: bool = False,
 ) -> str:
     """Write a conference-grade paper in 3 sequential LLM calls.
 
@@ -827,8 +828,14 @@ def _write_paper_sections(
     *outline_parts* (``writing.outline.structured``) gives each call its own
     slice of the plan instead of the whole *outline*; with *plan_figures* the
     plan's per-section figure assignments replace the "2 figures in Results"
-    rule.
+    rule. *numerical* asks for a journal paper on a numerical study, not an ML one.
     """
+    kind = "physics or applied mathematics journal" if numerical else "NeurIPS/ICML-quality"
+    title_rule = (
+        "It says what was studied or found, without a method name or acronym."
+        if numerical
+        else "Create a catchy method name first, then build the title: 'MethodName: Subtitle'."
+    )
     out1, out2, out3 = outline_parts or (outline, outline, outline)
     _results_figures = (
         "   - Embed the figures the outline assigns to each section, using markdown image "
@@ -986,10 +993,10 @@ def _write_paper_sections(
         f"{_style_patterns_block}\n\n"
         f"{_style_fingerprint_block}\n\n"
         f"{title_guidelines}\n\n"
-        "Write the following sections of a NeurIPS/ICML-quality paper in markdown. "
+        f"Write the following sections of a {kind} paper in markdown. "
         "Follow the LENGTH REQUIREMENTS strictly:\n\n"
-        "1. **Title** (HARD RULE: MUST be 14 words or fewer. Create a catchy method name "
-        "first, then build the title: 'MethodName: Subtitle'. If your title exceeds 14 words, "
+        f"1. **Title** (HARD RULE: MUST be 14 words or fewer. {title_rule} "
+        "If your title exceeds 14 words, "
         "it will be automatically rejected. NEVER use 'Untitled Paper'.)\n"
         f"2. **Abstract** (150-220 words — HARD LIMIT. Do NOT exceed 220 words. "
         f"Do NOT include raw metric paths or 16-digit decimals.){abstract_structure}\n"
@@ -1519,8 +1526,9 @@ def _review_compiled_pdf(
 
     tex_content = tex_path.read_text(encoding="utf-8")[:12000]
 
+    _, field, venues = _detect_domain(topic)
     review_prompt = (
-        "You are a senior Area Chair at a top AI conference (NeurIPS/ICML/ICLR) "
+        f"You are a senior editor or Area Chair in {field}, for venues such as {venues}, "
         "reviewing a paper submission. Provide a rigorous, structured review.\n\n"
         f"PAPER TOPIC: {topic}\n\n"
         f"LaTeX source:\n```latex\n{tex_content}\n```\n\n"
@@ -2306,7 +2314,8 @@ def _execute_paper_draft(
                 )
 
     # P7: Ablation effectiveness check
-    if exp_summary_text:
+    _ranks = not is_numerical_study(config.research.topic)  # some value is better
+    if exp_summary_text and _ranks:
         _exp_parsed_p7 = _safe_json_loads(exp_summary_text, {})
         if isinstance(_exp_parsed_p7, dict):
             _abl_warnings = _check_ablation_effectiveness(_exp_parsed_p7)
@@ -2323,7 +2332,7 @@ def _execute_paper_draft(
                 logger.warning("P7: Ablation effectiveness warnings: %s", _abl_warnings)
 
     # P10: Contradiction detection
-    if exp_summary_text:
+    if exp_summary_text and _ranks:
         _exp_parsed_p10 = _safe_json_loads(exp_summary_text, {})
         if isinstance(_exp_parsed_p10, dict):
             _contradictions = _detect_result_contradictions(
@@ -2504,7 +2513,9 @@ def _execute_paper_draft(
 
             _prebuilt_tables = build_results_tables(
                 _verified_registry,
-                metric_direction=_verified_registry.metric_direction,
+                metric_direction=""
+                if is_numerical_study(config.research.topic)
+                else _verified_registry.metric_direction,
             )
             _condition_whitelist = build_condition_whitelist(_verified_registry)
             if _prebuilt_tables:
@@ -2796,6 +2807,7 @@ def _execute_paper_draft(
             run_dir=run_dir,
             preamble=preamble,
             topic_constraint=topic_constraint,
+            numerical=is_numerical_study(config.research.topic),
             exp_metrics_instruction=exp_metrics_instruction,
             citation_instruction=citation_instruction,
             outline=outline,

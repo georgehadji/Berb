@@ -22,6 +22,7 @@ from berb.literature.retraction import (
 )
 from berb.llm.client import LLMClient
 from berb.llm.registry import TASK_PROFILES, resolve_chain
+from berb.pipeline._domain import is_numerical_study
 from berb.pipeline._helpers import (
     StageResult,
     _build_fallback_queries,
@@ -58,6 +59,9 @@ def _expand_search_queries(queries: list[str], topic: str) -> list[str]:
     and creating focused sub-queries. This ensures we find papers even when
     the original queries are too narrow or specific for arXiv.
     """
+    if is_numerical_study(topic):
+        return list(queries)  # its topic is a question, whose first and last words find nothing
+
     expanded = list(queries)  # keep originals
     seen = {q.lower().strip() for q in queries}
 
@@ -258,7 +262,8 @@ def _execute_search_strategy(
 
     # F1.5: Extract queries from plan for Stage 4 real literature search
     queries_list: list[str] = []
-    year_min = 2020
+    numerical = is_numerical_study(config.research.topic)
+    year_min = 1970 if numerical else 2020  # the basic papers on maps are decades old
     if isinstance(plan, dict):
         strategies = plan.get("search_strategies", [])
         if isinstance(strategies, list):
@@ -375,7 +380,7 @@ def _execute_search_strategy(
             _seen_q.add(q_lower)
             unique_queries.append(q.strip())
     # If we have fewer than 5 unique queries, generate supplemental keyword variants
-    if len(unique_queries) < 5 and len(_all_kw) >= 3:
+    if len(unique_queries) < 5 and len(_all_kw) >= 3 and not numerical:
         supplements = [
             " ".join(_all_kw[:4]) + " survey",
             " ".join(_all_kw[:4]) + " benchmark",

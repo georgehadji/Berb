@@ -412,11 +412,11 @@ def cmd_run(args: argparse.Namespace) -> int:
             print(f"Resuming from checkpoint: Stage {int(from_stage)}: {from_stage.name}")
 
     if not skip_preflight and from_stage <= Stage.ITERATIVE_REFINE:
-        from berb.domains.detector import detect_domain
         from berb.experiment import julia
+        from berb.pipeline._domain import is_numerical_study
 
         # Stage 10 would stop on this too, but only after the earlier stages are paid for.
-        is_julia = detect_domain(topic=config.research.topic).entry_point == julia.JULIA_MAIN
+        is_julia = is_numerical_study(config.research.topic)
         problem = julia.unavailable(config.experiment) if is_julia else None
         if problem:
             print(f"Error: {problem}", file=sys.stderr)

@@ -17,6 +17,7 @@ from berb.adapters import AdapterBundle
 from berb.config import RCConfig
 from berb.integrity import check_hypothesis_lock
 from berb.llm.client import LLMClient
+from berb.pipeline._domain import is_numerical_study
 from berb.pipeline._helpers import (
     StageResult,
     _build_context_preamble,
@@ -730,7 +731,20 @@ def _execute_result_analysis(
             f"```json\n{json.dumps(_all_paired, indent=1, default=str)}\n```"
         )
 
-    if llm is not None:
+    if llm is not None and is_numerical_study(config.research.topic):
+        # One reader decides each hypothesis by its own condition; roles that look for what
+        # "worked well" or for unfair baselines do not fit a question about a system.
+        sp = (prompts or PromptManager()).for_stage(
+            "result_analysis",
+            preamble=preamble,
+            data_context=data_context,
+            context=context,
+            metric_key=config.experiment.metric_key,
+        )
+        analysis = llm.chat(
+            [{"role": "user", "content": sp.user}], system=sp.system, max_tokens=8192
+        ).content
+    elif llm is not None:
         _pm = prompts or PromptManager()
         from berb.prompts import DEBATE_ROLES_ANALYSIS  # noqa: PLC0415
 
@@ -1066,7 +1080,8 @@ def _execute_research_decision(
         ):
             _exp_sum_path = _s14
             break
-    if _exp_sum_path and _exp_sum_path.is_file():
+    # The controls of a numerical study are meant to leave the result unchanged.
+    if _exp_sum_path and _exp_sum_path.is_file() and not is_numerical_study(config.research.topic):
         try:
             from berb.pipeline.stage_impls._paper_writing import (
                 _check_ablation_effectiveness,

@@ -87,15 +87,16 @@ class RenderedPrompt:
 class PromptManager:
     """Central registry for pipeline prompts with optional YAML overrides."""
 
-    def __init__(self, overrides_path: str | Path | None = None) -> None:
+    def __init__(self, *overrides_paths: str | Path | None) -> None:
         # Deep-copy defaults so mutations don't leak across instances
         self._stages: dict[str, dict[str, Any]] = {k: dict(v) for k, v in _DEFAULT_STAGES.items()}
         self._blocks: dict[str, str] = dict(_DEFAULT_BLOCKS)
         self._sub_prompts: dict[str, dict[str, Any]] = {
             k: dict(v) for k, v in _DEFAULT_SUB_PROMPTS.items()
         }
-        if overrides_path:
-            self._load_overrides(Path(overrides_path))
+        for path in overrides_paths:  # a later file wins
+            if path:
+                self._load_overrides(Path(path))
 
     # -- loading ----------------------------------------------------------
 
