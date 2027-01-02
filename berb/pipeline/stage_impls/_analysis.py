@@ -556,7 +556,10 @@ def _execute_result_analysis(
 
     # --- P8: Detect identical conditions (broken ablations) ---
     _ablation_warnings: list[str] = []
-    if _condition_summaries and len(_condition_summaries) >= 2:
+    # The cases of a numerical study are different systems, not versions of one
+    # method: equal results are findings or coincidences, never a broken ablation.
+    _compares_methods = not is_numerical_study(config.research.topic)
+    if _compares_methods and len(_condition_summaries or {}) >= 2:
         _cond_names = sorted(_condition_summaries.keys())
         _cond_metrics = {
             _c: _s.get("metrics") if isinstance(_s, dict) else None

@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import sys
+from dataclasses import replace
 from pathlib import Path
 from typing import Any
 
@@ -688,3 +689,15 @@ def test_every_result_reaches_the_paper_once(run_dir: Path) -> None:
     assert block.count("case299") == 1
     assert "pooled/time: 299.5" in block
     assert "total: 7" in block
+
+
+def test_equal_cases_of_a_numerical_study_are_not_broken_ablations(
+    tmp_path: Path, run_dir: Path
+) -> None:
+    cfg = _config(tmp_path)
+    _refined(run_dir, "condition=white t: 100.0\ncondition=unmodulated t: 100.5\nt: 100.0")
+    assert "ablation_warnings" in _summary(run_dir, cfg)
+
+    topic = "Which modulation spectrum sets transport through cantori of the Chirikov standard map?"
+    cfg = replace(cfg, research=replace(cfg.research, topic=topic))
+    assert "ablation_warnings" not in _summary(run_dir, cfg)
