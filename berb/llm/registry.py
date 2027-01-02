@@ -91,7 +91,7 @@ TASK_PROFILES: dict[str, TaskProfile] = {
         temperature=0.6,
         effort="medium",
     ),
-    # Further critics next to "review", each on another vendor. Without fallbacks: a second
+    # The critics of a finished paper, each on another vendor than "review". Without fallbacks: a second
     # seat that quietly runs on the first one's model is no second opinion.
     "review_second": TaskProfile(
         primary="openai/gpt-6.2-sol",
