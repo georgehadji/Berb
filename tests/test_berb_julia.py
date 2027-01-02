@@ -462,6 +462,17 @@ def test_stage_10_fails_if_a_rejected_known_result_cannot_be_replaced(
     assert "known result" in (result.error or "")
 
 
+@pytest.mark.parametrize("reply", ["I cannot do that.", _reply({"main.jl": MAIN})])
+def test_a_reply_that_changes_nothing_is_no_fix(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, reply: str
+) -> None:
+    _without_julia(monkeypatch)
+    review = json.dumps({"tests_the_plan": False, "problems": ["main.jl: not the plan"]})
+    _, result = _stage_10(tmp_path, _LLM(_reply(PROJECT), review, reply))
+    assert result.status is StageStatus.FAILED
+    assert "does not test the plan" in (result.error or "")
+
+
 def test_stage_10_asks_again_if_the_review_has_no_verdict(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -478,6 +489,24 @@ def test_stage_10_fails_if_the_project_stays_broken(tmp_path: Path) -> None:
     _, result = _stage_10(tmp_path, _LLM(*[broken] * (1 + _julia_generation._MAX_REPAIRS)))
     assert result.status is StageStatus.FAILED
     assert "ParseError" in (result.error or "")
+
+
+@needs_julia
+def test_stage_13_fails_if_there_is_still_no_result(tmp_path: Path) -> None:
+    config = _config(tmp_path)
+    config = replace(config, experiment=replace(SANDBOX, max_iterations=1, time_budget_sec=120))
+    crashing = MAIN.replace("exponent(k, seed, 100_000)", "exponnt(k, seed, 100_000)")
+    _write(tmp_path / "stage-10" / "experiment", {**PROJECT, "main.jl": crashing})
+    (tmp_path / "stage-13").mkdir()
+    result = _execute_iterative_refine(
+        tmp_path / "stage-13",
+        tmp_path,
+        config,
+        AdapterBundle(),
+        llm=_LLM(*[_reply({"main.jl": crashing})] * 2),  # type: ignore[arg-type]
+    )
+    assert result.status is StageStatus.FAILED
+    assert "gave no" in (result.error or "")
 
 
 @needs_julia

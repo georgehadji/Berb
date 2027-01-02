@@ -1501,6 +1501,16 @@ def _execute_iterative_refine(
         _sb["n_candidates"],
     )
 
+    if numerical and best_metric is None:
+        # There is nothing to analyse; the paid stages after this one would write about no result.
+        return StageResult(
+            stage=Stage.ITERATIVE_REFINE,
+            status=StageStatus.FAILED,
+            artifacts=("refinement_log.json",),
+            error=f"The experiment gave no {metric_key}, also after repairs; see stage-12/runs and "
+            "refinement_log.json",
+        )
+
     artifacts = ["refinement_log.json", "experiment_final/", "selection_bias.json"]
     artifacts.extend(
         entry["version_dir"]
