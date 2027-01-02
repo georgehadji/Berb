@@ -716,6 +716,12 @@ class LLMClient:
         extra = {"effort": effort} if effort else {}
 
         last_error: Exception | None = None
+        from .cost_tracker import SpendingLimitReachedError, get_cost_tracker
+
+        tracker = get_cost_tracker()
+        prompt_chars = len(cached_prefix or "") + sum(
+            len(content_to_text(m.get("content", ""))) for m in messages
+        )
 
         for m in models:
             try:
@@ -724,9 +730,12 @@ class LLMClient:
                 # never saw. Refuse before spending it.
                 if has_images:
                     ensure_vision_capable(m)
-                resp = self._call_with_retry(
-                    m, messages, max_tok, temp, json_mode, cached_prefix, cache_ttl, **extra
-                )
+                with tracker.reserve(
+                    tracker.most_usd(m, prompt_chars, self._longest_answer(m, max_tok, effort))
+                ):
+                    resp = self._call_with_retry(
+                        m, messages, max_tok, temp, json_mode, cached_prefix, cache_ttl, **extra
+                    )
                 if strip_thinking:
                     from berb.utils.thinking_tags import strip_thinking_tags
 
@@ -741,11 +750,22 @@ class LLMClient:
                         raw=resp.raw,
                     )
                 return resp
+            except SpendingLimitReachedError:
+                raise
             except Exception as exc:  # noqa: BLE001
                 logger.warning("Model %s failed: %s. Trying next.", m, exc)
                 last_error = exc
 
         raise RuntimeError(f"All models failed. Last error: {last_error}") from last_error
+
+    @staticmethod
+    def _longest_answer(model: str, max_tokens: int, effort: str) -> int:
+        """The output limit :meth:`_raw_call` sends, reasoning tokens included."""
+        if effort:
+            return max_tokens + _REASONING_HEADROOM.get(effort, 32_000)
+        if model_uses_max_completion_tokens(model):
+            return max(max_tokens, 32768)
+        return max_tokens
 
     def _routed_task(self, has_images: bool) -> str | None:
         """Task profile for this call, or None when routing by stage is off."""

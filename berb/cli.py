@@ -263,6 +263,17 @@ def cmd_run(args: argparse.Namespace) -> int:
         new_research = dataclasses.replace(config.research, topic=topic)
         config = dataclasses.replace(config, research=new_research)
 
+    max_cost = cast(float | None, getattr(args, "max_cost", None))
+    if max_cost is not None:
+        import dataclasses
+
+        if max_cost <= 0:
+            print("Error: --max-cost must be above 0", file=sys.stderr)
+            return 1
+        config = dataclasses.replace(
+            config, llm=dataclasses.replace(config.llm, max_cost_usd=max_cost)
+        )
+
     # Resolve uploaded files
     uploaded = _resolve_upload_args(args)
     if uploaded:
@@ -1371,6 +1382,11 @@ def main(argv: list[str] | None = None) -> int:
     _ = run_p.add_argument("--auto-approve", action="store_true", help="Auto-approve gate stages")
     _ = run_p.add_argument("--skip-preflight", action="store_true", help="Skip LLM preflight check")
     _ = run_p.add_argument("--resume", action="store_true", help="Resume from last checkpoint")
+    _ = run_p.add_argument(
+        "--max-cost",
+        type=float,
+        help="Stop before the run spends more than this on models, in USD (resume with --resume)",
+    )
     _ = run_p.add_argument(
         "--skip-noncritical-stage",
         action="store_true",

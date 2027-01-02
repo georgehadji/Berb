@@ -56,6 +56,10 @@ llm:
     - "moonshotai/kimi-k3.2-flash"
     - "openai/gpt-6.1-terra"
 
+  # Most one run may spend on models, in USD, resumed parts included. 0 = no limit.
+  # The run stops before a call that could pass it; go on with --resume --max-cost.
+  max_cost_usd: 0
+
   # Pin OpenRouter's upstream provider instead of its default cross-provider
   # load balancing. Only takes effect when provider: "openrouter" above.
   # Each silent reroute is a cold provider-side prompt cache (see caching

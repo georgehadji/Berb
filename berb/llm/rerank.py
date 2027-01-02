@@ -30,14 +30,18 @@ def rerank(config: LLMConfig, query: str, documents: list[str]) -> list[int]:
             "User-Agent": config.user_agent,
         },
     )
-    with urllib.request.urlopen(request, timeout=config.timeout_sec) as resp:
+    from berb.llm.cost_tracker import current_attribution, get_cost_tracker
+
+    with (
+        get_cost_tracker().reserve(0.01),
+        urllib.request.urlopen(request, timeout=config.timeout_sec) as resp,
+    ):
         data = json.loads(resp.read())
     order = [int(r["index"]) for r in data["results"]]
     if sorted(order) != list(range(len(documents))):
         raise ValueError(f"rerank returned {len(order)} results for {len(documents)} documents")
 
     from berb.llm.client import _usage_cost
-    from berb.llm.cost_tracker import current_attribution, get_cost_tracker
 
     usage = data.get("usage") or {}
     stage, phase = current_attribution()

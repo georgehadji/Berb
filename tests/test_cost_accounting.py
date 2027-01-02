@@ -10,6 +10,7 @@ See tasks/implicit_state_machines_plan.md wave 3.
 from __future__ import annotations
 
 import logging
+from types import SimpleNamespace
 
 import pytest
 
@@ -151,13 +152,15 @@ async def _enter_pipeline(tmp_path, monkeypatch, **kw) -> None:
     """Run execute_pipeline just past its cost-tracker reset, then stop."""
     from berb.pipeline import runner
 
+    config = SimpleNamespace(llm=SimpleNamespace(max_cost_usd=0.0))
+
     def stop() -> None:
         raise _StopAfterResetError
 
     monkeypatch.setattr(runner, "configure_run_logging", stop)  # first call after the reset
     with pytest.raises(_StopAfterResetError):
         await runner.execute_pipeline(
-            run_dir=tmp_path, run_id="r", config=None, adapters=None, **kw
+            run_dir=tmp_path, run_id="r", config=config, adapters=None, **kw
         )
 
 

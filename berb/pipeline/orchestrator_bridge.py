@@ -97,7 +97,10 @@ def write_files(
     problem = ""
     try:
         # The Orchestrator stops itself at max_seconds; this is for a process that hangs.
-        done = _run_with_timeout(command, timeout_sec=config.timeout_sec + 60, cwd=folder, env=env)
+        with get_cost_tracker().reserve(config.budget_usd):
+            done = _run_with_timeout(
+                command, timeout_sec=config.timeout_sec + 60, cwd=folder, env=env
+            )
         if done.returncode != 0:
             problem = f"exit code {done.returncode}: {done.stderr.strip()[-1000:]}"
     except subprocess.TimeoutExpired:

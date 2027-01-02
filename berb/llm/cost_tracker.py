@@ -103,6 +103,14 @@ def current_node() -> str | None:
     return _current_node.get()
 
 
+class SpendingLimitReachedError(RuntimeError):
+    """The next call could take this run past its spending limit, so it was not sent."""
+
+
+# Held back for a call whose price is unknown.
+_UNKNOWN_CALL_USD = 0.25
+
+
 @dataclass(frozen=True)
 class CostEvent:
     """A single cost-tracking event.
@@ -151,11 +159,85 @@ class CostTracker:
                 pricing table if None.
         """
         self._lock = threading.RLock()
+        self._released = threading.Condition(self._lock)
         self._events: list[CostEvent] = []
         self._pricing = PricingTable(pricing_path)
         self._closed = False
         # model -> calls that had neither a pricing entry nor a provider-reported cost
         self._unpriced: dict[str, int] = {}
+        self._limit_usd = 0.0  # 0 = no limit
+        self._earlier_usd = 0.0
+        self._reserved_usd = 0.0
+        self._refused = False
+
+    # ─────────────────────────────────────────────────────────────────────────
+    # Spending limit
+    # ─────────────────────────────────────────────────────────────────────────
+
+    def set_limit(self, limit_usd: float, earlier_usd: float = 0.0) -> None:
+        """Allow at most *limit_usd*, of which *earlier_usd* is already spent. 0 = no limit."""
+        with self._lock:
+            self._limit_usd = max(0.0, limit_usd)
+            self._earlier_usd = max(0.0, earlier_usd)
+            self._refused = False
+
+    @property
+    def refused(self) -> bool:
+        """Whether a call was refused because of the limit."""
+        with self._lock:
+            return self._refused
+
+    @property
+    def limit_reached(self) -> bool:
+        """Whether a call was refused or the limit is spent; no further call will be sent."""
+        with self._lock:
+            return self._limit_usd > 0 and (
+                self._refused or self._earlier_usd + self.total_usd() >= self._limit_usd
+            )
+
+    @contextmanager
+    def reserve(self, most_usd: float) -> Iterator[None]:
+        """Hold back what a call may cost at most; refuse the call if that is too much.
+
+        If it would fit but for the calls under way, it waits for those to end, because
+        most cost far less than they could.
+
+        After one refusal every later call is refused too: a stage that swallowed the
+        error would otherwise go on with half of its answers missing.
+        """
+        with self._lock:
+            while self._limit_usd > 0:
+                left = self._limit_usd - self._earlier_usd - self.total_usd()
+                if self._refused or most_usd > left:
+                    self._refused = True
+                    self._released.notify_all()
+                    raise SpendingLimitReachedError(
+                        f"Spending limit of ${self._limit_usd:.2f}: ${left:.2f} is left, "
+                        f"and the next call could cost up to ${most_usd:.2f}"
+                    )
+                if self._reserved_usd + most_usd <= left:
+                    break
+                self._released.wait()
+            self._reserved_usd += most_usd
+        try:
+            yield
+        finally:
+            with self._lock:
+                self._reserved_usd -= most_usd
+                self._released.notify_all()
+
+    def most_usd(self, model: str, prompt_chars: int, max_tokens: int) -> float:
+        """The most a call can cost: a token for every 2 characters, and the longest answer."""
+        from .openrouter_models_data import OPENROUTER_MODELS
+
+        prompt_tokens = prompt_chars // 2
+        listed = OPENROUTER_MODELS.get(model)
+        if listed is not None:
+            return (
+                prompt_tokens * listed.input_price + max_tokens * listed.output_price
+            ) / 1_000_000
+        cost = self._pricing.compute_cost(model, prompt_tokens, max_tokens)
+        return _UNKNOWN_CALL_USD if cost is None else cost
 
     # ─────────────────────────────────────────────────────────────────────────
     # Recording
@@ -309,6 +391,8 @@ class CostTracker:
         with self._lock:
             return {
                 "total_cost_usd": round(self.total_usd(), 6),
+                "earlier_cost_usd": round(self._earlier_usd, 6),
+                "limit_usd": self._limit_usd,
                 "total_tokens": self.total_tokens(),
                 "by_stage": {str(k): round(v, 6) for k, v in self.by_stage().items()},
                 "by_purpose": {k: round(v, 6) for k, v in self.by_purpose().items()},
@@ -323,6 +407,7 @@ class CostTracker:
         with self._lock:
             self._events.clear()
             self._unpriced.clear()
+            self._refused = False
 
     def close(self) -> dict[str, Any]:
         """Close the tracker and return the final report.
