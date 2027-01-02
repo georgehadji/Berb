@@ -149,8 +149,9 @@ def _trim_plan_to_condition_budget(
     return plan
 
 
-# Three calls at their most expensive, and what the stages after the experiment need.
-_CHECKS_COST_AT_MOST_USD = 0.5
+# Two questions and a revision with the longest answers, reasoning included, and what the
+# stages after the experiment need. Usually the three calls cost far less.
+_CHECKS_COST_AT_MOST_USD = 1.8
 _KEEP_FOR_LATER_STAGES_USD = 2.0
 
 
@@ -177,7 +178,7 @@ def _add_checks(
     checks = find_risks(
         yaml.dump(plan, allow_unicode=True, sort_keys=False),
         hypotheses,
-        ask=ask_as("review", 4096),
+        ask=ask_as("review", 2048),
     )
     if not checks:
         logger.warning(
