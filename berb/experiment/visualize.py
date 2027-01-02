@@ -134,7 +134,7 @@ def _setup_academic_style() -> None:
 # ---------------------------------------------------------------------------
 
 
-_MAX_BARS = 30  # more cannot be read
+MAX_BARS = 30  # more cannot be read
 
 
 def plot_condition_comparison(
@@ -169,7 +169,7 @@ def plot_condition_comparison(
         ci_low.append(float(info.get("ci95_low", fmean)))
         ci_high.append(float(info.get("ci95_high", fmean)))
 
-    if not names or len(names) > _MAX_BARS:
+    if not names or len(names) > MAX_BARS:
         return None
 
     yerr_lo = [max(0, m - lo) for m, lo in zip(means, ci_low, strict=False)]

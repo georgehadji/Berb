@@ -17,6 +17,7 @@ from typing import Any
 
 from berb.agents.base import AgentStepResult, BaseAgent
 from berb.agents.figure_agent.style_config import is_result_metric
+from berb.experiment.visualize import MAX_BARS
 from berb.utils.keywords import mentions
 from berb.utils.sanitize import sanitize_figure_id
 
@@ -357,7 +358,7 @@ class PlannerAgent(BaseAgent):
         figures: list[dict[str, Any]] = []
 
         # Always include a main results comparison
-        if data_analysis["num_conditions"] >= 2:
+        if 2 <= data_analysis["num_conditions"] <= MAX_BARS:
             figures.append(
                 {
                     "figure_id": "fig_main_results",
@@ -417,7 +418,7 @@ class PlannerAgent(BaseAgent):
             )
 
         # Multi-metric comparison if multiple metrics
-        if data_analysis["num_metrics"] > 2:
+        if data_analysis["num_metrics"] > 2 and data_analysis["num_conditions"] <= MAX_BARS:
             metrics_to_show = [
                 m
                 for m in data_analysis.get("metric_names", [])
@@ -459,7 +460,9 @@ class PlannerAgent(BaseAgent):
         augmented = list(existing)
 
         # Add main comparison if missing
-        if "bar_comparison" not in existing_types and data_analysis["num_conditions"] >= 2:
+        if "bar_comparison" not in existing_types and (
+            2 <= data_analysis["num_conditions"] <= MAX_BARS
+        ):
             augmented.append(
                 {
                     "figure_id": "fig_main_results",
