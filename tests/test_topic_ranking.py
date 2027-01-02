@@ -83,15 +83,27 @@ def test_topic_with_novelty_and_fit_passes_with_its_evidence():
     assert report.to_dict()["topics"][0]["journals"][0]["name"] == CMDA.name
 
 
-def test_two_related_papers_are_too_few():
+def test_two_related_papers_are_too_few_for_a_fit_but_keep_the_topic():
     report = run(journal_papers=related(2))
-    assert not report.ranked
-    assert "no target journal" in report.rejected[0].rejected
-    assert "Left out" in report.to_markdown()
+    assert not report.ranked[0].journals
+    assert "No target journal published 3 related papers" in report.to_markdown()
+    assert report.to_dict()["topics"][0]["poor_journal_fit"] is True
+
+
+def test_topic_that_fits_a_journal_comes_before_a_better_score_without_one():
+    model = judge()
+
+    def ask(prompt):
+        if "strict referee" in prompt and "Homeless" in prompt:
+            return judge(scores=(5, 5, 5), related_numbers=[])(prompt)
+        return model(prompt)
+
+    report = run([topic("Homeless"), topic("Fitting")], ask=ask)
+    assert [t.topic.title for t in report.ranked] == ["Fitting", "Homeless"]
 
 
 def test_only_papers_the_model_calls_related_count():
-    assert not run(ask=judge(related_numbers=[1, 2, 99])).ranked
+    assert run(ask=judge(related_numbers=[1, 2, 99])).ranked[0].poor_fit
 
 
 def test_venue_names_match_without_punctuation():
@@ -115,6 +127,20 @@ def test_covered_topic_does_not_pass(monkeypatch):
 def test_incomplete_scores_do_not_pass():
     report = run(ask=judge(scores=(4, 9, 4)))
     assert "no usable assessment" in report.rejected[0].rejected
+
+
+def test_empty_assessment_is_asked_again():
+    model, asked = judge(), []
+
+    def ask(prompt):
+        if "strict referee" in prompt:
+            asked.append(prompt)
+            if len(asked) == 1:
+                return ""
+        return model(prompt)
+
+    assert run(ask=ask).ranked
+    assert len(asked) == 2
 
 
 def test_failed_journal_search_is_not_a_poor_fit():
@@ -142,13 +168,13 @@ def test_best_scores_come_first_and_the_rest_are_listed():
 
 def test_cutoff_leaves_out_later_and_undated_papers():
     late = [*related(2), *related(2, year=2025, start=2), *related(1, year=0, start=4)]
-    assert not run(journal_papers=late, year_max=2024).ranked
-    assert run(journal_papers=late).ranked
+    assert run(journal_papers=late, year_max=2024).ranked[0].poor_fit
+    assert not run(journal_papers=late).ranked[0].poor_fit
 
 
 def test_field_without_journals_skips_the_fit_check():
     report = run(journals=(), journal_papers=())
-    assert report.ranked
+    assert not report.ranked[0].poor_fit
     assert "journal fit was not checked" in report.to_markdown()
 
 
