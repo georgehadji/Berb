@@ -7,7 +7,7 @@ import json
 import pytest
 
 from berb.literature.models import Paper
-from berb.trends.topic_finder import find_topics
+from berb.trends.topic_finder import find_topics, free_topics
 
 ARNOLD = Paper(
     paper_id="a",
@@ -54,7 +54,7 @@ def run(gaps, topics, papers=(ARNOLD,), **options):
         search=lambda _field: list(papers),
         read=lambda _prompt: json.dumps({"gaps": gaps}),
         propose=lambda _prompt: json.dumps({"topics": topics}),
-        **options,
+        **{"free": False, **options},
     )
 
 
@@ -77,6 +77,7 @@ def test_invented_sentence_gives_no_gap_and_no_second_call():
         search=lambda _field: [ARNOLD],
         read=lambda _prompt: json.dumps({"gaps": [gap({"1": "Nobody has studied this at all."})]}),
         propose=propose,
+        free=False,
     )
     assert report.gaps == report.topics == ()
     assert "No topic found" in report.to_markdown()
@@ -111,6 +112,35 @@ def test_unusable_topic_is_dropped(changes):
 
 def test_count_limits_the_topics():
     assert len(run([gap({"1": OPEN_QUOTE})], [topic()] * 5, count=2).topics) == 2
+
+
+def test_own_topics_take_turns_and_fill_the_empty_places():
+    own = [topic(title=f"Own {n}", gaps=[1]) for n in range(3)]
+
+    def propose(prompt):
+        return json.dumps({"topics": [topic()] if OPEN_QUOTE in prompt else own})
+
+    report = find_topics(
+        ["maps"],
+        search=lambda _field: [ARNOLD],
+        read=lambda _prompt: json.dumps({"gaps": [gap({"1": OPEN_QUOTE})]}),
+        propose=propose,
+        count=3,
+    )
+    assert [t.title for t in report.topics] == ["Own 0", topic()["title"], "Own 1"]
+    # The model saw no gap, so a gap number in its reply means nothing.
+    assert [len(t.gaps) for t in report.topics] == [0, 1, 0]
+    assert "no published sentence states this gap" in report.to_markdown()
+
+
+def test_own_topics_do_not_need_the_literature_but_keep_the_other_rules():
+    def search(_field):
+        raise RuntimeError("down")
+
+    reply = json.dumps({"topics": [topic(hours=25), topic()]})
+    report = find_topics(["maps"], search=search, read=lambda _p: "{}", propose=lambda _p: reply)
+    assert len(report.topics) == 1
+    assert len(free_topics(["maps"], lambda _p: reply)) == 1
 
 
 def test_cutoff_removes_later_and_undated_papers():
@@ -164,6 +194,7 @@ def test_papers_are_read_in_batches_with_their_own_numbers():
         search=lambda _f: papers,
         read=read,
         propose=lambda _p: json.dumps({"topics": [topic()]}),
+        free=False,
     )
     assert report.topics[0].gaps[0].quotes[0][0] is papers[20]
 
@@ -173,7 +204,13 @@ def test_command_writes_the_report(monkeypatch, tmp_path, capsys):
 
     from berb import cli
 
-    replies = iter([{"gaps": [gap({"1": OPEN_QUOTE})]}, {"topics": [topic()]}])
+    replies = iter(
+        [
+            {"gaps": [gap({"1": OPEN_QUOTE})]},
+            {"topics": [topic()]},
+            {"topics": [topic(title="Own")]},
+        ]
+    )
     client = SimpleNamespace(
         chat=lambda *_a, **_k: SimpleNamespace(content=json.dumps(next(replies)))
     )
@@ -201,4 +238,6 @@ def test_command_writes_the_report(monkeypatch, tmp_path, capsys):
     assert code == 0
     assert asked["year_max"] == 2024
     assert json.loads((tmp_path / "out/topics.json").read_text("utf-8"))["topics"]
-    assert "Arclength and Arnold diffusion" in capsys.readouterr().out
+    printed = capsys.readouterr().out
+    assert "Arclength and Arnold diffusion" in printed
+    assert "## 1. Own" in printed
