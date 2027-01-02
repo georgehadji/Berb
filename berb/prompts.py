@@ -1112,6 +1112,35 @@ DEBATE_ROLES_ANALYSIS: dict[str, dict[str, str]] = {
 # -- Sub-prompts (secondary LLM calls within a stage) --------------------
 
 _DEFAULT_SUB_PROMPTS: dict[str, dict[str, Any]] = {
+    # Stage 22. {skill} is the academic-humanizer skill itself (writing/academic_humanizer.py).
+    "academic_humanizer": {
+        "system": (
+            "You edit the final text of a research paper by the rules of the skill below.\n\n"
+            "{skill}"
+        ),
+        "user": (
+            "Document type: research paper (Layer 6 does not apply). Target venue: {venue}.\n"
+            "{voice}\n"
+            "The paper follows. Only paragraphs marked [[P1]], [[P2]], ... may be edited; "
+            "everything else is there for context.\n\n"
+            "Return only the paragraphs you change, each starting with its mark on a new line, "
+            "as one paragraph with no line breaks. Leave out paragraphs that need no change. "
+            "After them write [[REPORT]] and the short change report the skill asks for.\n\n"
+            "An edited paragraph is refused automatically, and the original kept, unless all of "
+            "this holds:\n"
+            "- Every number, symbol, equation, LaTeX command, [cite_key] and bold phrase is "
+            "still there, and the numbers come in the same order.\n"
+            "- No number is added. A pointer such as 'Table 2' may be added only if that item "
+            "is in the paper and holds the evidence; never in the abstract.\n"
+            "- No hedge is removed, no negation is added or lost, and no claim gets a stronger "
+            "verb.\n"
+            "- It says everything the original said, in about the same length or shorter.\n"
+            "If a claim has no evidence in the paper, soften it and name it in the report; "
+            "never supply the evidence yourself.\n\n"
+            "{paper}"
+        ),
+        "max_tokens": 32768,
+    },
     "hypothesis_synthesize": {
         "system": (
             "You are a senior research director synthesizing multiple perspectives "

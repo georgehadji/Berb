@@ -175,6 +175,7 @@ adding a constant, table or default, look for its owner here.
 | LLM provider URLs, key variables, default models | `PROVIDER_PRESETS` in `berb/llm/__init__.py` |
 | Scholarly API addresses, contact address | `berb/literature/endpoints.py` |
 | Prompts | `berb/prompts.py` (`prompts.default.yaml` is generated) |
+| Rules for editing the final text (stage 22) | `berb/skills/builtin/writing/academic-humanizer/SKILL.md`, an unchanged copy of the public skill, applied and guarded by `berb/writing/academic_humanizer.py` |
 | Rules for generated Julia | `_RULES` in `berb/experiment/julia.py` |
 | Choice of GPU or CPU in generated Julia | `berb/experiment/julia_device.jl` |
 | Look, standard charts and measured checks of figures | `berb/agents/figure_agent/figure_kit.py` (copied next to each plotting script) |

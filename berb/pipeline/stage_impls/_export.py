@@ -54,6 +54,7 @@ from berb.pipeline.stage_impls._citations import (
 from berb.pipeline.stage_impls._review import _get_review_compiled_pdf
 from berb.pipeline.stages import Stage, StageStatus
 from berb.prompts import PromptManager
+from berb.writing.academic_humanizer import change_report, humanize_paper, skill_rules
 from berb.writing.disclosure import DisclosureFacts, generate_disclosure_statement
 
 logger = logging.getLogger(__name__)
@@ -68,6 +69,58 @@ def _strip_outer_fence(text: str) -> str:
     """Unwrap a paper the model returned inside one ```markdown fence."""
     m = re.fullmatch(r"\s*```(?:markdown|md)?[ \t]*\n(.*)\n```\s*", text, re.DOTALL)
     return m.group(1) if m else text
+
+
+# About 2,500 words of the author's own text: enough to show a voice.
+_VOICE_SAMPLE_CHARS = 15_000
+
+
+def _humanize_final_text(
+    paper: str, stage_dir: Path, config: RCConfig, llm: LLMClient, prompts: PromptManager
+) -> str:
+    """Edit the final text with the academic-humanizer skill and log every change.
+
+    Returns *paper* unchanged if the call fails: the edit improves wording, and a
+    finished paper must not be lost for it.
+    """
+    voice = ""
+    sample_path = config.writing.humanizer.voice_sample
+    if sample_path:
+        try:
+            sample = Path(sample_path).expanduser().read_text(encoding="utf-8")
+            voice = (
+                "Match the voice of this sample of the author's own writing. Take no content "
+                f"from it.\n<sample>\n{sample[:_VOICE_SAMPLE_CHARS]}\n</sample>\n"
+            )
+        except (OSError, UnicodeDecodeError) as exc:
+            logger.warning("Stage 22: voice sample %s not readable: %s", sample_path, exc)
+
+    def _ask(marked: str) -> tuple[str, bool]:
+        sp = prompts.sub_prompt(
+            "academic_humanizer",
+            skill=skill_rules(),
+            venue=config.export.target_conference,
+            voice=voice,
+            paper=marked,
+        )
+        resp = _chat_with_prompt(llm, sp.system, sp.user, max_tokens=sp.max_tokens, retries=2)
+        return resp.content, resp.truncated
+
+    try:
+        result = humanize_paper(paper, _ask)
+    except Exception:  # noqa: BLE001
+        logger.warning("Stage 22: final text edit failed, text left as it was", exc_info=True)
+        return paper
+    (stage_dir / "humanizer_report.md").write_text(change_report(result), encoding="utf-8")
+    logger.info(
+        "Stage 22: final text edit: %d of %d paragraphs edited, %d edits refused",
+        len(result.accepted),
+        result.sent,
+        len(result.rejected),
+    )
+    if result.problem:
+        logger.warning("Stage 22: final text edit: %s", result.problem)
+    return result.text
 
 
 _KNOWN_PACKAGES: dict[str, str] = {
@@ -399,6 +452,12 @@ def _execute_export_publish(
     # covers all of them. strip_markers is idempotent and a no-op on text
     # with no markers, so this is safe even before any producer emits them.
     final_paper = strip_markers(final_paper)
+
+    # Before every check below, so that the checks see the text that is exported.
+    if llm is not None and config.writing.humanizer.enabled:
+        final_paper = _humanize_final_text(
+            final_paper, stage_dir, config, llm, prompts or PromptManager()
+        )
 
     # --- Always-on fabrication sanitization (Phase 1 anti-fabrication) ---
     # Back up pre-sanitized version
@@ -734,6 +793,8 @@ def _execute_export_publish(
 
     # Initialize artifacts list
     artifacts = ["paper_final.md"]
+    if (stage_dir / "humanizer_report.md").exists():
+        artifacts.append("humanizer_report.md")
     # F2.7: Post-process citations — [cite_key] → \cite{cite_key}
     # and copy final references.bib to export stage
     _ay_map: dict[str, str] = {}  # BUG-102: author-year → cite_key map

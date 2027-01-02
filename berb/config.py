@@ -130,7 +130,7 @@ EXPERIMENT_MODES = frozenset(get_args(ExperimentMode))
 # real consumer (grep for `config.<section>.` to confirm).
 UNWIRED_CONFIG_SECTIONS = {
     "memory": "berb/memory/ is implemented but nothing constructs it",
-    "skills": "berb/skills/ has no importer on any pipeline path",
+    "skills": "berb/skills/registry.py has no importer on any pipeline path",
     "knowledge_graph": "berb/knowledge/graph/ has no importer",
     "quality_assessor": "berb/assessor/ has no importer",
     "calendar": "no deadline-calendar consumer exists",
@@ -1011,13 +1011,26 @@ class TargetedCitationConfig:
 
 
 @dataclass(frozen=True)
+class HumanizerConfig:
+    """Stage 22 final text edit with the academic-humanizer skill.
+
+    On by default: one more call on the writing models (berb/writing/academic_humanizer.py).
+    ``voice_sample`` is a .md, .tex or .txt file of the author's own writing to match.
+    """
+
+    enabled: bool = True
+    voice_sample: str = ""
+
+
+@dataclass(frozen=True)
 class WritingConfig:
-    """Paper-writing quality features (PaperOrchestra-derived); each ships off."""
+    """Paper-writing quality features; each ships off, except ``humanizer``."""
 
     refinement: RefinementConfig = field(default_factory=RefinementConfig)
     related_work: RelatedWorkConfig = field(default_factory=RelatedWorkConfig)
     outline: OutlineConfig = field(default_factory=OutlineConfig)
     targeted_citations: TargetedCitationConfig = field(default_factory=TargetedCitationConfig)
+    humanizer: HumanizerConfig = field(default_factory=HumanizerConfig)
 
 
 @dataclass(frozen=True)
@@ -2206,6 +2219,14 @@ def _parse_writing_config(data: dict[str, Any]) -> WritingConfig:
             structured=bool((data.get("outline") or {}).get("structured", OutlineConfig.structured))
         ),
         targeted_citations=_parse_targeted_citation_config(data.get("targeted_citations") or {}),
+        humanizer=_parse_humanizer_config(data.get("humanizer") or {}),
+    )
+
+
+def _parse_humanizer_config(data: dict[str, Any]) -> HumanizerConfig:
+    return HumanizerConfig(
+        enabled=bool(data.get("enabled", HumanizerConfig.enabled)),
+        voice_sample=str(data.get("voice_sample") or HumanizerConfig.voice_sample),
     )
 
 
