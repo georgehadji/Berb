@@ -18,7 +18,7 @@ from __future__ import annotations
 import logging
 import math
 from collections.abc import Callable, Mapping, Sequence
-from dataclasses import dataclass
+from dataclasses import asdict, dataclass
 from itertools import chain, zip_longest
 from typing import Any
 
@@ -28,7 +28,7 @@ from berb.utils.sanitize import wrap_untrusted
 
 logger = logging.getLogger(__name__)
 
-__all__ = ["Gap", "Topic", "TopicReport", "find_topics", "free_topics"]
+__all__ = ["Gap", "Prediction", "Topic", "TopicReport", "find_topics", "free_topics"]
 
 _MAX_PAPERS = 80
 _PAPERS_PER_CALL = 20
@@ -60,10 +60,23 @@ _RULES = """\
   established method of the field
 - finish within {max_hours:g} hours on one ordinary computer, all runs included
 - ask one question, with a prediction that the computation can show to be wrong
-- name the system or map, the quantity that is measured and the parameter range
+- give each part of the prediction its own entry, with the outcome that refutes that part
+- say where each number in a prediction comes from: a derivation, a published result that you
+  name, or only a guess
+- name the system or map and the parameter range, and define the measured quantity so that two
+  people would compute the same value. Do not let one quantity stand for another, such as
+  recurrence times for sticking times
+- claim a cause only if the method changes that cause and keeps the rest equal. If it only
+  compares quantities, claim that one predicts the other
 - be worth publishing whichever way the result comes out
 - go beyond repeating a published calculation with other parameter values
 """
+
+_FIELDS = """\
+"title": "...", "question": "...", "observable": "exact definition",
+"predictions": [{{"claim": "...", "refuted_if": "...", "basis": "where its numbers come from"}}],
+"method": "...", "hours": <number>, "if_confirmed": "what we learn",
+"if_refuted": "what we learn\""""
 
 _TOPIC_PROMPT = (
     """\
@@ -78,8 +91,9 @@ Propose fewer topics rather than weak ones, and do not vary one idea.
 {gaps}
 
 Reply with JSON only:
-{{"topics": [{{"title": "...", "question": "...", "prediction": "...", "method": "...",
-"hours": <number>, "if_confirmed": "what we learn", "if_refuted": "what we learn",
+{{"topics": [{{"""
+    + _FIELDS
+    + """,
 "gaps": [<gap numbers>]}}]}}
 """
 )
@@ -95,8 +109,9 @@ Propose {count} original research topics in these fields. Each topic must:
 Do not vary one idea.
 
 Reply with JSON only:
-{{"topics": [{{"title": "...", "question": "...", "prediction": "...", "method": "...",
-"hours": <number>, "if_confirmed": "what we learn", "if_refuted": "what we learn"}}]}}
+{{"topics": [{{"""
+    + _FIELDS
+    + """}}]}}
 """
 )
 
@@ -117,12 +132,24 @@ class Gap:
 
 
 @dataclass(frozen=True)
+class Prediction:
+    """One part of a prediction, with the outcome that refutes that part."""
+
+    claim: str
+    refuted_if: str
+    basis: str
+    """Where the model says its numbers come from. Nothing checks this."""
+
+
+@dataclass(frozen=True)
 class Topic:
     """A candidate topic and the gaps it answers. A topic of the model's own has none."""
 
     title: str
     question: str
-    prediction: str
+    observable: str
+    """The definition of the measured quantity."""
+    predictions: tuple[Prediction, ...]
     method: str
     hours: float
     """The model's own estimate. Only a small test run can confirm it."""
@@ -130,12 +157,19 @@ class Topic:
     if_refuted: str
     gaps: tuple[Gap, ...]
 
+    @property
+    def prediction(self) -> str:
+        """All parts of the prediction, each with the outcome that refutes it."""
+        return " ".join(f"{p.claim} (Refuted if: {p.refuted_if})" for p in self.predictions)
+
     def to_dict(self) -> dict[str, Any]:
         """Return the topic as JSON-ready data."""
         return {
             "title": self.title,
             "question": self.question,
+            "observable": self.observable,
             "prediction": self.prediction,
+            "predictions": [asdict(p) for p in self.predictions],
             "method": self.method,
             "estimated_hours": self.hours,
             "if_confirmed": self.if_confirmed,
@@ -154,7 +188,16 @@ class Topic:
         """Return the topic as Markdown lines, without its title."""
         lines = [
             f"\n{self.question}\n",
-            f"- **Prediction:** {self.prediction}",
+            f"- **Measured quantity:** {self.observable}",
+            *(
+                line
+                for p in self.predictions
+                for line in (
+                    f"- **Prediction (a hypothesis):** {p.claim}",
+                    f"  - Refuted if: {p.refuted_if}",
+                    f"  - Basis of its numbers, by the model's own account: {p.basis}",
+                )
+            ),
             f"- **Method:** {self.method}",
             f"- **Estimated computing time:** {self.hours:g} hours (the model's estimate)",
             f"- **If confirmed:** {self.if_confirmed}",
@@ -256,11 +299,19 @@ def _text(entry: Mapping[str, Any], key: str) -> str:
 
 def _topic(entry: Mapping[str, Any], gaps: Sequence[Gap], max_hours: float) -> Topic | None:
     """The topic, or None if it is incomplete, too long to compute or rests on none of *gaps*."""
-    title, question, prediction, method, confirmed, refuted = (
+    title, question, observable, method, confirmed, refuted = (
         _text(entry, key)
-        for key in ("title", "question", "prediction", "method", "if_confirmed", "if_refuted")
+        for key in ("title", "question", "observable", "method", "if_confirmed", "if_refuted")
     )
-    if not all((title, question, prediction, method, confirmed, refuted)):
+    parts = _entries(entry, "predictions")
+    predictions = tuple(
+        Prediction(claim, refuted_if, _text(part, "basis") or "none given")
+        for part in parts
+        if (claim := _text(part, "claim")) and (refuted_if := _text(part, "refuted_if"))
+    )
+    if len(predictions) < len(parts):
+        return None  # a part that nothing can refute
+    if not all((title, question, observable, predictions, method, confirmed, refuted)):
         return None
     try:
         hours = float(entry.get("hours") or 0)
@@ -275,7 +326,7 @@ def _topic(entry: Mapping[str, Any], gaps: Sequence[Gap], max_hours: float) -> T
     basis = tuple(gaps[n - 1] for n in numbers if n)
     if gaps and not basis:
         return None
-    return Topic(title, question, prediction, method, hours, confirmed, refuted, basis)
+    return Topic(title, question, observable, predictions, method, hours, confirmed, refuted, basis)
 
 
 def _usable(payload: Mapping[str, Any], gaps: Sequence[Gap], max_hours: float) -> list[Topic]:

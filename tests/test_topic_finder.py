@@ -38,7 +38,14 @@ def topic(**changes):
     return {
         "title": "Arclength and Arnold diffusion",
         "question": "Does the indicator detect it?",
-        "prediction": "It misses diffusion slower than the integration time.",
+        "observable": "Arclength of the orbit after n steps",
+        "predictions": [
+            {
+                "claim": "It misses slow diffusion.",
+                "refuted_if": "It finds half of the cases.",
+                "basis": "a guess",
+            }
+        ],
         "method": "Two coupled standard maps",
         "hours": 6,
         "if_confirmed": "The indicator has a limit.",
@@ -98,7 +105,10 @@ def test_contradiction_needs_a_sentence_from_each_paper():
         {"gaps": [7]},
         {"gaps": []},
         {"gaps": None},
-        {"prediction": ""},
+        {"observable": ""},
+        {"predictions": []},
+        {"predictions": "It misses slow diffusion."},
+        {"predictions": [{"claim": "It misses slow diffusion.", "basis": "a guess"}]},
         {"if_refuted": None},
         {"hours": 25},
         {"hours": 0},
@@ -108,6 +118,19 @@ def test_contradiction_needs_a_sentence_from_each_paper():
 )
 def test_unusable_topic_is_dropped(changes):
     assert run([gap({"1": OPEN_QUOTE})], [topic(**changes)]).topics == ()
+
+
+def test_each_part_of_a_prediction_shows_its_own_refutation_and_basis():
+    parts = [
+        {"claim": "Larger steps work.", "refuted_if": "They fail.", "basis": "Derived from order."},
+        {"claim": "The gain ends at e = 0.6.", "refuted_if": "It does not end."},
+    ]
+    report = run([gap({"1": OPEN_QUOTE})], [topic(predictions=parts)])
+
+    text = report.to_markdown()
+    for shown in ("They fail.", "It does not end.", "Derived from order.", "none given"):
+        assert shown in text
+    assert report.to_dict()["topics"][0]["predictions"][1]["refuted_if"] == "It does not end."
 
 
 def test_count_limits_the_topics():

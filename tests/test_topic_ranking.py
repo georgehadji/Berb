@@ -9,17 +9,18 @@ from types import SimpleNamespace
 import pytest
 
 from berb.literature.models import Paper
-from berb.trends.topic_finder import Gap, Topic
+from berb.trends.topic_finder import Gap, Prediction, Topic
 from berb.trends.topic_ranking import DYNAMICS_JOURNALS, Journal, rank_topics
 
 CMDA = DYNAMICS_JOURNALS[0]
 CRITERIA = ["the indicator detects slow diffusion", "a symplectic map in four dimensions"]
 SOURCE = Paper(paper_id="s", title="Arclength indicator", abstract="Diffusion is open.", year=2024)
+PART = Prediction("It does not.", "It does.", "a guess")
 
 
 def topic(title="Diffusion and arclength"):
     gap = Gap("open_question", "untested", ((SOURCE, "Diffusion is open."),))
-    return Topic(title, "Does it?", "It does not.", "Maps", 6, "a", "b", (gap,))
+    return Topic(title, "Does it?", "Median time", (PART,), "Maps", 6, "a", "b", (gap,))
 
 
 def related(count, venue=CMDA.name, year=2024, start=0):
