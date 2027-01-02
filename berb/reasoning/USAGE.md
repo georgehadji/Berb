@@ -2,7 +2,7 @@
 
 ## Overview
 
-Berb provides **8 reasoning methods in a registry, and a pre-mortem for experiment plans,** for enhanced decision-making throughout the 23-stage research pipeline. Each method is implemented **once** in its dedicated file and can be reused via the **registry pattern**.
+Berb provides **7 reasoning methods in a registry, a pre-mortem for experiment plans and a challenge of decisions,** for enhanced decision-making throughout the 23-stage research pipeline. Each method is implemented **once** in its dedicated file and can be reused via the **registry pattern**.
 
 ## Architecture
 
@@ -14,7 +14,7 @@ berb/reasoning/
 ├── multi_perspective.py  # 4-perspective analysis (constructive, destructive, systemic, minimalist)
 ├── pre_mortem.py         # Failure identification via prospective hindsight
 ├── bayesian.py           # Probability-based belief updates
-├── debate.py             # Pro/Con arguments with judge evaluation
+├── debate.py             # Challenge of a doubtful decision
 ├── dialectical.py        # Hegelian triad (thesis → antithesis → synthesis)
 ├── research.py           # Iterative search and synthesis
 ├── socratic.py           # Question-driven understanding
@@ -50,8 +50,8 @@ assert method is method2  # True
 from berb.reasoning.registry import create_reasoner
 
 # Always creates a NEW instance
-method1 = create_reasoner("debate", llm_client, num_arguments=3)
-method2 = create_reasoner("debate", llm_client, num_arguments=5)
+method1 = create_reasoner("jury", llm_client, jury_size=3)
+method2 = create_reasoner("jury", llm_client, jury_size=5)
 
 assert method1 is not method2  # True - different instances
 ```
@@ -151,34 +151,15 @@ sensitivity = result.output["sensitivity"]
 
 ---
 
-### 4. Debate Method
+### 4. Debate
 
 **File:** `berb/reasoning/debate.py`
 
-**Purpose:** Structured debate with Pro/Con arguments and Judge evaluation.
-
-**Process:**
-1. Generate Pro arguments supporting a position
-2. Generate Con arguments opposing the position
-3. Judge evaluates arguments and declares winner
-4. Balanced conclusion based on debate
-
-**Usage:**
-```python
-from berb.reasoning.registry import get_reasoner
-
-method = get_reasoner("debate", llm_client, num_arguments=5)
-context = create_context(
-    stage_id="RESEARCH_DECISION",
-    stage_name="Research Decision",
-    input_data={"position": "Continue with approach A"},
-)
-result = await method.execute(context)
-
-# Access results
-winner = result.output["winner"]  # "pro", "con", or "undecided"
-conclusion = result.output["conclusion"]
-```
+Two plain functions, not in the registry. Stage 15 uses them with `research.challenge_decision: true`.
+`find_doubt(decision, hypotheses, summary)` finds, without a model, a REFINE or PIVOT although every
+hypothesis has its verdict, or a PROCEED although a check failed. `challenge(...)` has a second vendor
+argue against that decision and the first answer once; a third decides with a quote from the
+evidence. Without a valid answer the decision stands.
 
 ---
 
@@ -383,8 +364,8 @@ Create a new reasoning method instance (always fresh).
 
 **Example:**
 ```python
-method1 = create_reasoner("debate", llm_client, num_arguments=3)
-method2 = create_reasoner("debate", llm_client, num_arguments=5)
+method1 = create_reasoner("jury", llm_client, jury_size=3)
+method2 = create_reasoner("jury", llm_client, jury_size=5)
 ```
 
 ---
@@ -398,8 +379,9 @@ List all available reasoning methods.
 **Example:**
 ```python
 from berb.reasoning.registry import list_reasoners
+
 print(list_reasoners())
-# ['multi_perspective', 'bayesian', 'debate', ...]
+# ['multi_perspective', 'bayesian', 'jury', ...]
 ```
 
 ---
@@ -448,10 +430,7 @@ from berb.reasoning.registry import create_reasoner
 import asyncio
 
 # Create independent instances for parallel execution
-tasks = [
-    create_reasoner("perspective", llm_client).execute(ctx)
-    for ctx in contexts
-]
+tasks = [create_reasoner("perspective", llm_client).execute(ctx) for ctx in contexts]
 results = await asyncio.gather(*tasks)
 ```
 
@@ -473,11 +452,12 @@ import pytest
 from berb.reasoning.registry import get_reasoner, ReasonerRegistry
 from berb.reasoning.base import create_context
 
+
 @pytest.mark.asyncio
 async def test_multi_perspective():
     # Clear singletons for test isolation
     ReasonerRegistry.clear_singletons()
-    
+
     # Get reasoner
     method = get_reasoner("multi_perspective", mock_llm)
     context = create_context(
@@ -485,10 +465,10 @@ async def test_multi_perspective():
         stage_name="Test Stage",
         input_data={"problem": "test problem"},
     )
-    
+
     # Execute
     result = await method.execute(context)
-    
+
     # Assert
     assert result.success
     assert "perspectives" in result.output
@@ -532,10 +512,12 @@ result = await method.execute(context)
 ```python
 # Check available methods
 from berb.reasoning.registry import list_reasoners
+
 print(list_reasoners())
 
 # Ensure method type is correct
 from berb.reasoning import MethodType
+
 method = get_reasoner(MethodType.BAYESIAN, llm_client)  # ✅
 method = get_reasoner("bayesian", llm_client)  # ✅
 method = get_reasoner("unknown", llm_client)  # ❌ ValueError
@@ -546,6 +528,7 @@ method = get_reasoner("unknown", llm_client)  # ❌ ValueError
 ```python
 # Clear singletons if needed
 from berb.reasoning.registry import ReasonerRegistry
+
 ReasonerRegistry.clear_singletons()
 
 # Verify same instance
@@ -563,6 +546,7 @@ method = get_reasoner("bayesian")  # May fail if llm_client required
 
 # Check method requirements
 from berb.reasoning.registry import ReasonerRegistry
+
 print(ReasonerRegistry.list_available())
 ```
 

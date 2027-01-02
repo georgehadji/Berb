@@ -7,7 +7,7 @@ Available Methods:
 - Multi-Perspective: 4 perspectives (constructive, destructive, systemic, minimalist)
 - Pre-Mortem: checks for an experiment plan (functions, not in the registry)
 - Bayesian Reasoning: Probability-based belief updates
-- Debate: Pro/Con arguments with judge evaluation
+- Debate: challenge of a doubtful decision (functions, not in the registry)
 - Dialectical: Thesis/Antithesis/Aufhebung synthesis
 - Research: Iterative search and synthesis
 - Socratic: Question-driven understanding
@@ -28,7 +28,7 @@ Usage:
     result = await method.execute(context)
 
     # Create new instance (always fresh)
-    method = create_reasoner("debate", llm_client, num_arguments=5)
+    method = create_reasoner("jury", llm_client, jury_size=5)
     result = await method.execute(context)
 
     # List available methods
@@ -51,9 +51,10 @@ from berb.reasoning.bayesian import (
     Hypothesis,
 )
 from berb.reasoning.debate import (
-    Argument,
-    DebateMethod,
-    DebateResult,
+    Challenge,
+    Doubt,
+    challenge,
+    find_doubt,
 )
 from berb.reasoning.dialectical import (
     DialecticalMethod,
@@ -128,9 +129,10 @@ __all__ = [
     "Evidence",
     "BayesianResult",
     # Debate
-    "DebateMethod",
-    "Argument",
-    "DebateResult",
+    "Challenge",
+    "Doubt",
+    "challenge",
+    "find_doubt",
     # Dialectical
     "DialecticalMethod",
     "DialecticalPosition",

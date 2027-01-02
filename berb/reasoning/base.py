@@ -25,7 +25,6 @@ class MethodType(StrEnum):
 
     MULTI_PERSPECTIVE = "multi_perspective"
     BAYESIAN = "bayesian"
-    DEBATE = "debate"
     DIALECTICAL = "dialectical"
     RESEARCH = "research"
     SOCRATIC = "socratic"

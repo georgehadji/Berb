@@ -200,6 +200,11 @@ class ResearchConfig:
     uploaded_file_paths: tuple[str, ...] = ()
     """Absolute paths to user-uploaded PDFs/data files for ingestion."""
 
+    challenge_decision: bool = False
+    """Stage 15: a decision that conflicts with the verdicts or the checks of the run is argued once
+    by two vendors and decided by a third (berb/reasoning/debate.py). Needs OpenRouter and
+    ``models.by_stage``."""
+
     discovery: DiscoveryConfig = field(default_factory=DiscoveryConfig)
 
 
@@ -1179,6 +1184,9 @@ class RCConfig:
                     research.get("graceful_degradation", ResearchConfig.graceful_degradation)
                 ),
                 uploaded_file_paths=tuple(research.get("uploaded_file_paths") or ()),
+                challenge_decision=bool(
+                    research.get("challenge_decision", ResearchConfig.challenge_decision)
+                ),
                 discovery=_parse_discovery_config(research.get("discovery") or {}),
             ),
             runtime=RuntimeConfig(

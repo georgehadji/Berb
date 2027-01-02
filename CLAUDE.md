@@ -183,6 +183,7 @@ adding a constant, table or default, look for its owner here.
 | Rules for generated Julia | `_RULES` in `berb/experiment/julia.py` |
 | Check, repair and review of generated Julia | `berb/experiment/julia_review.py` |
 | Checks fixed before an experiment: form, limits, pass or fail | `berb/experiment/checks.py` (proposed by `berb/reasoning/pre_mortem.py`, off unless `experiment.design_checks`) |
+| When a decision of stage 15 is doubtful, and when a challenge changes it | `berb/reasoning/debate.py` (off unless `research.challenge_decision`) |
 | A reviewer's comment: form, status changes, when it counts as confirmed | `berb/review/objections.py`, decided in `berb/review/blind_check.py` (off unless `writing.refinement.strategy: objections`) |
 | Choice of GPU or CPU in generated Julia | `berb/experiment/julia_device.jl` |
 | Look, standard charts and measured checks of figures | `berb/agents/figure_agent/figure_kit.py` (copied next to each plotting script) |

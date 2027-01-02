@@ -1,4 +1,4 @@
-"""Integration tests for all 8 reasoning methods with a mock router.
+"""Integration tests for all 7 reasoning methods with a mock router.
 
 Tests verify:
 - Router integration works correctly
@@ -17,7 +17,6 @@ import pytest
 
 from berb.reasoning.base import ReasoningContext
 from berb.reasoning.bayesian import BayesianMethod
-from berb.reasoning.debate import DebateMethod
 from berb.reasoning.dialectical import DialecticalMethod
 from berb.reasoning.jury import JuryMethod
 from berb.reasoning.multi_perspective import MultiPerspectiveMethod
@@ -206,25 +205,6 @@ class TestBayesianIntegration:
 
 
 # =============================================================================
-# Debate Integration Tests
-# =============================================================================
-
-
-class TestDebateIntegration:
-    """Integration tests for Debate method."""
-
-    @pytest.mark.asyncio
-    async def test_with_router(self, mock_router, test_context):
-        """Test Debate with router."""
-        test_context.input_data["topic"] = "Test debate topic"
-        method = DebateMethod(router=mock_router, num_arguments=2)
-        result = await method.execute(test_context)
-
-        assert result.success
-        assert "winner" in result.output
-
-
-# =============================================================================
 # Dialectical Integration Tests
 # =============================================================================
 
@@ -324,15 +304,14 @@ class TestJuryIntegration:
 
 
 class TestAllReasonersIntegration:
-    """Integration tests for all 8 reasoning methods together."""
+    """Integration tests for all 7 reasoning methods together."""
 
     @pytest.mark.asyncio
     async def test_all_methods_with_router(self, mock_router, test_context):
-        """Test all 8 methods work with router."""
+        """Test all 7 methods work with router."""
         methods = [
             ("multi_perspective", MultiPerspectiveMethod(router=mock_router, top_k=2)),
             ("bayesian", BayesianMethod(router=mock_router)),
-            ("debate", DebateMethod(router=mock_router, num_arguments=2)),
             ("dialectical", DialecticalMethod(router=mock_router)),
             (
                 "research",
@@ -383,14 +362,13 @@ class TestBackwardCompatibility:
 
     @pytest.mark.asyncio
     async def test_all_methods_with_llm_client(self, test_context):
-        """Test all 8 methods work with llm_client fallback."""
+        """Test all 7 methods work with llm_client fallback."""
         mock_llm = MagicMock()
         mock_llm.chat = AsyncMock(return_value=MagicMock(content='{"result": "mock"}'))
 
         methods = [
             MultiPerspectiveMethod(llm_client=mock_llm, top_k=2),
             BayesianMethod(llm_client=mock_llm),
-            DebateMethod(llm_client=mock_llm, num_arguments=2),
             DialecticalMethod(llm_client=mock_llm),
             ResearchMethod(llm_client=mock_llm, search_client=MagicMock(), max_iterations=2),
             SocraticMethod(llm_client=mock_llm, depth=1),
