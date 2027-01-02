@@ -10,6 +10,7 @@ from __future__ import annotations
 import pytest
 
 from berb.config import _parse_models_config
+from berb.llm.cross_model import provider_family
 from berb.llm.openrouter_models_data import OPENROUTER_MODELS
 from berb.llm.registry import (
     STAGE_TASKS,
@@ -43,9 +44,14 @@ def test_vision_tasks_use_vision_capable_models(task: str) -> None:
         )
 
 
-def test_every_task_has_a_fallback() -> None:
-    for task, profile in TASK_PROFILES.items():
-        assert profile.fallbacks, f"{task!r} has no fallback chain"
+def test_every_task_has_a_fallback_except_the_further_critics() -> None:
+    alone = {task for task, profile in TASK_PROFILES.items() if not profile.fallbacks}
+    assert alone == {"review_second", "review_third"}
+
+
+def test_the_three_critics_are_from_three_vendors() -> None:
+    seats = ("review", "review_second", "review_third")
+    assert len({provider_family(TASK_PROFILES[seat].primary) for seat in seats}) == 3
 
 
 def test_fallbacks_are_distinct_from_primary() -> None:

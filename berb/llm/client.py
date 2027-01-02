@@ -751,6 +751,12 @@ class LLMClient:
                         truncated=resp.truncated,
                         raw=resp.raw,
                     )
+                if resp.truncated and not (resp.content or "").strip():
+                    logger.warning(
+                        "%s sent no answer: it used all %d output tokens, probably for reasoning",
+                        m,
+                        resp.completion_tokens,
+                    )
                 return resp
             except SpendingLimitReachedError:
                 raise

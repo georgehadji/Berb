@@ -91,6 +91,20 @@ TASK_PROFILES: dict[str, TaskProfile] = {
         temperature=0.6,
         effort="medium",
     ),
+    # Further critics next to "review", each on another vendor. Without fallbacks: a second
+    # seat that quietly runs on the first one's model is no second opinion.
+    "review_second": TaskProfile(
+        primary="openai/gpt-6.2-sol",
+        fallbacks=(),
+        temperature=0.6,
+        effort="medium",
+    ),
+    "review_third": TaskProfile(
+        primary="anthropic/claude-opus-5.6",
+        fallbacks=(),
+        temperature=0.6,
+        effort="medium",
+    ),
     "code_review": TaskProfile(
         primary="anthropic/claude-opus-5.6",
         fallbacks=("google/gemini-4-neon", "moonshotai/kimi-k3.2-flash"),
@@ -208,6 +222,8 @@ class ModelsConfig:
     code: str = ""
     writing: str = ""
     review: str = ""
+    review_second: str = ""
+    review_third: str = ""
     code_review: str = ""
     vision: str = ""
     image_gen: str = ""

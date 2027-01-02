@@ -50,6 +50,7 @@ One line per noun: name, owner, universe, status. The clusters `pipeline-core`, 
 
 ## integrity-review
 - 5 reviewers and Area Chair ensemble: `berb/review/ensemble.py`. live, stub
+- review by several models, each serious comment checked blind: `berb/review/objections.py`, `panel.py`, `blind_check.py`, `support.py`, glue in `berb/pipeline/stage_impls/_objections.py`; `scripts/review_run.py` runs it on a finished run. live, off by default, stub
 - score-gated revision loop: `berb/review/refinement.py`. live, stub
 - claim manifests, evidence, citation anchors: `berb/integrity/`. live, stub
 - paper verifier, hallucination detector, citation verifier (parked): `berb/pipeline/paper_verifier.py`, `berb/pipeline/hallucination_detector.py`, `berb/pipeline/citation_verification.py`. live, stub
