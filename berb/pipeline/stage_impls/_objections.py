@@ -38,7 +38,11 @@ from berb.review.support import check_citations
 
 logger = logging.getLogger(__name__)
 
-SEATS = ("review", "review_second", "review_third")
+# The first trial, with three critics: everything that "review" found, one of these two found too.
+CRITICS = ("review_second", "review_third")
+SEATS = (*CRITICS, "review")
+"""Who may decide a comment. "review" decides what both critics raised."""
+
 _CITATIONS = "literature"
 
 # What stages 19 to 23 cost in the first full run ($2.12), with some room.
@@ -183,6 +187,24 @@ def checkers(objection: Objection, answered: Mapping[str, str], config: RCConfig
     return [t for t in tasks if vendor(t) not in raisers] or tasks
 
 
+_CHEAP_TO_DECIDE = (EvidenceKind.NUMBER, EvidenceKind.SOURCE)
+
+
+def in_order_of_checking(objections: Sequence[Objection]) -> list[Objection]:
+    """What a limited budget should decide first.
+
+    Cheap questions come first, and a second comment on a passage waits until each has had one.
+    """
+    seen: dict[str, int] = {}
+    keyed: list[tuple[int, int, Objection]] = []
+    for o in objections:
+        cheap = o.kind in _CHEAP_TO_DECIDE
+        keyed.append((0 if cheap else 1, seen.get(o.passage, 0), o))
+        if o.severity is ObjectionSeverity.SERIOUS:
+            seen[o.passage] = seen.get(o.passage, 0) + 1
+    return [o for *_, o in sorted(keyed, key=lambda k: k[:2])]
+
+
 @dataclass(frozen=True)
 class ReviewReport:
     panel: PanelResult
@@ -210,7 +232,7 @@ def review(
 ) -> ReviewReport:
     """Comments of every critic and of the citation check, each serious one decided if possible."""
     asker = _Asker(llm, config, keep_usd)
-    seats = [Seat(task, asker.ask(task, _CRITIC_TOKENS)) for task in SEATS]
+    seats = [Seat(task, asker.ask(task, _CRITIC_TOKENS)) for task in CRITICS]
     panel = convene(evidence.paper, evidence.for_critics(), seats)
     on_sources = check_citations(
         evidence.paper,
@@ -225,7 +247,7 @@ def review(
 
     settled: list[Objection] = []
     answers: dict[str, list[Answer]] = {}
-    for objection in merged([*panel.objections, *on_sources]):
+    for objection in in_order_of_checking(merged([*panel.objections, *on_sources])):
         if objection.severity is ObjectionSeverity.SERIOUS:
             checks: list[Check] = []
             if evidence.deciding(objection):
