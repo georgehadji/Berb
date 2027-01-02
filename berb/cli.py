@@ -944,7 +944,7 @@ def _check_topics(
 
 
 def _suggest_topics(config: RCConfig, domains: list[str], args: argparse.Namespace) -> int:
-    """Propose topics from what recent papers leave open. Calls a paid model."""
+    """Propose research topics, and check and rank them. Calls a paid model."""
     from datetime import date
 
     from berb.literature.search import search_papers
@@ -1496,7 +1496,7 @@ def main(argv: list[str] | None = None) -> int:
     _ = trends_p.add_argument(
         "--suggest-topics",
         action="store_true",
-        help="Suggest topics from what recent papers leave open (calls a paid model)",
+        help="Suggest research topics and check that they are new (calls a paid model)",
     )
     _ = trends_p.add_argument("--count", type=int, default=8, help="Most topics to suggest")
     _ = trends_p.add_argument("--top", type=int, default=5, help="Most topics to keep after checks")

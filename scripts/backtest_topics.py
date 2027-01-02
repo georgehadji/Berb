@@ -23,7 +23,6 @@ import json
 import random
 import sys
 from collections.abc import Callable
-from dataclasses import replace
 from pathlib import Path
 from typing import Any
 
@@ -32,8 +31,6 @@ from berb.literature.models import Paper
 from berb.literature.novelty import (
     NoveltyReport,
     Overlap,
-    _ask_json,
-    _entries,
     _extract_json_object,
     check_novelty,
 )
@@ -43,7 +40,7 @@ from berb.llm import create_llm_client
 from berb.llm.cost_tracker import get_cost_tracker
 from berb.llm.registry import resolve, routes_by_stage
 from berb.llm.rerank import try_rerank
-from berb.trends.topic_finder import Gap, Topic, _topic, find_topics
+from berb.trends.topic_finder import find_topics, free_topics
 from berb.trends.topic_ranking import DYNAMICS_JOURNALS
 
 FIELDS = (
@@ -59,22 +56,6 @@ FIELDS = (
 )
 # The most that one call can plausibly cost.
 RESERVE_USD = 0.5
-
-CONTROL_PROMPT = """\
-You are a senior researcher in: {fields}.
-
-Propose {count} original research topics in these fields. Each topic must:
-- be a numerical study: computation and simulation, not a proof or a laboratory experiment
-- finish within {max_hours:g} hours on one ordinary computer, all runs included
-- ask one question, with a prediction that the computation can show to be wrong
-- name the system or map, the quantity that is measured and the parameter range
-- be worth publishing whichever way the result comes out
-- go beyond repeating a published calculation with other parameter values
-
-Reply with JSON only:
-{{"topics": [{{"title": "...", "question": "...", "prediction": "...", "method": "...",
-"hours": <number>, "if_confirmed": "what we learn", "if_refuted": "what we learn"}}]}}
-"""
 
 
 class Models:
@@ -186,20 +167,6 @@ def calibrate(models: Models, config: RCConfig, cutoff: int, count: int) -> list
     return rows
 
 
-def control_topics(
-    fields: list[str], count: int, max_hours: float, ask: Callable[[str], str]
-) -> list[Topic]:
-    """Topics from the model alone."""
-    payload = _ask_json(
-        ask,
-        CONTROL_PROMPT.format(fields=", ".join(fields), count=count, max_hours=max_hours),
-    )
-    # The finder's own rules for a usable topic ask for a gap; these topics have none.
-    stand_in = [Gap("open_question", "", ())]
-    topics = (_topic({**e, "gaps": [1]}, stand_in, max_hours) for e in _entries(payload, "topics"))
-    return [replace(t, gaps=()) for t in topics if t][:count]
-
-
 def _propose(
     models: Models, config: RCConfig, out: Path, args: argparse.Namespace
 ) -> list[tuple[str, dict[str, Any]]]:
@@ -221,9 +188,12 @@ def _propose(
         count=args.count,
         max_hours=args.max_hours,
         year_max=args.cutoff,
+        free=False,  # the other set
     )
     _save(out / "berb_topics.json", found.to_dict())
-    control = control_topics(args.fields, args.count, args.max_hours, models.asker("reasoning"))
+    control = free_topics(
+        args.fields, models.asker("reasoning"), count=args.count, max_hours=args.max_hours
+    )
     print(f"{len(found.topics)} topics from Berb, {len(control)} from the model alone")
     return [("berb", t.to_dict()) for t in found.topics] + [
         ("control", t.to_dict()) for t in control
