@@ -44,6 +44,9 @@ class LoopState:
     refused: Mapping[str, str] = field(default_factory=dict)
     """Comments whose last correction was undone, and why."""
 
+    measured: frozenset[str] = frozenset()
+    """Comments that an extra run has given a number for. Each gets one run."""
+
     round: int = 0
     stalled: bool = False
     """The last round settled nothing and changed nothing."""
@@ -83,6 +86,13 @@ class ConsensusResult:
 Propose = Callable[[LoopState, Sequence[Objection]], Mapping[str, Proposal]]
 """The state and the minor comments to hand over; returns the author's answer to each point."""
 
+Measure = Callable[[Objection, str], str]
+"""Makes an extra run for a comment, given why; returns "" or the reason why there is no result."""
+
+
+def no_experiments(_: Objection, why: str) -> str:
+    return why
+
 
 def next_step(state: LoopState, *, max_rounds: int, money: bool) -> Stop | None:
     """Why the loop ends here, or None if another round makes sense."""
@@ -120,10 +130,12 @@ def reach_consensus(
     has_money: Callable[[], bool],
     record: Callable[[dict[str, Any]], None],
     max_rounds: int,
+    measure: Measure = no_experiments,
 ) -> ConsensusResult:
     """Correct the paper round by round until :func:`next_step` gives a reason to stop.
 
-    *check* decides the serious ones of new comments on the given paper.
+    *check* decides the serious ones of new comments on the given paper. A comment that *measure*
+    found a number for goes back to the author in the next round.
     """
     while (stop := next_step(state, max_rounds=max_rounds, money=has_money())) is None:
         before = state
@@ -132,11 +144,18 @@ def reach_consensus(
         by_id = {o.id: o for o in state.objections}
         corrected = correct(state.paper, proposals, by_id, guard)
         confirmed = {o.id for o in state.to_answer}
-        handed_over = {
-            key: f"{p.action}: {p.why}"
-            for key, p in proposals.items()
-            if p.action != "edit" and key in confirmed
-        }
+        handed_over: dict[str, str] = {}
+        measured: set[str] = set()
+        for key, p in proposals.items():
+            if p.action == "edit" or key not in confirmed:
+                continue
+            why = p.why
+            if p.action == "experiment" and key not in state.measured:
+                why = measure(by_id[key], p.why)
+                if not why:
+                    measured.add(key)
+                    continue
+            handed_over[key] = f"{p.action}: {why}"
         state = replace(
             state,
             paper=corrected.paper,
@@ -149,6 +168,7 @@ def reach_consensus(
             wishes={} if proposals else state.wishes,
             for_person={**state.for_person, **handed_over},
             refused={k: why for k, why in corrected.refused.items() if k in confirmed},
+            measured=state.measured | measured,
             round=state.round + 1,
         )
         changed = state.paper != before.paper
@@ -157,13 +177,14 @@ def reach_consensus(
             reading = read(state)
             new = check(state.paper, unknown(reading.raised, state.objections))
             state = replace(state, readers=reading.vendors, objections=(*state.objections, *new))
-        state = replace(state, stalled=not changed and not handed_over)
+        state = replace(state, stalled=not (changed or handed_over or measured))
         record(
             {
                 "round": state.round,
                 "answers": {k: [p.action, p.why] for k, p in proposals.items()},
                 "corrected": sorted(corrected.answered),
                 "refused": dict(corrected.refused),
+                "measured": sorted(measured),
                 "readers": sorted(state.readers) if changed else [],
                 "new": {o.id: [o.status.value, o.claim] for o in new},
                 "open": [o.id for o in state.open],

@@ -982,6 +982,13 @@ class RefinementConfig:
     max_cost_usd: float = 3.0
     """What the corrections of strategy "objections" may cost at stage 19."""
 
+    max_experiments: int = 0
+    """How many small extra runs may answer comments at stage 19, at most two
+    (berb/experiment/supplement.py). Only for Julia projects. They use at most half of
+    ``max_cost_usd``."""
+
+    experiment_timeout_sec: int = 600
+
 
 @dataclass(frozen=True)
 class RelatedWorkConfig:
@@ -2285,6 +2292,12 @@ def _parse_refinement_config(ref: dict[str, Any]) -> RefinementConfig:
             ref.get("veto_on_dropped_citations", RefinementConfig.veto_on_dropped_citations)
         ),
         max_cost_usd=max(0.0, _safe_float(ref.get("max_cost_usd"), default.max_cost_usd)),
+        max_experiments=min(
+            2, max(0, _safe_int(ref.get("max_experiments"), default.max_experiments))
+        ),
+        experiment_timeout_sec=max(
+            1, _safe_int(ref.get("experiment_timeout_sec"), default.experiment_timeout_sec)
+        ),
     )
 
 

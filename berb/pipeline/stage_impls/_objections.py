@@ -186,7 +186,7 @@ class Asker:
 
     log: ReplyLog | None = None
 
-    def ask(self, task: str, max_tokens: int, *, whole: bool = False) -> Ask:
+    def ask(self, task: str, max_tokens: int, *, whole: bool = False, as_json: bool = True) -> Ask:
         """A caller for *task*. With *whole*, a reply cut at the limit counts as none."""
 
         def call(prompt: str) -> Reply:
@@ -201,7 +201,7 @@ class Asker:
                 self.refused += 1
                 raise RuntimeError(f"No money for a call of up to ${most:.2f} to {task}")
             response = _chat_with_prompt(
-                self.llm, "", prompt, json_mode=True, max_tokens=max_tokens, task=task
+                self.llm, "", prompt, json_mode=as_json, max_tokens=max_tokens, task=task
             )
             if whole and getattr(response, "truncated", False):
                 raise RuntimeError(f"The reply of {task} was cut at the limit")

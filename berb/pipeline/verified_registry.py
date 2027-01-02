@@ -20,6 +20,7 @@ from decimal import Decimal
 from pathlib import Path
 from typing import Any
 
+from berb.experiment.supplement import SUPPLEMENTS
 from berb.pipeline.contracts import ExperimentSummary
 
 logger = logging.getLogger(__name__)
@@ -491,6 +492,18 @@ class VerifiedRegistry:
                         logger.debug("from_run_dir: enriched from %s", rl_path.name)
                 except (OSError, _json_rd.JSONDecodeError) as exc:
                     logger.warning("from_run_dir: skipping malformed %s: %s", rl_path, exc)
+
+        # Small runs that stage 19 added: their numbers may be stated, and nothing else changes,
+        # so they cannot move the primary metric or a condition of the main experiment.
+        for path in sorted(run_dir.glob(f"stage-19*/{SUPPLEMENTS}")):
+            try:
+                added = _json_rd.loads(path.read_text(encoding="utf-8"))
+                for result in added:
+                    sub = cls.from_experiment(result, metric_direction=metric_direction)
+                    target.values = {**sub.values, **target.values}
+                    target.unrounded |= sub.unrounded
+            except (OSError, _json_rd.JSONDecodeError, AttributeError, TypeError) as exc:
+                logger.warning("from_run_dir: skipping malformed %s: %s", path, exc)
 
         # Recompute per-condition stats after merging
         for cond in target.conditions.values():

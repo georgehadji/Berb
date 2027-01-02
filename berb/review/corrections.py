@@ -11,6 +11,7 @@ import re
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass, field
 
+from berb.experiment.supplement import LABEL
 from berb.review.objections import Objection
 from berb.review.panel import Ask
 from berb.utils.model_json import ask_json, read_entries
@@ -35,6 +36,10 @@ For each point choose one action:
 - "experiment": only a number that was not measured could answer it, and a small run could give it.
 - "person": an honest answer changes the main question, a hypothesis or a rule that was fixed before
   the results.
+
+If the evidence of a point holds a small extra run, answer the point with an edit that states what it
+measured and, in the same edit, that it was "{label}". It decides no hypothesis, and no verdict may
+change because of it.
 
 Prefer "edit": a claim can almost always be limited to what the results show. Never invent a number,
 a source or a result. Use only numbers from the paper, the results or the point itself. Keep every
@@ -103,6 +108,7 @@ def propose(
         _PROMPT.format(
             paper=wrap_untrusted(paper, "paper"),
             results=wrap_untrusted(results, "results"),
+            label=LABEL,
             points=wrap_untrusted(json.dumps(points, ensure_ascii=False, indent=1), "points"),
         ),
     )
