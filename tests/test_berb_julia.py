@@ -344,10 +344,14 @@ class _LLM:
     def __init__(self, *replies: str) -> None:
         self.replies = list(replies)
         self.prompts: list[str] = []
+        self.tasks: list[object] = []
 
-    def chat(self, messages: list[dict[str, str]], **_: object) -> SimpleNamespace:
+    def chat(self, messages: list[dict[str, str]], **options: object) -> SimpleNamespace:
         self.prompts.append(messages[-1]["content"])
-        return SimpleNamespace(content=self.replies.pop(0), finish_reason="stop", truncated=False)
+        self.tasks.append(options.get("task"))
+        return SimpleNamespace(
+            content=self.replies.pop(0), model="m", finish_reason="stop", truncated=False
+        )
 
 
 def _config(tmp_path: Path) -> RCConfig:
@@ -394,6 +398,7 @@ def test_stage_10_repairs_reviews_and_writes_the_project(tmp_path: Path) -> None
     assert result.status is StageStatus.DONE, result.error
     assert "ParseError" in llm.prompts[1]
     assert "wrong sign" in llm.prompts[3]
+    assert llm.tasks == [None, None, "code_review", None, "code_review"]
     written = {p.name: p.read_text(encoding="utf-8") for p in (stage_dir / "experiment").iterdir()}
     assert written.keys() == PROJECT.keys()
     assert "+ k" in written["map.jl"]
@@ -412,6 +417,59 @@ def test_stage_10_repairs_a_project_that_gets_the_known_result_wrong(tmp_path: P
     assert result.status is StageStatus.DONE, result.error
     assert "known result was not reproduced" in llm.prompts[1]
     assert "+= 2k" not in (stage_dir / "experiment" / "main.jl").read_text("utf-8")
+
+
+def _known_result(right: bool, tests_the_method: bool) -> str:
+    known = {"right": right, "tests_the_method": tests_the_method, "why": "use ln(K/2)"}
+    return json.dumps({"tests_the_plan": True, "known_result": known, "problems": []})
+
+
+def _without_julia(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The review loop alone: the checks that run Julia find nothing."""
+    monkeypatch.setattr(julia, "unavailable", lambda _experiment: None)
+    monkeypatch.setattr(_julia_generation, "_problems", lambda _files, _config: "")
+
+
+@pytest.mark.parametrize("verdict", [(False, True), (True, False)])
+def test_stage_10_replaces_a_known_result_the_reviewer_rejects(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, verdict: tuple[bool, bool]
+) -> None:
+    _without_julia(monkeypatch)
+    better = MAIN.replace("200_000", "300_000")
+    llm = _LLM(
+        _reply(PROJECT),
+        _known_result(*verdict),
+        _reply({"main.jl": better}),
+        _known_result(True, True),
+    )
+    stage_dir, result = _stage_10(tmp_path, llm)
+    assert result.status is StageStatus.DONE, result.error
+    assert "use ln(K/2)" in llm.prompts[2]
+    assert "300_000" in (stage_dir / "experiment" / "main.jl").read_text("utf-8")
+    review = json.loads((stage_dir / "julia_review.json").read_text("utf-8"))
+    assert review["reviewed_by"] == "m"
+
+
+def test_stage_10_fails_if_a_rejected_known_result_cannot_be_replaced(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _without_julia(monkeypatch)
+    answers = iter([""])  # the first version passes, every fix breaks the checks
+    monkeypatch.setattr(_julia_generation, "_problems", lambda *_: next(answers, "broken"))
+    fixes = [_reply({"main.jl": MAIN})] * (1 + _julia_generation._MAX_REPAIRS)
+    _, result = _stage_10(tmp_path, _LLM(_reply(PROJECT), _known_result(False, True), *fixes))
+    assert result.status is StageStatus.FAILED
+    assert "known result" in (result.error or "")
+
+
+def test_stage_10_asks_again_if_the_review_has_no_verdict(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _without_julia(monkeypatch)
+    llm = _LLM(_reply(PROJECT), "no JSON", _known_result(True, True))
+    _, result = _stage_10(tmp_path, llm)
+    assert result.status is StageStatus.DONE, result.error
+    assert llm.replies == []
 
 
 @needs_julia

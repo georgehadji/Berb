@@ -82,7 +82,7 @@ PROJECT:
 Return every file you change in full, each in a ```filename:xxx.jl block. Change nothing else.
 """
 
-_REVIEW = """Review this Julia project before it runs.
+_REVIEW = """Review this Julia project before it runs. Another model wrote it.
 
 TOPIC: {topic}
 
@@ -94,17 +94,45 @@ PROJECT:
 
 Look only for faults that would make the results wrong or beside the point: wrong equations of motion,
 maps or derivatives; a deviation vector or tangent map that does not match the map or flow; an
-integrator that is not what its name says; conditions that are identical; made-up results; a
-validation that skips the experiment's own functions, copies its answer or has a wrong known value;
-data races between threads; an experiment that does not test the plan; methods it will not run
-because of an undefined name or a wrong argument type. Ignore style.
+integrator that is not what its name says; conditions that are identical; made-up results; data
+races between threads; an experiment that does not test the plan; methods it will not run because of an undefined name or a wrong argument type. Ignore style.
 
-Reply with JSON only: {{"tests_the_plan": true or false, "problems": ["file: what is wrong and the fix"]}}
+Judge the known result of `main.jl validate` separately, because the writer chose it. The command has
+run and came within a relative error of {tolerance} of the value in the code, which does not show that
+the value is right. Derive or recall the value yourself before you trust the comment that names its
+source. Then decide:
+- right: the known value is correct for exactly these parameters, units and definitions.
+- tests_the_method: it calls the experiment's own functions, does not copy its answer, and would miss
+  the tolerance if the equations, the integrator or the indicator the experiment depends on were wrong.
+
+Reply with JSON only:
+{{"tests_the_plan": true or false,
+"known_result": {{"right": true or false, "tests_the_method": true or false,
+"why": "your own value and how you got it; if either is false, the known result to use instead"}},
+"problems": ["file: what is wrong and the fix"]}}
 """
 
 
 def _project_text(files: dict[str, str]) -> str:
     return "\n\n".join(f"```filename:{name}\n{code}\n```" for name, code in sorted(files.items()))
+
+
+def _faults(review: dict[str, object]) -> list[str] | None:
+    """What the reviewer wants fixed, or None if the reply holds no verdict."""
+    problems = review.get("problems")
+    if not isinstance(problems, list):
+        return None
+    faults = [str(problem) for problem in problems]
+    if _known_result_is_bad(review):
+        faults.append(f"main.jl: the known result of `validate`: {review['known_result']}")
+    return faults
+
+
+def _known_result_is_bad(review: dict[str, object]) -> bool:
+    known = review.get("known_result")
+    return isinstance(known, dict) and (
+        known.get("right") is False or known.get("tests_the_method") is False
+    )
 
 
 def _problems(files: dict[str, str], config: RCConfig) -> str:
@@ -215,14 +243,24 @@ def generate_julia_project(
         answer = _chat_with_prompt(
             llm,
             system,
-            _REVIEW.format(topic=topic, plan=exp_plan, project=_project_text(files)),
+            _REVIEW.format(
+                topic=topic,
+                plan=exp_plan,
+                project=_project_text(files),
+                tolerance=experiment.sandbox.julia_validation_tolerance,
+            ),
             max_tokens=_MAX_TOKENS,
             json_mode=True,
-        ).content
-        parsed = _safe_json_loads(answer, {})
+            task="code_review",
+        )
+        parsed = _safe_json_loads(answer.content, {})
         review = parsed if isinstance(parsed, dict) else {}
-        faults = review.get("problems")
-        if not isinstance(faults, list) or not faults:
+        review["reviewed_by"] = answer.model
+        faults = _faults(review)
+        if faults is None:
+            logger.warning("Stage 10: %s gave no verdict on the project", answer.model)
+            continue
+        if not faults:
             break
         reply = ask(
             _REPAIR.format(
@@ -267,6 +305,8 @@ Lines `condition=<name> seed=<seed> {experiment.metric_key}: <value>` on standar
     )
     if review.get("tests_the_plan") is False and not review.get("fixed"):
         return failed(f"The experiment does not test the plan: {review.get('problems')}")
+    if _known_result_is_bad(review) and not review.get("fixed"):
+        return failed(f"The known result does not check the program: {review['known_result']}")
     artifacts = ("experiment/", "experiment_spec.md", "julia_review.json")
     return StageResult(
         stage=Stage.CODE_GENERATION,

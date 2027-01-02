@@ -124,7 +124,8 @@ Julia if it holds a `main.jl`. `berb/experiment/julia.py` is the one seam:
 prompt rules, command, and the check that `julia_check.jl` does on Julia's own
 syntax tree. `julia main.jl validate` must reproduce a known result within
 `experiment.sandbox.julia_validation_tolerance`; otherwise stage 10 repairs the
-project and the sandbox does not start the experiment. Needs `experiment.mode: sandbox` and `julia` on PATH; packages
+project and the sandbox does not start the experiment. The review of the program and of that known
+result runs on the `code_review` models, which are never those of `code`. Needs `experiment.mode: sandbox` and `julia` on PATH; packages
 outside the standard library go in `experiment.sandbox.julia_packages`. With
 `experiment.orchestrator.enabled` (default off) AI Orchestrator, a separate program, writes
 the first version through `berb/pipeline/orchestrator_bridge.py`; the same checks apply and

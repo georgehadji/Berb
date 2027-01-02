@@ -126,6 +126,7 @@ class ACPClient:
         cache_ttl: str = "5m",
         strip_thinking: bool = False,
         stage: Any | None = None,
+        task: str | None = None,
     ) -> LLMResponse:
         """Send a prompt and return the agent's response.
 

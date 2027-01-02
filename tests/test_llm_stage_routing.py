@@ -83,6 +83,25 @@ def test_switch_off_and_explicit_model_are_left_alone(sent: list[dict[str, Any]]
     assert "reasoning" not in sent[0] and "reasoning" not in sent[1]
 
 
+def test_code_is_reviewed_by_a_model_that_cannot_have_written_it(
+    sent: list[dict[str, Any]],
+) -> None:
+    profile = TASK_PROFILES["code_review"]
+    with stage_attribution(int(Stage.CODE_GENERATION)):
+        _client().chat(_ASK, task="code_review")
+        # The reviewer now writes the code, so the next one reviews.
+        _client(code=profile.primary).chat(_ASK, task="code_review")
+        _client(code_review=TASK_PROFILES["code"].primary).chat(_ASK, task="code_review")
+        _client(by_stage=False).chat(_ASK, task="code_review")
+    assert [b["model"] for b in sent] == [
+        profile.primary,
+        profile.fallbacks[0],
+        profile.primary,
+        "openai/gpt-4o",
+    ]
+    assert sent[0]["reasoning"] == {"effort": profile.effort}
+
+
 def test_images_go_to_the_vision_model(sent: list[dict[str, Any]], tmp_path: Any) -> None:
     png = tmp_path / "f.png"
     png.write_bytes(b"\x89PNG\r\n\x1a\n" + b"0" * 32)
