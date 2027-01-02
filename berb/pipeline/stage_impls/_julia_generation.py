@@ -61,6 +61,8 @@ REQUIREMENTS:
 - Use at least 3 seeds (or 3 independent samples of initial conditions) per condition.
 - The whole run has {budget} seconds on one computer, Julia's compilation included. Time a small case
   first, choose sizes from that, and stop cleanly at 80% of the time with what is done.
+  Forecast the time from what runs are expected to take, not from every one reaching its cap. If the
+  forecast is too long, print it and make the sizes smaller; never end without results for that.
 - `{metric}` is the primary metric: define it in a comment in main.jl. It describes the system, so
   never tune anything to make it smaller or larger.
 """
@@ -270,6 +272,9 @@ def generate_julia_project(
         candidate, problems = repaired(_julia_only({**files, **_extract_rewrite(reply)}))
         if problems:
             logger.warning("Stage 10: review fix rejected, it broke the checks")
+            break
+        if all(code.strip() == files.get(name, "").strip() for name, code in candidate.items()):
+            logger.warning("Stage 10: the reply to the review changed nothing")
             break
         files = candidate
         review["fixed"] = True
