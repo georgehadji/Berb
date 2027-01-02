@@ -25,10 +25,11 @@ NEW = Paper(paper_id="n", title="New work on maps", abstract="The web is crossed
 @pytest.fixture
 def model(monkeypatch):
     """A model that costs $0.10 a call, with fixed literature."""
-    state = SimpleNamespace(calls=0, years=[], reranked_with=set())
+    state = SimpleNamespace(calls=0, years=[], reranked_with=set(), tasks=set())
 
-    def chat(messages, **_options):
+    def chat(messages, task, **_options):
         state.calls += 1
+        state.tasks.add(task)
         prompt = messages[0]["content"]
         topic = {
             k: f"{k} text"
@@ -77,6 +78,8 @@ def test_writes_a_blind_list_and_a_separate_key(model, tmp_path, capsys):
     assert {r["until_cutoff"] for r in rows} == {"none"}
     assert set(model.years) == {(0, 0), (0, 2024), (2025, 0)}
     assert model.reranked_with == {"client"}
+    # Without the task a reasoning model gets no room to think, and its answer is empty.
+    assert model.tasks == {"literature", "reasoning", "review"}
     assert "1 topics" in capsys.readouterr().out
 
 

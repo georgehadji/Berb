@@ -90,7 +90,9 @@ class Models:
             if not _is_json(self._replies.get(key, "")):
                 self._check_budget()
                 messages = [{"role": "user", "content": prompt}]
-                reply = self._llm.chat(messages, model=model, max_tokens=8192, json_mode=True)
+                reply = self._llm.chat(
+                    messages, model=model, task=task, max_tokens=8192, json_mode=True
+                )
                 self._replies[key] = reply.content
                 _save(self._replies_path, self._replies)
                 _save(self._cost_path, {"usd": self.spent})

@@ -951,7 +951,10 @@ def _suggest_topics(config: RCConfig, domains: list[str], args: argparse.Namespa
 
         def ask(prompt: str) -> str:
             messages = [{"role": "user", "content": prompt}]
-            return llm.chat(messages, model=model, max_tokens=8192, json_mode=True).content
+            # The task sets the reasoning effort, and the room for it on top of max_tokens.
+            return llm.chat(
+                messages, model=model, task=task, max_tokens=8192, json_mode=True
+            ).content
 
         return ask
 
