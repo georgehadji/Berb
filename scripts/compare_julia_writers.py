@@ -52,10 +52,11 @@ PROBLEMS = {
     "standard_map": Problem(
         "Maximal Lyapunov exponent of the standard map",
         """Standard map: p' = p + K sin(x), x' = x + p' (both mod 2 pi).
-Primary metric: the maximal Lyapunov exponent per iteration, from the tangent map, for one random
-initial condition per seed.
+Primary metric: the maximal Lyapunov exponent per iteration, from the tangent map, for one orbit per
+seed. Each orbit starts at a random point within 0.01 of the unstable fixed point x = p = 0.
 conditions: [K3, K7, K10], with K = 3, 7 and 10. Use 3 seeds and at least 1,000,000 iterations.""",
         # Reference: a separate Julia program, 2e6 to 2e7 iterations, 3 orbits each.
+        # The start is in the chaotic sea: in a regular island, which K = 3 has, the exponent is 0.
         {"K3": (0.6659, 0.03), "K7": (1.2760, 0.01), "K10": (1.6197, 0.01)},
     ),
     "henon_heiles": Problem(
