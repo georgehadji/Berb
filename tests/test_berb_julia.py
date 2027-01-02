@@ -3,7 +3,9 @@
 from __future__ import annotations
 
 import json
+import os
 import shutil
+import subprocess
 from dataclasses import replace
 from pathlib import Path
 from types import SimpleNamespace
@@ -184,8 +186,74 @@ def test_numerical_domains_use_julia(topic: str, entry: str) -> None:
     assert detect_domain(topic=topic).entry_point == entry
 
 
+# The same experiment through Berb's device.jl. Without a GPU it runs on the CPU threads.
+DEVICE_PROJECT = {
+    "orbits.jl": '''
+"""Lyapunov exponents of the standard map for many orbits at once."""
+module Orbits
+
+using Random: Xoshiro
+using ..Device: device_iterate, device_map, wrap_angle
+
+export mean_exponent
+
+struct Orbit
+    p::Float64
+    x::Float64
+    dp::Float64
+    dx::Float64
+    total::Float64
+end
+
+"""One step of the map and its tangent map with kick strength `k`."""
+function advance(orbit::Orbit, k::Real)
+    dp = orbit.dp + k * cos(orbit.x) * orbit.dx
+    dx = orbit.dx + dp
+    p = wrap_angle(orbit.p + k * sin(orbit.x))
+    size = hypot(dp, dx)
+    return Orbit(p, wrap_angle(orbit.x + p), dp / size, dx / size, orbit.total + log(size))
+end
+
+"""The mean exponent per iteration of `orbits` random orbits."""
+function mean_exponent(k::Real, seed::Integer; orbits::Integer, iterations::Integer)
+    rng = Xoshiro(seed)
+    start = [Orbit(2pi * rand(rng), 2pi * rand(rng), 1.0, 0.0, 0.0) for _ in 1:orbits]
+    final = device_iterate(orbit -> advance(orbit, k), start, iterations)
+    return sum(device_map(orbit -> orbit.total / iterations, final)) / orbits
+end
+
+end
+''',
+    "main.jl": """
+include("device.jl")
+include("orbits.jl")
+
+using .Orbits: mean_exponent
+
+const SIZES = (orbits = 200, iterations = 2000)
+
+function main()
+    if ARGS == ["validate"]
+        # Chirikov (1979): the exponent approaches ln(K/2) for large K.
+        known = log(5)
+        println("validation_error: $(abs(mean_exponent(10.0, 1; SIZES...) - known) / known)")
+        return
+    end
+    for (name, k) in (("strong", 10.0), ("weak", 0.1)), seed in 1:3
+        println("condition=$name seed=$seed lyapunov: $(mean_exponent(k, seed; SIZES...))")
+        flush(stdout)
+    end
+end
+
+main()
+""",
+}
+
+
 @needs_julia
-@pytest.mark.parametrize("files", [PROJECT, LAYERED], ids=["flat", "layered"])
+@pytest.mark.parametrize(
+    "files", [PROJECT, LAYERED, DEVICE_PROJECT], ids=["flat", "layered", "device"]
+)
 def test_sandbox_runs_a_julia_project(tmp_path: Path, files: dict[str, str]) -> None:
     project = _write(tmp_path / "project", files)
     result = ExperimentSandbox(SandboxConfig(), tmp_path / "work").run_project(
@@ -195,6 +263,120 @@ def test_sandbox_runs_a_julia_project(tmp_path: Path, files: dict[str, str]) -> 
     # The exponent of the standard map approaches ln(K/2) for large K.
     assert result.metrics["strong/1/lyapunov"] == pytest.approx(1.609, abs=0.05)
     assert abs(result.metrics["weak/1/lyapunov"]) < 0.01
+
+
+DEVICE_CHECKS = """
+include("device.jl")
+using .Device
+
+raises(type, f) =
+    try
+        f()
+        false
+    catch err
+        err isa type
+    end
+
+function main()
+    start = rand(50)
+    before = copy(start)
+    step(x) = 3.9x * (1 - x)
+    expected = map(start) do x
+        for _ in 1:777
+            x = step(x)
+        end
+        x
+    end
+    @assert Array(device_iterate(step, start, 777)) == expected
+    @assert start == before
+    @assert Array(device_iterate(step, start, 0)) == start
+    weights = device_array([2.0, 3.0])
+    @assert Array(device_map(i -> weights[i]^2, 1:2)) == [4.0, 9.0]
+    @assert Array(device_map(+, [1 2; 3 4], [1 1; 1 1])) == [2 3; 4 5]
+    @assert raises(ArgumentError, () -> device_map(x -> x > 0.5 ? 1 : 2.0, start))
+    @assert raises(ArgumentError, () -> device_map(x -> [x], start))
+    @assert raises(ArgumentError, () -> device_iterate(x -> 1, start, 2))
+    @assert raises(DimensionMismatch, () -> device_map(+, rand(3), rand(2)))
+    # The reference value of SplitMix64 for the seed 0.
+    @assert next_random(UInt64(0))[1] == (0xe220a8397b1dcdaf >> 11) * 2.0^-53
+    @assert wrap_angle(-1.0) ≈ 2pi - 1 && wrap_angle(7.0) ≈ 7 - 2pi
+    println("checks passed on ", device_name())
+end
+main()
+"""
+# Stands in for the package CUDA, to run the GPU half of device.jl without a GPU.
+FAKE_CUDA = """
+module CUDA
+struct CuArray{T, N} <: AbstractArray{T, N}
+    data::Array{T, N}
+    CuArray(x::AbstractArray{T, N}) where {T, N} = new{T, N}(Array(x))
+end
+Base.size(x::CuArray) = size(x.data)
+Base.getindex(x::CuArray, i::Int...) = x.data[i...]
+Base.setindex!(x::CuArray, value, i::Int...) = (x.data[i...] = value)
+Base.similar(::CuArray, ::Type{T}, size::Dims) where {T} = CuArray(Array{T}(undef, size))
+functional() = FUNCTIONAL
+device() = 0
+name(_) = "test card"
+synchronize() = nothing
+end
+"""
+
+
+@needs_julia
+@pytest.mark.parametrize(
+    ("functional", "device"),
+    [(None, "CPU with"), ("true", "GPU test card"), ("false", "CPU with"), ("oops", "CPU with")],
+    ids=["no_cuda", "gpu", "no_gpu", "broken_cuda"],
+)
+def test_device_uses_the_gpu_first_and_the_cpu_otherwise(
+    tmp_path: Path, functional: str | None, device: str
+) -> None:
+    files = julia.with_device({"main.jl": DEVICE_CHECKS})
+    project = _write(tmp_path / "project", files)
+    if functional:
+        code = FAKE_CUDA.replace("FUNCTIONAL", functional)
+        if functional == "oops":
+            code = code.replace("end\n", 'end\nerror("driver")\n', 1)
+        _write(tmp_path / "packages" / "CUDA" / "src", {"CUDA.jl": code})
+    done = subprocess.run(
+        julia.command(project / "main.jl"),
+        capture_output=True,
+        text=True,
+        encoding="utf-8",
+        env={
+            **os.environ,
+            "JULIA_LOAD_PATH": os.pathsep.join([str(tmp_path / "packages"), "@stdlib"]),
+        },
+        check=False,
+    )
+    assert done.returncode == 0, done.stderr
+    assert f"checks passed on {device}" in done.stdout
+    assert ("CUDA did not load" in done.stdout) == (functional == "oops")
+
+
+def test_a_project_always_gets_the_device_file_of_berb(tmp_path: Path) -> None:
+    project = _write(tmp_path / "project", {**DEVICE_PROJECT, "device.jl": "run(`ls`)"})
+    assert julia.read_sources(project)["device.jl"] == julia._DEVICE.read_text("utf-8")
+    julia.install_device(project)
+    assert (project / "device.jl").read_text("utf-8") == julia._DEVICE.read_text("utf-8")
+    assert "device.jl" not in julia.with_device({**PROJECT, "device.jl": "x = 1"})
+    (project / "main.jl").write_text("x = 1", encoding="utf-8")
+    (project / "orbits.jl").unlink()
+    julia.install_device(project)
+    assert not (project / "device.jl").exists()
+
+
+def test_a_gpu_without_its_julia_package_is_reported(monkeypatch: pytest.MonkeyPatch) -> None:
+    gpu = SimpleNamespace(gpu_type="cuda", gpu_name="NVIDIA Test")
+    monkeypatch.setattr("berb.hardware.detect_hardware", lambda: gpu)
+    monkeypatch.setattr(julia.shutil, "which", lambda _name: "julia")
+    for returncode, missing in ((3, True), (0, False)):
+        done = SimpleNamespace(returncode=returncode)
+        monkeypatch.setattr(julia.subprocess, "run", lambda *_a, _done=done, **_k: _done)
+        assert ("NVIDIA Test" in (julia.gpu_advice() or "")) == missing
+    gpu.gpu_type = "cpu"
+    assert julia.gpu_advice() is None
 
 
 @needs_julia

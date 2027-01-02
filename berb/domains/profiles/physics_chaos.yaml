@@ -65,7 +65,7 @@ paper_keywords:
 
 compute_budget_guidance: |
   Time budget considerations for dynamical systems:
-  - Iterate all initial conditions together in preallocated arrays, orbits in parallel with Threads.@threads
+  - Iterate all initial conditions together in one array of states
   - Maps are far cheaper than flows; use them first to test an idea
   - Time a small grid first, then choose grid size and integration time to fit the budget
   - Chaotic orbits near regular regions can stay there for a long time; spend budget on time before grid size

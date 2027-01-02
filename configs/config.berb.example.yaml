@@ -219,6 +219,7 @@ experiment:
     # can extend allowed_imports.
     import_policy: "allowlist"
     # Physics and mathematics experiments are written in Julia and need mode: sandbox.
+    # They use an NVIDIA GPU if Julia's package CUDA is installed (see `berb doctor`), else the CPU.
     # Packages besides the standard library they may load (install them yourself first):
     julia_packages: []
     # The experiment starts only after the program has reproduced a known result:
