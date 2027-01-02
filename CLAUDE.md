@@ -123,7 +123,9 @@ profile with `entry_point: main.jl` (the `physics_*` and `mathematics_*` ones)
 sends stage 10 to `stage_impls/_julia_generation.py`; from there on a project is
 Julia if it holds a `main.jl`. `berb/experiment/julia.py` is the one seam:
 prompt rules, command, and the check that `julia_check.jl` does on Julia's own
-syntax tree. Needs `experiment.mode: sandbox` and `julia` on PATH; packages
+syntax tree. `julia main.jl validate` must reproduce a known result within
+`experiment.sandbox.julia_validation_tolerance`; otherwise stage 10 repairs the
+project and the sandbox does not start the experiment. Needs `experiment.mode: sandbox` and `julia` on PATH; packages
 outside the standard library go in `experiment.sandbox.julia_packages`. All
 other domains stay in Python.
 

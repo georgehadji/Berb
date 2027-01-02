@@ -723,6 +723,19 @@ class ExperimentSandbox:
             )
 
         start = time.monotonic()
+        problem = julia.known_result_problem(sandbox_project, self.config) if is_julia else None
+        if problem:
+            # An ordinary failure, not a rejection: the repair loops can fix it.
+            logger.error("Experiment not started: %s", problem)
+            return SandboxResult(
+                returncode=1,
+                stdout="",
+                stderr=problem,
+                elapsed_sec=time.monotonic() - start,
+                metrics={},
+            )
+
+        start = time.monotonic()
         command = julia.command(entry) if is_julia else self._build_command(entry)
         logger.debug("Running project sandbox command: %s (cwd=%s)", command, sandbox_project)
 

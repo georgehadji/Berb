@@ -217,6 +217,9 @@ experiment:
     # Physics and mathematics experiments are written in Julia and need mode: sandbox.
     # Packages besides the standard library they may load (install them yourself first):
     julia_packages: []
+    # The experiment starts only after the program has reproduced a known result:
+    julia_validation_tolerance: 0.05      # largest relative error allowed
+    julia_validation_timeout_sec: 300     # time for that check
     allowed_imports:
       - "math"
       - "random"
