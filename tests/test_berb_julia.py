@@ -15,17 +15,18 @@ import pytest
 from berb.adapters import AdapterBundle
 from berb.config import ExperimentConfig, RCConfig, SandboxConfig
 from berb.domains.detector import detect_domain
-from berb.experiment import julia
+from berb.experiment import julia, julia_review
 from berb.experiment.sandbox import ExperimentSandbox
+from berb.llm.cost_tracker import SpendingLimitReachedError
 from berb.pipeline._io_helpers import _extract_multi_file_blocks
 from berb.pipeline.experiment_repair import _extract_code_blocks, _load_experiment_code
-from berb.pipeline.stage_impls import _julia_generation
 from berb.pipeline.stage_impls._code_generation import _execute_code_generation
 from berb.pipeline.stage_impls._execution import (
     _execute_experiment_run,
     _execute_iterative_refine,
 )
 from berb.pipeline.stage_impls._export import _package_code_release
+from berb.pipeline.stage_impls._julia_generation import review_changed_project
 from berb.pipeline.stages import StageStatus
 
 needs_julia = pytest.mark.skipif(shutil.which("julia") is None, reason="Julia is not installed")
@@ -611,7 +612,7 @@ def _known_result(right: bool, tests_the_method: bool) -> str:
 def _without_julia(monkeypatch: pytest.MonkeyPatch) -> None:
     """The review loop alone: the checks that run Julia find nothing."""
     monkeypatch.setattr(julia, "unavailable", lambda _experiment: None)
-    monkeypatch.setattr(_julia_generation, "_problems", lambda _files, _config: "")
+    monkeypatch.setattr(julia_review, "_problems", lambda _files, _config: "")
 
 
 @pytest.mark.parametrize("verdict", [(False, True), (True, False)])
@@ -639,8 +640,8 @@ def test_stage_10_fails_if_a_rejected_known_result_cannot_be_replaced(
 ) -> None:
     _without_julia(monkeypatch)
     answers = iter([""])  # the first version passes, every fix breaks the checks
-    monkeypatch.setattr(_julia_generation, "_problems", lambda *_: next(answers, "broken"))
-    fixes = [_reply({"main.jl": MAIN})] * (1 + _julia_generation._MAX_REPAIRS)
+    monkeypatch.setattr(julia_review, "_problems", lambda *_: next(answers, "broken"))
+    fixes = [_reply({"main.jl": MAIN})] * (1 + julia_review.MAX_REPAIRS)
     _, result = _stage_10(tmp_path, _LLM(_reply(PROJECT), _known_result(False, True), *fixes))
     assert result.status is StageStatus.FAILED
     assert "known result" in (result.error or "")
@@ -670,7 +671,7 @@ def test_stage_10_asks_again_if_the_review_has_no_verdict(
 @needs_julia
 def test_stage_10_fails_if_the_project_stays_broken(tmp_path: Path) -> None:
     broken = _reply({"main.jl": "f(x = "})
-    _, result = _stage_10(tmp_path, _LLM(*[broken] * (1 + _julia_generation._MAX_REPAIRS)))
+    _, result = _stage_10(tmp_path, _LLM(*[broken] * (1 + julia_review.MAX_REPAIRS)))
     assert result.status is StageStatus.FAILED
     assert "ParseError" in (result.error or "")
 
@@ -706,7 +707,7 @@ def test_stages_12_and_13_run_and_fix_julia(tmp_path: Path) -> None:
     assert run["status"] == "failed"
     assert "exponnt" in run["stderr"]
 
-    llm = _LLM(_reply({"main.jl": crashing}), _reply({"main.jl": MAIN}))
+    llm = _LLM(_reply({"main.jl": crashing}), _reply({"main.jl": MAIN}), _known_result(True, True))
     _execute_iterative_refine(
         tmp_path / "stage-13",
         tmp_path,
@@ -715,13 +716,70 @@ def test_stages_12_and_13_run_and_fix_julia(tmp_path: Path) -> None:
         llm=llm,  # type: ignore[arg-type]
     )
     assert "exponnt" in llm.prompts[1]
-    assert all("JULIA RULES" in prompt for prompt in llm.prompts)
+    assert llm.tasks == [None, None, "code_review"]
+    assert all("JULIA RULES" in prompt for prompt in llm.prompts[:2])
     assert not any("IMPORT ALLOWLIST" in prompt for prompt in llm.prompts)
     final = tmp_path / "stage-13" / "experiment_final"
     assert (final / "main.jl").read_text("utf-8").strip() == MAIN.strip()
     assert (final / "map.jl").exists()
     log = json.loads((tmp_path / "stage-13" / "refinement_log.json").read_text("utf-8"))
     assert log["iterations"][0]["sandbox_after_fix"]["returncode"] == 0
+
+
+@needs_julia
+def test_stage_13_does_not_run_a_change_the_reviewer_rejects(tmp_path: Path) -> None:
+    config = _config(tmp_path)
+    config = replace(config, experiment=replace(SANDBOX, max_iterations=2, time_budget_sec=120))
+    crashing = MAIN.replace("exponent(k, seed, 100_000)", "exponnt(k, seed, 100_000)")
+    _write(tmp_path / "stage-10" / "experiment", {**PROJECT, "main.jl": crashing})
+    (tmp_path / "stage-13").mkdir()
+    beside = json.dumps({"tests_the_plan": False, "problems": ["main.jl: one case only"]})
+    llm = _LLM(
+        _reply({"main.jl": MAIN}),
+        beside,
+        "I cannot fix that.",
+        _reply({"main.jl": MAIN.replace("200_000", "300_000")}),
+        _known_result(True, True),
+    )
+    result = _execute_iterative_refine(
+        tmp_path / "stage-13",
+        tmp_path,
+        config,
+        AdapterBundle(),
+        llm=llm,  # type: ignore[arg-type]
+    )
+    assert result.status is StageStatus.DONE, result.error
+    log = json.loads((tmp_path / "stage-13" / "refinement_log.json").read_text("utf-8"))
+    first, second = log["iterations"]
+    assert "sandbox" not in first
+    assert "sandbox" in second
+    assert "one case only" in llm.prompts[3]
+
+
+def test_a_changed_project_runs_unreviewed_only_if_the_reviewer_is_down(tmp_path: Path) -> None:
+    class _Down:
+        def __init__(self, error: Exception) -> None:
+            self.error = error
+
+        def chat(self, *_: object, **__: object) -> None:
+            raise self.error
+
+    config = _config(tmp_path)
+    files, review = review_changed_project(
+        PROJECT,
+        config,
+        "",
+        _Down(RuntimeError("outage")),  # type: ignore[arg-type]
+    )
+    assert files == PROJECT
+    assert "outage" in review["not_reviewed"]
+    with pytest.raises(SpendingLimitReachedError):
+        review_changed_project(
+            PROJECT,
+            config,
+            "",
+            _Down(SpendingLimitReachedError("spent")),  # type: ignore[arg-type]
+        )
 
 
 def test_code_package_says_how_to_run_julia(tmp_path: Path) -> None:

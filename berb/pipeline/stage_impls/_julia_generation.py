@@ -6,12 +6,14 @@ import json
 import logging
 import shutil
 from pathlib import Path
+from typing import Any
 
-from berb.config import RCConfig
+from berb.config import ExperimentConfig, RCConfig
 from berb.domains.detector import DomainProfile
-from berb.experiment import julia
-from berb.experiment.validator import format_issues_for_llm
+from berb.experiment import julia, julia_review
+from berb.experiment.julia_review import only_julia, rejection, repair_project, review_project
 from berb.llm.client import LLMClient
+from berb.llm.cost_tracker import SpendingLimitReachedError
 from berb.pipeline._helpers import (
     StageResult,
     _chat_with_prompt,
@@ -26,8 +28,6 @@ from berb.pipeline.stages import Stage, StageStatus
 
 logger = logging.getLogger(__name__)
 
-_MAX_REPAIRS = 4
-_MAX_REVIEWS = 2
 _MAX_TOKENS = 16384
 
 _SYSTEM = (
@@ -74,88 +74,50 @@ use their names and signatures as they are. Only main.jl includes the others, in
 handles `validate`. Reply with the code of `{name}` alone, without a filename block.
 """
 
-_REPAIR = """Fix these problems in the Julia project:
 
-{problems}
+def _writer(llm: LLMClient, system: str, experiment: ExperimentConfig) -> julia_review.Rewrite:
+    def rewrite(prompt: str) -> dict[str, str]:
+        reply = _chat_with_prompt(
+            llm, system, prompt + julia.rules(experiment), max_tokens=_MAX_TOKENS
+        )
+        return _extract_rewrite(reply.content)
 
-PROJECT:
-{project}
-
-Return every file you change in full, each in a ```filename:xxx.jl block. Change nothing else.
-"""
-
-_REVIEW = """Review this Julia project before it runs. Another model wrote it.
-
-TOPIC: {topic}
-
-EXPERIMENT PLAN:
-{plan}
-
-PROJECT:
-{project}
-
-Look only for faults that would make the results wrong or beside the point: wrong equations of motion,
-maps or derivatives; a deviation vector or tangent map that does not match the map or flow; an
-integrator that is not what its name says; conditions that are identical; made-up results; data
-races between threads; an experiment that does not test the plan; methods it will not run because of an undefined name or a wrong argument type. Ignore style.
-Name two more kinds of fault: many independent items computed outside `{device_file}` with no comment
-that says why, and whole trajectories stored that nothing uses. `{device_file}` is supplied and
-tested: judge how it is used, and ask for no change in it.
-
-Judge the known result of `main.jl validate` separately, because the writer chose it. The command has
-run and came within a relative error of {tolerance} of the value in the code, which does not show that
-the value is right. Derive or recall the value yourself before you trust the comment that names its
-source. Then decide:
-- right: the known value is correct for exactly these parameters, units and definitions.
-- tests_the_method: it calls the experiment's own functions, does not copy its answer, and would miss
-  the tolerance if the equations, the integrator or the indicator the experiment depends on were wrong.
-
-Reply with JSON only:
-{{"tests_the_plan": true or false,
-"known_result": {{"right": true or false, "tests_the_method": true or false,
-"why": "your own value and how you got it; if either is false, the known result to use instead"}},
-"problems": ["file: what is wrong and the fix"]}}
-"""
+    return rewrite
 
 
-def _project_text(files: dict[str, str]) -> str:
-    return "\n\n".join(f"```filename:{name}\n{code}\n```" for name, code in sorted(files.items()))
+def _reviewer(llm: LLMClient, system: str) -> julia_review.AskReviewer:
+    def ask(prompt: str) -> dict[str, Any]:
+        answer = _chat_with_prompt(
+            llm, system, prompt, max_tokens=_MAX_TOKENS, json_mode=True, task="code_review"
+        )
+        parsed = _safe_json_loads(answer.content, {})
+        return {**(parsed if isinstance(parsed, dict) else {}), "reviewed_by": answer.model}
+
+    return ask
 
 
-def _faults(review: dict[str, object]) -> list[str] | None:
-    """What the reviewer wants fixed, or None if the reply holds no verdict."""
-    problems = review.get("problems")
-    if not isinstance(problems, list):
-        return None
-    faults = [str(problem) for problem in problems]
-    if _known_result_is_bad(review):
-        faults.append(f"main.jl: the known result of `validate`: {review['known_result']}")
-    return faults
+def review_changed_project(
+    files: dict[str, str], config: RCConfig, plan: str, llm: LLMClient
+) -> tuple[dict[str, str], dict[str, Any]]:
+    """Review a project that was changed after stage 10, by the same rules.
 
-
-def _known_result_is_bad(review: dict[str, object]) -> bool:
-    known = review.get("known_result")
-    return isinstance(known, dict) and (
-        known.get("right") is False or known.get("tests_the_method") is False
-    )
-
-
-def _problems(files: dict[str, str], config: RCConfig) -> str:
-    """What the checks find wrong, as text for the model; empty if nothing."""
-    if julia.JULIA_MAIN not in files:
-        return "main.jl is missing."
-    found = [
-        f"### {name}\n{format_issues_for_llm(validation)}"
-        for name, validation in julia.check_files(files, config.experiment).items()
-        if not validation.ok
-    ]
-    metric = config.experiment.metric_key
-    if not any("condition=" in code and f"{metric}:" in code for code in files.values()):
-        found.append(f"No file prints result lines of the form `condition=... {metric}: <number>`.")
-    if not found:
-        wrong = julia.known_result_problem_in(files, config.experiment.sandbox)
-        found = [wrong] if wrong else []
-    return "\n\n".join(found)
+    A review that fails is recorded and does not stop the run; the spending limit does.
+    """
+    system = _SYSTEM.replace("{field}", ", ".join(config.research.domains) or "physics")
+    try:
+        return review_project(
+            files,
+            config.experiment,
+            topic=config.research.topic,
+            plan=plan,
+            rewrite=_writer(llm, system, config.experiment),
+            ask_reviewer=_reviewer(llm, system),
+        )
+    except SpendingLimitReachedError:
+        raise
+    except Exception as exc:  # noqa: BLE001
+        logger.warning("The changed Julia project was not reviewed: %s", exc)
+        return files, {"not_reviewed": str(exc)}
 
 
 def generate_julia_project(
@@ -186,19 +148,7 @@ def generate_julia_project(
     system = _SYSTEM.replace("{field}", profile.display_name)
     rules = julia.rules(experiment)
 
-    def ask(prompt: str) -> str:
-        return _chat_with_prompt(llm, system, prompt + rules, max_tokens=_MAX_TOKENS).content
-
-    def repaired(files: dict[str, str]) -> tuple[dict[str, str], str]:
-        problems = _problems(files, config)
-        for attempt in range(1, _MAX_REPAIRS + 1):
-            if not problems:
-                break
-            logger.info("Stage 10: Julia repair %d/%d: %s", attempt, _MAX_REPAIRS, problems[:300])
-            reply = ask(_REPAIR.format(problems=problems, project=_project_text(files)))
-            files = _julia_only({**files, **_extract_rewrite(reply)})
-            problems = _problems(files, config)
-        return files, problems
+    rewrite = _writer(llm, system, experiment)
 
     task = _GENERATE.format(
         topic=topic,
@@ -219,7 +169,7 @@ def generate_julia_project(
     problems = ""
     writer = "berb"
     if experiment.orchestrator.enabled:
-        roles = _julia_only(profile.typical_file_structure)
+        roles = only_julia(profile.typical_file_structure)
         roles[julia.JULIA_MAIN] = roles.pop(julia.JULIA_MAIN, "Entry point")  # last
         files = write_files(
             experiment.orchestrator,
@@ -234,57 +184,34 @@ def generate_julia_project(
             },
         )
         if files:
-            files, problems = repaired(_julia_only(files))
+            files, problems = repair_project(only_julia(files), experiment, rewrite)
         if files and not problems:
             writer = "AI Orchestrator"
         else:
             logger.warning("Stage 10: AI Orchestrator gave no usable project; Berb writes it")
     if writer == "berb":
-        files, problems = repaired(_julia_only(_extract_multi_file_blocks(ask(task))))
+        files, problems = repair_project(
+            only_julia(
+                _extract_multi_file_blocks(
+                    _chat_with_prompt(llm, system, task + rules, max_tokens=_MAX_TOKENS).content
+                )
+            ),
+            experiment,
+            rewrite,
+        )
     if problems:
         return failed(
-            f"The Julia project still has problems after {_MAX_REPAIRS} repairs: {problems}"
+            f"The Julia project still has problems after {julia_review.MAX_REPAIRS} repairs: {problems}"
         )
 
-    review: dict[str, object] = {}
-    for _ in range(_MAX_REVIEWS):
-        answer = _chat_with_prompt(
-            llm,
-            system,
-            _REVIEW.format(
-                topic=topic,
-                plan=exp_plan,
-                project=_project_text(files),
-                tolerance=experiment.sandbox.julia_validation_tolerance,
-                device_file=julia.DEVICE_FILE,
-            ),
-            max_tokens=_MAX_TOKENS,
-            json_mode=True,
-            task="code_review",
-        )
-        parsed = _safe_json_loads(answer.content, {})
-        review = parsed if isinstance(parsed, dict) else {}
-        review["reviewed_by"] = answer.model
-        faults = _faults(review)
-        if faults is None:
-            logger.warning("Stage 10: %s gave no verdict on the project", answer.model)
-            continue
-        if not faults:
-            break
-        reply = ask(
-            _REPAIR.format(
-                problems="\n".join(f"- {fault}" for fault in faults), project=_project_text(files)
-            )
-        )
-        candidate, problems = repaired(_julia_only({**files, **_extract_rewrite(reply)}))
-        if problems:
-            logger.warning("Stage 10: review fix rejected, it broke the checks")
-            break
-        if all(code.strip() == files.get(name, "").strip() for name, code in candidate.items()):
-            logger.warning("Stage 10: the reply to the review changed nothing")
-            break
-        files = candidate
-        review["fixed"] = True
+    files, review = review_project(
+        files,
+        experiment,
+        topic=topic,
+        plan=exp_plan,
+        rewrite=rewrite,
+        ask_reviewer=_reviewer(llm, system),
+    )
 
     project = stage_dir / "experiment"
     if project.exists():
@@ -315,10 +242,8 @@ Lines `condition=<name> seed=<seed> {experiment.metric_key}: <value>` on standar
 """,
         encoding="utf-8",
     )
-    if review.get("tests_the_plan") is False and not review.get("fixed"):
-        return failed(f"The experiment does not test the plan: {review.get('problems')}")
-    if _known_result_is_bad(review) and not review.get("fixed"):
-        return failed(f"The known result does not check the program: {review['known_result']}")
+    if error := rejection(review):
+        return failed(error)
     artifacts = ("experiment/", "experiment_spec.md", "julia_review.json")
     return StageResult(
         stage=Stage.CODE_GENERATION,
@@ -326,7 +251,3 @@ Lines `condition=<name> seed=<seed> {experiment.metric_key}: <value>` on standar
         artifacts=artifacts,
         evidence_refs=tuple(f"stage-10/{a}" for a in artifacts),
     )
-
-
-def _julia_only(files: dict[str, str]) -> dict[str, str]:
-    return julia.with_device({n: code for n, code in files.items() if n.endswith(".jl")})

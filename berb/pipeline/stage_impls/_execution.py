@@ -13,6 +13,7 @@ from typing import Any
 from berb.adapters import AdapterBundle
 from berb.config import ExperimentConfig, RCConfig
 from berb.experiment import julia
+from berb.experiment.julia_review import rejection, same_code
 from berb.experiment.sandbox import import_allowlist_hint, import_gate, project_module_names
 from berb.experiment.validator import (
     CodeValidation,
@@ -39,6 +40,7 @@ from berb.pipeline._helpers import (
 from berb.pipeline._io_helpers import _is_from_dropped_hypothesis, _run_crashed, _stage_rank
 from berb.pipeline.contracts import StageContract
 from berb.pipeline.registry import register_stage
+from berb.pipeline.stage_impls._julia_generation import review_changed_project
 from berb.pipeline.stages import Stage, StageStatus
 from berb.prompts import PromptManager
 
@@ -1094,6 +1096,26 @@ def _execute_iterative_refine(
             )
             logger.info("Stage 13: condition coverage gap detected, injecting multi-condition hint")
 
+    # The versions of a Julia project that need no review: stage 10 did the first one.
+    _reviewed = [dict(best_files)]
+    _review_faults = ""
+
+    def _review_change(files: dict[str, str], record: dict[str, Any]) -> tuple[dict[str, str], str]:
+        """*files* after the second model's review, and why they must not run, or ""."""
+        if julia.JULIA_MAIN not in files or any(same_code(files, old) for old in _reviewed):
+            return files, ""
+        plan = _exp_plan_text
+        if requested_changes:
+            plan += f"\n\nCHANGES ASKED FOR SINCE, which go before the plan:\n{requested_changes}"
+        files, review = review_changed_project(files, config, plan, llm)
+        record.setdefault("julia_reviews", []).append(review)
+        rejected = rejection(review)
+        if rejected:
+            logger.warning("Stage 13: changed program not run: %s", rejected)
+        else:
+            _reviewed.append(dict(files))
+        return files, rejected
+
     # P1: Track metrics history for saturation detection
     _metrics_history: list[float | None] = [baseline_metric]
 
@@ -1180,6 +1202,8 @@ def _execute_iterative_refine(
 
         # --- Timeout-aware prompt injection ---
         user_prompt = ip.user + _saturation_hint
+        if _review_faults:
+            user_prompt += f"\n\nA reviewer rejected your last version. {_review_faults}"
         if julia.JULIA_MAIN not in best_files:
             user_prompt += import_allowlist_hint(config.experiment)
         if prior_timed_out and baseline_metric is None:
@@ -1270,6 +1294,13 @@ def _execute_iterative_refine(
         }
         if issue_text:
             iter_record["validation_issues"] = issue_text
+        if validation_ok:
+            candidate_files, rejected = _review_change(candidate_files, iter_record)
+            _write_project(version_dir, candidate_files)
+            iter_record["files"] = list(candidate_files.keys())
+            if rejected:
+                validation_ok = False
+                _review_faults = rejected
 
         metric_val = None  # R6-3: initialize before conditional block
         if validation_ok and config.experiment.mode in ("sandbox", "docker"):
@@ -1388,6 +1419,11 @@ def _execute_iterative_refine(
                     fix_ok = all(v.ok for v in validations.values())
                     if not fix_ok:
                         iter_record["runtime_repair_rejected"] = _validation_summary(validations)
+                if fix_ok:
+                    merged, rejected = _review_change(merged, iter_record)
+                    if rejected:
+                        fix_ok = False
+                        iter_record["runtime_repair_rejected"] = _review_faults = rejected
                 if fix_ok:
                     candidate_files = merged
                     _write_project(version_dir, candidate_files)
