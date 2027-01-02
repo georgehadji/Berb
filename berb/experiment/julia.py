@@ -40,15 +40,34 @@ _VALIDATION_ERROR = re.compile(r"^validation_error:\s*(\S+)\s*$", re.MULTILINE)
 _CHECKER = Path(__file__).with_name("julia_check.jl")
 _CHECK_TIMEOUT_SEC = 120
 
+# Structure and style follow the sources George chose on 2027-01-02:
+# https://docs.sciml.ai/SciMLStyle/stable/ and
+# https://discourse.julialang.org/t/best-practices-for-structuring-larger-projects/2652/2
 _RULES = """
 JULIA RULES (they override anything above that says otherwise):
 - The whole project is Julia 1.10 or newer: .jl files only, each in a ```filename:xxx.jl block.
   `main.jl` is the entry point and loads the others with include("xxx.jl").
 - No Python, no Project.toml, and no results.json: the printed lines are the results.
 - Allowed packages: {packages}. Nothing else is installed.
-- Put the work in functions with concrete argument types; no untyped globals in hot loops;
-  preallocate and update arrays in place. Run independent orbits or parameters in parallel with
-  Threads.@threads, each iteration writing only to its own index.
+- Structure: one file defines the shared types and the functions every part uses (the base); each
+  other file adds one thing on top of it, such as an integrator, an indicator or the analysis, and
+  reaches a system only through those functions, so that a new system is a new type with its
+  methods. Each file except main.jl holds exactly one module. main.jl includes every file once,
+  the base first; no other file calls include. Write `using ..Systems: f` for another module's
+  names, and in main.jl `using .Systems: f`. Very small projects need only main.jl.
+- Style (SciML): 4 spaces, lines up to 92 characters; snake_case functions and variables, CamelCase
+  types and modules, UPPER_CASE constants; `!` ends the name of a function that changes an
+  argument, and that argument comes first; `for i in 1:n`; a semicolon before keyword arguments.
+  A short docstring for each type and main function says what it computes and in which units.
+- One function does one thing. Physical and numerical choices (step, tolerance, number of
+  iterations) are arguments or constants at the top, never numbers buried in the code.
+- Fast and safe: type-stable functions, general argument types (Real, AbstractVector), concrete or
+  parametric struct fields, no globals except const. Either update preallocated arrays in place or
+  return new values, not both. Create arrays with zeros or fill, loop with eachindex, and do not
+  use @inbounds. Check inputs at the start and throw an ArgumentError; no try/catch that hides a
+  failure.
+- Run independent orbits or parameters in parallel with Threads.@threads, each iteration writing
+  only to its own index.
 - Seed every random generator: Random.Xoshiro(seed).
 - No shell commands, eval, ccall, ENV, downloads, or deleting, moving or copying files.
 - `julia main.jl validate` (ARGS == ["validate"]) must only reproduce one result that is known from
