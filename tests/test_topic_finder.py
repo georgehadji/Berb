@@ -234,9 +234,13 @@ def test_command_writes_the_report(monkeypatch, tmp_path, capsys):
             {"topics": [topic(title="Own")]},
         ]
     )
-    client = SimpleNamespace(
-        chat=lambda *_a, **_k: SimpleNamespace(content=json.dumps(next(replies)))
-    )
+    tasks = []
+
+    def chat(_messages, task, **_options):
+        tasks.append(task)
+        return SimpleNamespace(content=json.dumps(next(replies)))
+
+    client = SimpleNamespace(chat=chat)
     asked = {}
 
     def search(_field, **options):
@@ -260,6 +264,8 @@ def test_command_writes_the_report(monkeypatch, tmp_path, capsys):
 
     assert code == 0
     assert asked["year_max"] == 2024
+    # Without the task a reasoning model gets no room to think, and its answer is empty.
+    assert tasks == ["literature", "reasoning", "reasoning"]
     assert json.loads((tmp_path / "out/topics.json").read_text("utf-8"))["topics"]
     printed = capsys.readouterr().out
     assert "Arclength and Arnold diffusion" in printed
