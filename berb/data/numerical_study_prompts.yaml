@@ -118,7 +118,7 @@ stages:
         better than another, and nothing may be tuned to change it.
       - The whole experiment takes at most {time_budget_sec} seconds on one computer
         (about {per_condition_budget_sec} seconds for each case). Iterating a map costs about 10
-        nanoseconds per orbit and step on one core. A GPU, if there is one, runs thousands of
+        nanoseconds per orbit and step on one core. A GPU, if there is one, runs 100,000
         independent orbits at once, so prefer many orbits to a few very long ones if both would do.
       - Julia only, no external data, no machine learning unless a hypothesis is about it.
 
