@@ -366,7 +366,7 @@ def list_reasoners() -> list[str]:
     Example:
         >>> from berb.reasoning.registry import list_reasoners
         >>> print(list_reasoners())
-        ['multi_perspective', 'pre_mortem', 'bayesian', ...]
+        ['multi_perspective', 'bayesian', ...]
     """
     return ReasonerRegistry.list_available()
 
@@ -394,7 +394,6 @@ def auto_register_all() -> None:
     # (needed for the re-import-after-clear case below).
     modules = [
         ("multi_perspective", MethodType.MULTI_PERSPECTIVE),
-        ("pre_mortem", MethodType.PRE_MORTEM),
         ("bayesian", MethodType.BAYESIAN),
         ("debate", MethodType.DEBATE),
         ("dialectical", MethodType.DIALECTICAL),

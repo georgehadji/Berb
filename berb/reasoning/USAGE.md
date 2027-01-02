@@ -2,7 +2,7 @@
 
 ## Overview
 
-Berb provides **9 advanced reasoning methods** for enhanced decision-making throughout the 23-stage research pipeline. Each method is implemented **once** in its dedicated file and can be reused via the **registry pattern**.
+Berb provides **8 reasoning methods in a registry, and a pre-mortem for experiment plans,** for enhanced decision-making throughout the 23-stage research pipeline. Each method is implemented **once** in its dedicated file and can be reused via the **registry pattern**.
 
 ## Architecture
 
@@ -110,37 +110,14 @@ top_candidates = result.output["top_candidates"]
 
 ---
 
-### 2. Pre-Mortem Method
+### 2. Pre-Mortem
 
 **File:** `berb/reasoning/pre_mortem.py`
 
-**Purpose:** Identify failures via prospective hindsight (Gary Klein's research).
-
-**Process:**
-1. Assume failure has already occurred
-2. Reconstruct the failure narrative
-3. Identify root causes
-4. Generate early warning signals
-5. Create hardened redesign
-
-**Usage:**
-```python
-from berb.reasoning.registry import get_reasoner
-
-method = get_reasoner("pre_mortem")
-context = create_context(
-    stage_id="EXPERIMENT_DESIGN",
-    stage_name="Experiment Design",
-    input_data={"design": experiment_plan},
-)
-result = await method.execute(context)
-
-# Access results
-failure_narratives = result.output["failure_narratives"]
-root_causes = result.output["root_causes"]
-early_signals = result.output["early_signals"]
-hardened_solution = result.output["hardened_solution"]
-```
+Two plain functions, not in the registry. Stage 9 uses them with `experiment.design_checks: true`:
+`find_risks(plan, hypotheses, ask=...)` asks a model why the conclusion could be wrong and keeps
+only risks with a check that code can decide; `revise_plan(plan, checks, ask=...)` adds the checks
+to the plan. The checks are decided in `berb/experiment/checks.py`.
 
 ---
 
@@ -422,7 +399,7 @@ List all available reasoning methods.
 ```python
 from berb.reasoning.registry import list_reasoners
 print(list_reasoners())
-# ['multi_perspective', 'pre_mortem', 'bayesian', 'debate', ...]
+# ['multi_perspective', 'bayesian', 'debate', ...]
 ```
 
 ---

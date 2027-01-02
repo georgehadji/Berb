@@ -631,6 +631,9 @@ class ExperimentConfig:
     metric_key: str = "primary_metric"
     metric_direction: str = "minimize"
     keep_threshold: float = 0.0
+    design_checks: bool = False
+    """Stage 9: another model names what could make the conclusion of a numerical study wrong, and
+    the plan gets a check with a fixed limit for each (berb/reasoning/pre_mortem.py)."""
     sandbox: SandboxConfig = field(default_factory=SandboxConfig)
     docker: DockerSandboxConfig = field(default_factory=DockerSandboxConfig)
     ssh_remote: SshRemoteConfig = field(default_factory=SshRemoteConfig)
@@ -1664,6 +1667,7 @@ def _parse_experiment_config(data: dict[str, Any]) -> ExperimentConfig:
         metric_key=data.get("metric_key", ExperimentConfig.metric_key),
         metric_direction=data.get("metric_direction", ExperimentConfig.metric_direction),
         keep_threshold=_safe_float(data.get("keep_threshold"), ExperimentConfig.keep_threshold),
+        design_checks=bool(data.get("design_checks", ExperimentConfig.design_checks)),
         sandbox=SandboxConfig(
             python_path=sandbox_data.get("python_path", SandboxConfig.python_path),
             gpu_required=bool(sandbox_data.get("gpu_required", SandboxConfig.gpu_required)),

@@ -20,6 +20,7 @@ from typing import Protocol
 
 from berb.config import ExperimentConfig, SandboxConfig
 from berb.experiment import julia
+from berb.experiment.checks import CHECK_PREFIX, checks_block
 from berb.experiment.metrics import is_metric_name
 from berb.experiment.validator import (
     COMMON_SCIENCE,
@@ -315,15 +316,16 @@ def extract_statements(stdout: str) -> list[str]:
 
 
 def statements_block(summary: object) -> str:
-    """Prompt section with the statements that ``experiment_summary.json`` keeps."""
+    """Prompt section with the statements and checks that ``experiment_summary.json`` keeps."""
     statements = summary.get("statements") if isinstance(summary, dict) else None
     if not statements:
-        return ""
+        return checks_block(summary)
     return (
         "\n\n## What the Run States About Itself\n"
         "The verdicts follow rules that were fixed before the results; do not change them. "
         "Every note is something the reader of the paper must be told.\n"
         + "".join(f"- {line}\n" for line in statements)
+        + checks_block(summary)
     )
 
 
@@ -331,7 +333,7 @@ def parse_metrics(stdout: str) -> dict[str, float]:
     metrics: dict[str, float] = {}
     for line in stdout.splitlines():
         stripped = line.strip()
-        if stripped.startswith(_STATEMENT_PREFIXES):
+        if stripped.startswith((*_STATEMENT_PREFIXES, CHECK_PREFIX)):
             continue
 
         # BUG-181: Parse SUMMARY lines first (most reliable, one metric per line)

@@ -1,8 +1,7 @@
 """Tests for reasoning methods.
 
-This module tests all 9 reasoning methods:
+This module tests all 8 reasoning methods:
 - Multi-Perspective
-- Pre-Mortem
 - Bayesian
 - Debate
 - Dialectical
@@ -29,7 +28,6 @@ from berb.reasoning.debate import DebateMethod
 from berb.reasoning.dialectical import DialecticalMethod
 from berb.reasoning.jury import JuryMethod
 from berb.reasoning.multi_perspective import MultiPerspectiveMethod
-from berb.reasoning.pre_mortem import PreMortemMethod
 from berb.reasoning.research import ResearchMethod
 from berb.reasoning.scientific import ScientificMethod
 from berb.reasoning.socratic import SocraticMethod
@@ -181,22 +179,6 @@ class TestMultiPerspectiveMethod:
         )
         method = MultiPerspectiveMethod()
         assert method.validate_context(ctx) is False
-
-
-class TestPreMortemMethod:
-    """Test Pre-Mortem reasoning method."""
-
-    @pytest.mark.asyncio
-    async def test_execute(self, sample_context):
-        """Test pre-mortem execution."""
-        # Add required field for pre-mortem
-        sample_context.input_data["proposed_design"] = "Test design"
-        method = PreMortemMethod()
-        result = await method.execute(sample_context)
-        assert isinstance(result, ReasoningResult)
-        assert result.method_type == MethodType.PRE_MORTEM
-        # Pre-mortem has fallback implementation
-        assert result.success is True
 
 
 class TestBayesianMethod:
@@ -405,7 +387,6 @@ class TestReasoningIntegration:
         """Test that all reasoning methods can execute."""
         methods = [
             MultiPerspectiveMethod(),
-            PreMortemMethod(),
             BayesianMethod(),
             DebateMethod(),
             DialecticalMethod(),
@@ -425,7 +406,6 @@ class TestReasoningIntegration:
         """Test that all MethodType values have implementations."""
         implemented_types = {
             MethodType.MULTI_PERSPECTIVE,
-            MethodType.PRE_MORTEM,
             MethodType.BAYESIAN,
             MethodType.DEBATE,
             MethodType.DIALECTICAL,
@@ -483,7 +463,7 @@ class TestPerformance:
         """Test that methods execute within reasonable time."""
         import time
 
-        method = PreMortemMethod()  # Fastest (no LLM required)
+        method = BayesianMethod()
         start = time.time()
         result = await method.execute(sample_context)
         duration = time.time() - start

@@ -15,6 +15,7 @@ import math
 from pathlib import Path
 from typing import Any
 
+from berb.experiment.checks import read_values
 from berb.experiment.metrics import is_metric_name
 
 logger = logging.getLogger(__name__)
@@ -111,6 +112,7 @@ def _collect_experiment_results(
             "best_run": {**run, "stdout": ""},
             "paired_comparisons": extract_paired_comparisons(run.get("stdout") or ""),
             "statements": extract_statements(run.get("stdout") or ""),
+            "check_values": read_values(run.get("stdout") or ""),
             "structured_results": run.get("structured_results", {}),
         }
 
@@ -165,6 +167,11 @@ def _collect_experiment_results(
         # when no experiment data exists yet (e.g. stage skipped/failed).
         "paired_comparisons": summary.get("paired_comparisons", []),
         "statements": summary.get("statements", []),
+        "check_values": summary.get("check_values")
+        # A summary that stage 14 wrote earlier keeps the values with the checks.
+        or {
+            c["name"]: [c["value"]] for c in summary.get("checks", []) if c.get("value") is not None
+        },
         "runs": summary.get("runs", []),
         "best_run": summary.get("best_run", {}),
         "latex_table": summary.get("latex_table", ""),

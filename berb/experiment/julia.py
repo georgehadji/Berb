@@ -122,6 +122,9 @@ JULIA RULES (they override anything above that says otherwise):
 - After the results print one line for each hypothesis, println("verdict: ..."), with the numbers
   compared, the limit and supported, refuted or undecided, computed by the rule of the plan. Print
   println("note: ...") for what a reader must know to judge the results, such as cases left out.
+- If the plan has `checks`, compute the quantity of each one and print println("check: $name = $value")
+  with its name from the plan and the number alone. Do not judge it: the limit is compared later.
+  Never print a value that was not computed; leave the line out instead.
 """
 
 
