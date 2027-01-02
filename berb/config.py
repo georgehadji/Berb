@@ -278,6 +278,8 @@ class LlmConfig:
     # "deepseek/deepseek-v3.2" OpenRouter-style IDs).
     fallback_provider_models: tuple[tuple[str, str], ...] = ()
     max_retries: int = 3  # Number of retries for failed LLM API calls
+    # Most a run may spend on models in USD, resumed parts included; 0 = no limit.
+    max_cost_usd: float = 0.0
     # Pins OpenRouter's upstream provider (e.g. ["Anthropic"]) instead of
     # letting it load-balance across Anthropic/Bedrock/Vertex — each reroute
     # is a cold provider-side prompt cache plus a repeated write premium.
@@ -1552,6 +1554,7 @@ def _parse_llm_config(data: dict[str, Any]) -> LlmConfig:
             (str(k), str(v)) for k, v in (data.get("fallback_provider_models") or {}).items()
         ),
         max_retries=_safe_int(data.get("max_retries"), 3),
+        max_cost_usd=_safe_float(data.get("max_cost_usd"), 0.0),
         provider_routing_order=tuple(data.get("provider_routing_order") or ()),
         provider_routing_allow_fallbacks=bool(data.get("provider_routing_allow_fallbacks", True)),
         batch_review_enabled=bool(data.get("batch_review_enabled", False)),
