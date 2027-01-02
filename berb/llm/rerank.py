@@ -5,7 +5,7 @@ from __future__ import annotations
 import json
 import logging
 import urllib.request
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Any
 
 from berb.llm.registry import RERANK_MODEL
 
@@ -15,28 +15,39 @@ if TYPE_CHECKING:
 logger = logging.getLogger(__name__)
 
 
-def rerank(config: LLMConfig, query: str, documents: list[str]) -> list[int]:
-    """Return the indices of *documents*, most relevant first.
+def on_openrouter(config: LLMConfig) -> bool:
+    """Whether *config* talks to OpenRouter, the only service with these endpoints."""
+    return "openrouter.ai" in str(getattr(config, "base_url", ""))
 
-    Only OpenRouter serves this endpoint; the caller checks ``config.base_url``.
-    Raises on any network or API error, so the caller can keep its own order.
-    """
+
+def post(config: LLMConfig, endpoint: str, body: dict[str, Any]) -> dict[str, Any]:
+    """Send *body* to an OpenRouter endpoint that the chat client does not know."""
     request = urllib.request.Request(
-        f"{config.base_url.rstrip('/')}/rerank",
-        data=json.dumps({"model": RERANK_MODEL, "query": query, "documents": documents}).encode(),
+        f"{config.base_url.rstrip('/')}/{endpoint}",
+        data=json.dumps(body).encode(),
         headers={
             "Authorization": f"Bearer {config.api_key}",
             "Content-Type": "application/json",
             "User-Agent": config.user_agent,
         },
     )
+    with urllib.request.urlopen(request, timeout=config.timeout_sec) as resp:
+        answer: dict[str, Any] = json.loads(resp.read())
+    return answer
+
+
+def rerank(config: LLMConfig, query: str, documents: list[str]) -> list[int]:
+    """Return the indices of *documents*, most relevant first.
+
+    Only OpenRouter serves this endpoint; the caller checks ``config.base_url``.
+    Raises on any network or API error, so the caller can keep its own order.
+    """
     from berb.llm.cost_tracker import current_attribution, get_cost_tracker
 
-    with (
-        get_cost_tracker().reserve(0.01),
-        urllib.request.urlopen(request, timeout=config.timeout_sec) as resp,
-    ):
-        data = json.loads(resp.read())
+    with get_cost_tracker().reserve(0.01):
+        data = post(
+            config, "rerank", {"model": RERANK_MODEL, "query": query, "documents": documents}
+        )
     order = [int(r["index"]) for r in data["results"]]
     if sorted(order) != list(range(len(documents))):
         raise ValueError(f"rerank returned {len(order)} results for {len(documents)} documents")
@@ -58,9 +69,7 @@ def rerank(config: LLMConfig, query: str, documents: list[str]) -> list[int]:
 
 def try_rerank(config: LLMConfig | None, query: str, documents: list[str]) -> list[int] | None:
     """:func:`rerank`, or None when OpenRouter is not in use or the call fails."""
-    if config is None or not documents:
-        return None
-    if "openrouter.ai" not in str(getattr(config, "base_url", "")):
+    if config is None or not documents or not on_openrouter(config):
         return None
     try:
         return rerank(config, query, documents)

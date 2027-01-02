@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import itertools
 import logging
 from collections.abc import Callable, Sequence
 from dataclasses import dataclass
@@ -45,20 +46,18 @@ class PanelResult:
         return frozenset(provider_family(model) for model in self.answered.values())
 
 
-_PROMPT = """You review a research paper before it goes to a journal. Read all of it and compare it
-with the evidence: the program that was run, its output, the plan and the measured values.
-
-Look for what is wrong or missing: numbers that differ from the measured values, statements that
-differ from what the program does, conclusions that the results do not carry, rules that do not
-hold in a limit where the answer is known, cases treated as independent that are not, another
-explanation that was not excluded, a missing test without which the main claim stands on nothing,
-citations used for something the source does not say, and information without which the work cannot
-be repeated. Do not comment on style. It is a good answer that there is nothing to object to:
-then reply with an empty list. Give each fault once, at the passage where it matters most.
-
-{paper}
+# The paper comes first: providers charge less for a beginning they have seen before.
+_PROMPT = """{paper}
 
 {evidence}
+
+You review the research paper above before it goes to a journal. The evidence after it is the
+program that was run, its output, the plan and the measured values.
+
+{task}
+
+Do not comment on style. It is a good answer that there is nothing to object to: then reply with
+an empty list. Give each fault once, at the passage where it matters most.
 
 Reply with JSON only:
 {{"objections": [{{
@@ -78,16 +77,47 @@ Reply with JSON only:
 "measurement" only for kind number, with names exactly as in the evidence; "cite_key" only for kind
 source."""
 
+_ERRORS = """Look for errors. Compare the text with the evidence: numbers that differ from the measured
+values, statements that differ from what the program does, rules that do not hold in a limit where
+the answer is known, citations used for something the source does not say, conclusions that the
+results do not carry, and information without which the work cannot be repeated."""
+
+_METHOD = """Another reviewer compares the numbers, the program and the citations with the text. Leave
+those alone and judge only whether this study can answer its question. First name for yourself the
+main claims of the title, the abstract and the conclusion. Then ask of each one:
+- Measure: what does the measured quantity really respond to? What else enters it, and was that
+  separated? Is each quantity used for what it is, in the formulas too?
+- Explanation: which other cause would give the same result, and which run would tell them apart?
+  Is a cause that no run tested stated as more than a guess?
+- Range: where should the theory behind the method hold, and was it tested there? Does the result
+  stay when a choice of the authors changes, such as a threshold, a start or a grid?
+- Numbers of cases: what is independent here, and what is counted more than once?
+- Rules: could the rule for a verdict have failed, and could it have decided? What was chosen after
+  results had been seen?
+- Use: what does the method give that a simpler or a direct calculation does not, and at what cost?
+
+For each fault say which run, calculation or change of wording would remove it. A limitation that
+the paper admits is still a fault if the title, the abstract or the conclusion claims more than it
+allows; if they do not, leave it out. The kind is almost always "argument"."""
+
+QUESTIONS = (_ERRORS, _METHOD)
+"""Asked separately: in the first trial, with one question, few comments were about the method."""
+
 
 def convene(paper: str, evidence: str, seats: Sequence[Seat]) -> PanelResult:
     """Every seat's comments, one for each fault. A seat that fails does not stop the others."""
-    prompt = _PROMPT.format(
-        paper=wrap_untrusted(paper, "paper"), evidence=wrap_untrusted(evidence, "evidence")
-    )
+    prompts = [
+        _PROMPT.format(
+            paper=wrap_untrusted(paper, "paper"),
+            evidence=wrap_untrusted(evidence, "evidence"),
+            task=task,
+        )
+        for task in QUESTIONS
+    ]
     answered: dict[str, str] = {}
     raised: list[Objection] = []
     dropped = 0
-    for seat in seats:
+    for prompt, seat in itertools.product(prompts, seats):
         models: list[str] = []
 
         def text(question: str, seat: Seat = seat, models: list[str] = models) -> str:

@@ -91,7 +91,7 @@ TASK_PROFILES: dict[str, TaskProfile] = {
         temperature=0.6,
         effort="medium",
     ),
-    # Further critics next to "review", each on another vendor. Without fallbacks: a second
+    # The critics of a finished paper, each on another vendor than "review". Without fallbacks: a second
     # seat that quietly runs on the first one's model is no second opinion.
     "review_second": TaskProfile(
         primary="openai/gpt-6.2-sol",
@@ -127,6 +127,9 @@ TASK_PROFILES: dict[str, TaskProfile] = {
 
 # Cross-encoder that orders search results before screening (llm/rerank.py).
 RERANK_MODEL = "cohere/rerank-5-fast"
+
+# Answers yes/no questions with probabilities (llm/decisions.py).
+DECISION_MODEL = "typesafe/jev-1.16"
 
 # Which task each pipeline stage is. Keys are pipeline Stage values; importing
 # the enum here would be circular, so tests/test_model_registry.py checks them.
@@ -231,6 +234,8 @@ class ModelsConfig:
     # Pick the model per pipeline stage (STAGE_TASKS) instead of running every
     # stage on llm.primary_model. OpenRouter only: the ids are its slugs.
     by_stage: bool = False
+    # Score every paper of the novelty check with DECISION_MODEL. OpenRouter only.
+    decisions: bool = True
 
     def override_for(self, task: str) -> str:
         return getattr(self, task, "") if task in TASK_PROFILES else ""
@@ -288,6 +293,12 @@ def routes_by_stage(cfg: RCConfig | None) -> bool:
     )
 
 
+def decision_model(cfg: RCConfig | None) -> str:
+    """Model that scores papers in the novelty check; empty if that is switched off."""
+    wanted = getattr(getattr(cfg, "models", None), "decisions", ModelsConfig.decisions)
+    return DECISION_MODEL if wanted else ""
+
+
 def figure_vision_model(cfg: RCConfig) -> str:
     """Model that looks at rendered figures; empty if none was chosen."""
     chosen = cfg.experiment.figure_agent.vision_model
@@ -334,12 +345,14 @@ def temperature_for(task: str, model_id: str, cfg: RCConfig | None = None) -> fl
 
 
 __all__ = [
+    "DECISION_MODEL",
     "RERANK_MODEL",
     "STAGE_TASKS",
     "TASK_PROFILES",
     "ModelsConfig",
     "TaskProfile",
     "bare",
+    "decision_model",
     "model_pins_temperature",
     "model_uses_max_completion_tokens",
     "price_sorted_chain",

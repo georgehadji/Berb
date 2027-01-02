@@ -32,7 +32,7 @@ from berb.review.objections import (
     read_objection,
     settle,
 )
-from berb.review.panel import Reply, Seat, convene
+from berb.review.panel import QUESTIONS, Reply, Seat, convene
 from berb.review.support import check_citations
 
 NUMBER = "White noise shortened the median time by 20% at the larger kick."
@@ -128,7 +128,22 @@ def test_seats_of_one_vendor_count_once_and_a_failed_seat_is_missing() -> None:
     )
     assert result.answered == {"a": "x/1", "b": "x/2"}
     assert result.vendors == {"x"}
-    assert len(result.objections) == 1 and result.dropped == 1
+    assert len(result.objections) == 1 and result.dropped == len(QUESTIONS)
+
+
+def test_errors_and_method_are_separate_questions_to_every_critic() -> None:
+    asked: list[str] = []
+
+    def ask(prompt: str) -> Reply:
+        asked.append(prompt)
+        # Only the second question gets an answer: the seat still counts.
+        return Reply("" if len(asked) == 1 else json.dumps({"objections": [_raw()]}), "x/1")
+
+    result = convene(PAPER, "evidence", [Seat("a", ask)])
+    assert [q in p for q, p in zip(QUESTIONS, asked, strict=True)] == [True, True]
+    assert result.answered == {"a": "x/1"} and len(result.objections) == 1
+    shared = asked[0].index(QUESTIONS[0])
+    assert PAPER in asked[0][:shared] and asked[0][:shared] == asked[1][:shared]
 
 
 def test_the_order_of_the_answers_does_not_tell_which_is_the_papers() -> None:
@@ -255,11 +270,18 @@ def test_nobody_checks_a_comment_of_their_own_vendor(tmp_path: Path) -> None:
         return glue.checkers(objection, answered, config)
 
     assert by("argument", "review") == ["review_second", "review_third"]
-    assert by("argument", *glue.SEATS) == list(glue.SEATS)
+    assert by("argument", *glue.CRITICS) == ["review"]
     # The program's writer is GPT, and the third seat and code_review are one vendor.
     assert by("program", "review") == ["code_review", "review_third"]
     assert by("program", "review_third") == ["review"]
     assert by("source", "literature") == list(glue.SEATS)
+
+
+def test_a_small_budget_decides_cheap_and_different_faults_first() -> None:
+    first, again = _objection(kind="argument"), _objection(kind="argument", claim="same place")
+    other = _objection(passage=NUMBER, kind="program")
+    cited = _objection(passage=CITED, kind="source")
+    assert glue.in_order_of_checking([first, again, other, cited]) == [cited, first, other, again]
 
 
 class _LLM:
@@ -281,7 +303,7 @@ class _LLM:
             right = re.search(r"^([AB]): Near the origin", prompt, re.MULTILINE)
             assert right is not None
             reply = {"answer": right[1], "quote": "start = (0.0, 0.0)  # every orbit"}
-        elif task == "review":
+        elif task == "review_second":
             reply = {"objections": [_raw(), _raw(NUMBER, severity="minor")]}
         return SimpleNamespace(content=json.dumps(reply), model=TASK_PROFILES[task].primary)
 
@@ -308,9 +330,9 @@ def test_stage_18_reports_and_the_usual_review_stays(tmp_path: Path) -> None:
     assert artifacts == ("reviews.md", "objections.json", "objections.md")
     assert (stage / "reviews.md").read_text(encoding="utf-8") == "# Reviews"
     report = json.loads((stage / "objections.json").read_text(encoding="utf-8"))
-    assert report["vendors"] == ["anthropic", "google", "openai"]
+    assert report["vendors"] == ["anthropic", "openai"]
     assert [o["status"] for o in report["objections"]] == ["confirmed", "raised"]
-    assert llm.tasks == [*glue.SEATS, "code_review", None]
+    assert llm.tasks == [*glue.CRITICS, *glue.CRITICS, "code_review", None]
     text = (stage / "objections.md").read_text(encoding="utf-8")
     assert "## Confirmed (1)" in text and "start = (0.0, 0.0)" in text
 
@@ -334,6 +356,6 @@ def test_without_the_setting_money_or_models_stage_18_works_as_before(
     llm = _LLM()
     stage, _ = _run(tmp_path, _config(tmp_path), llm)
     assert llm.tasks == [None]  # the kept money was not touched, and nothing was refused
-    assert json.loads((stage / "objections.json").read_text("utf-8"))["calls_without_money"] == 3
+    assert json.loads((stage / "objections.json").read_text("utf-8"))["calls_without_money"] == 4
     with tracker.reserve(0.1):
         pass

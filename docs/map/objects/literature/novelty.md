@@ -24,7 +24,7 @@ This card was checked with uncommitted edits to `berb/literature/novelty.py`, `b
 
 1. One model call reduces every hypothesis to a `Claim`: one sentence, 2 to 4 criteria, 2 short queries.
 2. At most 6 queries go through [[search-cascade]] (15 results each). The papers join those already in `candidates.jsonl`.
-3. Per claim, the papers are ordered by `berb/llm/rerank.py`, `try_rerank`, or by keywords when OpenRouter is not in use or the call fails. The first 40 are judged in one model call.
+3. Per claim, `berb/literature/closest.py`, `closest_papers` chooses what one model call judges: the 40 papers that the decision model (`berb/llm/decisions.py`) scores highest on the criteria, and the first 20 of `berb/llm/rerank.py`, `try_rerank`. Without the decision model (`models.decisions: false`, too little money, or a failed call) it is the first 40 of the reranker, and without that the first 40 by keywords.
 4. The judge is the `review` model when `models.by_stage` is on, else the model of stage 8. If the review model fails, the stage's model is asked once.
 
 | Verdict | Meaning |
@@ -46,7 +46,7 @@ Perplexity (`find_web_overlaps`) runs only if `perplexity.enabled`. Its reasons 
 ## Connected to
 
 - **joins:** [[search-cascade]], [[literature-stages]] (candidates input), stage 8.
-- **shares:** `_split_hypotheses` with the falsification critic of stage 8, `try_rerank` with stage 5, and `berb/integrity/anchors.py`, `normalize_text`, with the citation anchors. It shares `quote_in_text` there and the JSON readers of `berb/utils/model_json.py` with the topic finder.
+- **shares:** `_split_hypotheses` with the falsification critic of stage 8, `closest_papers` with the topic finder, `try_rerank` with stage 5, and `berb/integrity/anchors.py`, `normalize_text`, with the citation anchors. It shares `quote_in_text` there and the JSON readers of `berb/utils/model_json.py` with the topic finder.
 - **looks-like-but-is-not:** `novelty_score` in `berb/trends/`, `berb/presets/` and the export stage. Those are unrelated numbers.
 
 ## If you change this
