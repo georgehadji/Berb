@@ -720,3 +720,36 @@ def test_what_a_run_states_reaches_every_later_reader(tmp_path: Path, run_dir: P
     assert verdict in llm.prompts[-1] and note in llm.prompts[-1]
     assert VerifiedRegistry.from_run_dir(run_dir).is_verified(0.883)
     assert note in _build_ensemble_structured_context(run_dir)
+
+
+def test_the_draft_of_a_numerical_study_gets_its_statements_and_few_references(
+    tmp_path: Path, run_dir: Path
+) -> None:
+    topic = "Which modulation spectrum sets transport through cantori of the Chirikov standard map?"
+    cfg = _config(tmp_path)
+    cfg = replace(cfg, research=replace(cfg.research, topic=topic))
+    verdict = "verdict: H1 undecided; Wilson interval 0.657 to 0.883, limit 0.75"
+    runs = _stage(run_dir, 12) / "runs"
+    runs.mkdir()
+    run = {"run_id": "run-1", "metrics": {"white/t": 100.0, "t": 100.0}, "stdout": verdict}
+    (runs / "run-1.json").write_text(json.dumps(run), encoding="utf-8")
+    assert _summary(run_dir, cfg)["statements"] == [verdict]  # straight from stage 12
+
+    def paper(i: int, title: str) -> dict[str, str]:
+        return {"cite_key": f"key{i}", "title": title}
+
+    rows = [paper(i, f"Crowd counting {i}") for i in range(300)]
+    rows += [paper(i, f"Transport through cantori {i}") for i in range(300, 310)]
+    lines = "\n".join(json.dumps(row) for row in rows)
+    (_stage(run_dir, 4) / "candidates.jsonl").write_text(lines, encoding="utf-8")
+    shortlist = json.dumps({"title": "Crowd counting 7"})  # chosen by a model
+    (_stage(run_dir, 5) / "shortlist.jsonl").write_text(shortlist, encoding="utf-8")
+
+    llm = FakeLLM("## Title\nText")
+    rc_executor._execute_paper_draft(_stage(run_dir, 17), run_dir, cfg, AdapterBundle(), llm=llm)
+    parts = [p for p in llm.prompts if "AVAILABLE REFERENCES" in p]
+    assert len(parts) == 3
+    for prompt in parts:
+        assert verdict in prompt
+        assert "[key7]" in prompt and "[key305]" in prompt and "[key8]" not in prompt
+        assert "PER-REGIME" not in prompt and "METHOD NAMING" not in prompt

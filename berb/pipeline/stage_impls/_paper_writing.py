@@ -54,8 +54,10 @@ from berb.pipeline._io_helpers import (
     _run_crashed,
     _stage_rank,
 )
+from berb.pipeline._prompt_helpers import _extract_topic_keywords
 from berb.pipeline.contracts import StageContract
 from berb.pipeline.registry import register_stage
+from berb.pipeline.stage_impls._citations import _remove_bibtex_entries
 from berb.pipeline.stages import Stage, StageStatus
 from berb.prompts import PromptManager
 from berb.writing import paper_plan as _pp
@@ -113,6 +115,7 @@ def _execute_paper_outline(
         include_experiment_data=True,
         include_closest_work=True,
     )
+    preamble += _run_statements(run_dir)
 
     # A --from-stage re-run must not leave an earlier merge: it would shadow
     # stage 4's bibliography for every later reader.
@@ -245,6 +248,58 @@ def _known_papers(run_dir: Path) -> dict[str, str]:
     return known
 
 
+def _closest_papers(run_dir: Path) -> list[Paper]:
+    """The papers closest to the hypotheses, as stage 8 found them."""
+    report = json.loads(_read_beside_hypotheses(run_dir, "novelty_report.json") or "{}")
+    # A paper without a quote comes from a web search, and may not exist.
+    return _dicts_to_papers(
+        [
+            match["paper"]
+            for hypothesis in report.get("hypotheses", [])
+            for match in [m for m in hypothesis["matches"] if m["quotes"]][:CLOSEST_PAPERS]
+        ]
+    )
+
+
+_MAX_CITABLE = 60  # a paper cites at most about 40
+
+
+def _citable_rows(run_dir: Path, config: RCConfig) -> list[dict[str, Any]]:
+    """The collected papers that the draft may cite, at most about ``_MAX_CITABLE``.
+
+    Stage 4 can collect thousands, most of them off topic. First come those chosen for a
+    reason: the shortlist, the closest work and the lookups of the outline. The places left
+    go to the papers that share the most words with the topic.
+    """
+    rows = [r for r in _jsonl_rows(_pre_draft_text(run_dir, "candidates.jsonl")) if r]
+    if len(rows) <= _MAX_CITABLE:
+        return rows
+    shortlist = _jsonl_rows(_read_prior_artifact(run_dir, "shortlist.jsonl") or "")
+    keys = [*_rd.ranked_shortlist_keys(shortlist, rows, None), *_targeted_keys(run_dir, None)]
+    try:
+        known = _known_papers(run_dir)
+        keys += [known.get(_normalise_title(p.title), "") for p in _closest_papers(run_dir)]
+    except Exception:  # noqa: BLE001 - optional, as in _merge_closest_work
+        logger.warning("Stage 17: the closest work is unavailable", exc_info=True)
+    words = _extract_topic_keywords(config.research.topic, config.research.domains)
+
+    def shared_words(row: dict[str, Any]) -> int:
+        text = f"{row.get('title', '')} {row.get('abstract', '')}".lower()
+        return sum(word in text for word in words)
+
+    chosen = set(keys)
+    first = [r for r in rows if r.get("cite_key") in chosen]
+    others = [r for r in rows if r.get("cite_key") not in chosen and shared_words(r)]
+    others.sort(key=shared_words, reverse=True)
+    return first + others[: max(0, _MAX_CITABLE - len(first))]
+
+
+def _run_statements(run_dir: Path) -> str:
+    """What the run says in words, see ``sandbox.extract_statements``."""
+    text = _read_prior_artifact(run_dir, "experiment_summary.json") or ""
+    return statements_block(_safe_json_loads(text, {}))
+
+
 def _write_merged(stage_dir: Path, run_dir: Path, papers: Sequence[Paper]) -> list[str]:
     """Add *papers* to the set the draft can cite. Returns the files written."""
     for name, merge in (
@@ -259,15 +314,7 @@ def _write_merged(stage_dir: Path, run_dir: Path, papers: Sequence[Paper]) -> li
 def _merge_closest_work(stage_dir: Path, run_dir: Path) -> list[str]:
     """Make the papers closest to the hypotheses citable: stage 8 may have found them itself."""
     try:
-        report = json.loads(_read_beside_hypotheses(run_dir, "novelty_report.json") or "{}")
-        # A paper without a quote comes from a web search, and may not exist.
-        papers = _dicts_to_papers(
-            [
-                match["paper"]
-                for hypothesis in report.get("hypotheses", [])
-                for match in [m for m in hypothesis["matches"] if m["quotes"]][:CLOSEST_PAPERS]
-            ]
-        )
+        papers = _closest_papers(run_dir)
         known = _known_papers(run_dir)
         new: list[Paper] = []
         for paper in papers:
@@ -839,6 +886,38 @@ def _drop_repeated_sections(parts: Sequence[str]) -> list[str]:
     ]
 
 
+# What the calls below ask of Method and Experiments, of the first table and of the others.
+_METHOD_SECTIONS = (
+    "5. **Method** (1000-1500 words): formal problem definition with mathematical notation "
+    "($x$, $\\theta$, etc.), detailed algorithm description with equations, step-by-step procedure, "
+    "complexity analysis, design rationale for key choices. Include algorithm pseudocode if applicable. "
+    "Write as FLOWING PROSE — do NOT use bullet-point lists for method components.\n"
+    "6. **Experiments** (800-1200 words): detailed experimental setup, datasets with statistics "
+    "(size, splits, features), all baselines and their implementations, hyperparameter settings "
+    "in a markdown table, evaluation metrics with mathematical definitions, hardware and runtime info.\n"
+    "METHOD NAMES IN TABLES: Use SHORT abbreviations (4-8 chars) for method names "
+    "in tables. Define abbreviation mappings in a footnote. "
+    "NEVER put method names longer than 20 characters in table cells.\n",
+    "   - START with an AGGREGATED results table (Table 1): rows = methods, columns = metrics.\n"
+    "     Each cell = mean \u00b1 std across seeds. Bold the best value per column.\n",
+    "   - Follow with a PER-REGIME table (Table 2) breaking down by easy/hard regimes.\n"
+    "   - Include a STATISTICAL COMPARISON table (Table 3): paired t-tests between key methods.\n",
+)
+_NUMERICAL_SECTIONS = (
+    "5. **Method** (1000-1500 words): the equations of the system, the quantities measured with "
+    "their definitions, how the numbers are computed, and why each choice was made. Flowing prose.\n"
+    "6. **Experiments** (800-1200 words): the cases and their parameter values in a markdown table, "
+    "initial conditions, number of orbits and seeds, maximum time, the known result that was "
+    "reproduced, and the rule by which each prediction is supported, refuted or undecided.\n"
+    "Describe the cases in words or symbols of the field, never by labels from the program.\n",
+    "   - START with the table that decides the main prediction (Table 1): one row for each group "
+    "of cases, with the measured value, its uncertainty and the predicted value. No case is best, "
+    "so mark none.\n",
+    "   - Then one table or figure for each further prediction, and the verdict on each.\n"
+    "   - Keep a test that was added after the first results apart, and say so where it appears.\n",
+)
+
+
 def _write_paper_sections(
     *,
     llm: LLMClient,
@@ -874,6 +953,7 @@ def _write_paper_sections(
         if numerical
         else "Create a catchy method name first, then build the title: 'MethodName: Subtitle'."
     )
+    _setup_and_tables = _NUMERICAL_SECTIONS if numerical else _METHOD_SECTIONS
     out1, out2, out3 = outline_parts or (outline, outline, outline)
     _results_figures = (
         "   - Embed the figures the outline assigns to each section, using markdown image "
@@ -1066,21 +1146,13 @@ def _write_paper_sections(
         # IMP-21: Citation instruction for Method + Experiments
         "CITATION REQUIREMENT: The Method section MUST cite at least 3-5 related "
         "technical papers (foundations your method builds on). The Experiments section "
-        "MUST cite baseline method papers. Use [cite_key] syntax.\n"
+        f"{'should cite the source of the known result' if numerical else 'MUST cite baseline method papers'}"
+        ". Use [cite_key] syntax.\n"
         f"{citation_instruction}\n\n"
         "You are continuing a paper. The sections written so far are:\n\n"
         f"---\n{part1}\n---\n\n"
         "Now write the next sections, maintaining consistency with the above:\n\n"
-        "5. **Method** (1000-1500 words): formal problem definition with mathematical notation "
-        "($x$, $\\theta$, etc.), detailed algorithm description with equations, step-by-step procedure, "
-        "complexity analysis, design rationale for key choices. Include algorithm pseudocode if applicable. "
-        "Write as FLOWING PROSE — do NOT use bullet-point lists for method components.\n"
-        "6. **Experiments** (800-1200 words): detailed experimental setup, datasets with statistics "
-        "(size, splits, features), all baselines and their implementations, hyperparameter settings "
-        "in a markdown table, evaluation metrics with mathematical definitions, hardware and runtime info.\n"
-        "METHOD NAMES IN TABLES: Use SHORT abbreviations (4-8 chars) for method names "
-        "in tables. Define abbreviation mappings in a footnote. "
-        "NEVER put method names longer than 20 characters in table cells.\n\n"
+        f"{_setup_and_tables[0]}\n"
         f"Outline:\n{out2}\n\n"
         "Output markdown with ## headers. Continue from where Part 1 ended."
     )
@@ -1102,12 +1174,10 @@ def _write_paper_sections(
         f"---\n{part1}\n\n{part2}\n---\n\n"
         "Now write the final sections, maintaining consistency:\n\n"
         "7. **Results** (600-800 words):\n"
-        "   - START with an AGGREGATED results table (Table 1): rows = methods, columns = metrics.\n"
-        "     Each cell = mean \u00b1 std across seeds. Bold the best value per column.\n"
+        f"{_setup_and_tables[1]}"
         "     EVERY table MUST have a descriptive caption that allows understanding without "
         "     reading the main text. NEVER use just 'Table 1' as a caption.\n"
-        "   - Follow with a PER-REGIME table (Table 2) breaking down by easy/hard regimes.\n"
-        "   - Include a STATISTICAL COMPARISON table (Table 3): paired t-tests between key methods.\n"
+        f"{_setup_and_tables[2]}"
         "   - NEVER dump raw per-seed numbers in the main text. Aggregate first, then discuss.\n"
         f"{_results_figures}"
         "8. **Discussion** (400-600 words): interpretation of key findings, unexpected results, "
@@ -2024,6 +2094,7 @@ def _execute_paper_draft(
         include_experiment_data=True,  # WS-5.1: inject real experiment data
         include_closest_work=True,
     )
+    preamble += _run_statements(run_dir)  # every part of the paper needs the verdicts
 
     # BUG-222: Read PROMOTED BEST experiment_summary for the paper prompt.
     # Previous code (R21-1) picked the "richest" experiment_summary across
@@ -2238,7 +2309,7 @@ def _execute_paper_draft(
                 if isinstance(cond_summaries, dict) and cond_summaries
                 else []
             )
-            if _cond_names:
+            if _cond_names and not is_numerical_study(config.research.topic):
                 naming_block = (
                     "\n\n## METHOD NAMING (CRITICAL — do NOT use generic labels in the paper)\n"
                     "The condition labels below come from the experiment code. In the paper, "
@@ -2253,8 +2324,6 @@ def _execute_paper_draft(
                     f"- Conditions to name: {_cond_names}\n"
                 )
                 exp_metrics_instruction += naming_block
-
-            exp_metrics_instruction += statements_block(exp_summary_parsed)
 
             # IMP-8: Inject broken ablation warnings
             empty_warnings = exp_summary_parsed.get("empty_result_warnings", [])
@@ -2720,7 +2789,13 @@ def _execute_paper_draft(
 
     # F2.6: Build citation list from references.bib / candidates with cite_keys
     citation_instruction = ""
-    bib_text = _read_prior_artifact(run_dir, "references.bib")
+    citable = _citable_rows(run_dir, config)
+    bib_text = _pre_draft_text(run_dir, "references.bib")
+    if citable:
+        bib_text = _remove_bibtex_entries(
+            bib_text,
+            set(_known_papers(run_dir).values()) - {str(r.get("cite_key")) for r in citable},
+        )
     # P0-02: gates which candidates.jsonl rows become citable below. Without
     # this, the pre-verification pass computed a hallucination-filtered
     # bib_text and never used it — the prompt was built from unfiltered
@@ -2754,7 +2829,7 @@ def _execute_paper_draft(
         except Exception as exc:
             logger.warning("P3: Pre-verification failed, using original bib: %s", exc)
 
-    candidates_text = _read_prior_artifact(run_dir, "candidates.jsonl")
+    candidates_text = "\n".join(json.dumps(row) for row in citable)
     if candidates_text:
         cite_lines: list[str] = []
         for row_text in candidates_text.strip().splitlines():

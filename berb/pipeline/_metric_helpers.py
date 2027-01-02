@@ -164,6 +164,7 @@ def _collect_experiment_results(
         # stage 12/13 wrote them; default to empty rather than KeyError/None
         # when no experiment data exists yet (e.g. stage skipped/failed).
         "paired_comparisons": summary.get("paired_comparisons", []),
+        "statements": summary.get("statements", []),
         "runs": summary.get("runs", []),
         "best_run": summary.get("best_run", {}),
         "latex_table": summary.get("latex_table", ""),
