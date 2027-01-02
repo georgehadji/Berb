@@ -23,6 +23,7 @@ Registration is by import side effect. `berb/pipeline/executor.py` imports every
 - Helpers shared between stages live in `berb/pipeline/_helpers.py` and its sibling `_*_helpers` modules, not in `stage_impls/`.
 - With `experiment.design_checks` on, stage 9 adds a `checks:` list to the plan of a numerical study (`berb/reasoning/pre_mortem.py`); the program prints `check: <name> = <value>`; stage 14 decides each one (`berb/experiment/checks.py`) and writes `checks` to `experiment_summary.json`. `statements_block` shows them to stages 14, 15, 16, 17 and 18.
 - With `research.challenge_decision` on, stage 15 has a decision that conflicts with the verdicts or checks of the run argued by two vendors and decided by a third (`berb/reasoning/debate.py`, `decision_challenge.json`). Without a valid answer the decision stands.
+- With `writing.refinement.strategy: objections` stage 18 writes `objections.json` (`_objections.py`). With `enabled: true` too, stage 19 answers the confirmed comments passage by passage and has the critics read the whole text again (`_corrections.py`, rules in `berb/review/consensus.py` and `corrections.py`). It writes `review_log.jsonl`, `open_points.md` and `open_points.json`; stage 20 puts the last into `quality_report.json`. Paid replies are kept in `correction_replies.jsonl`, so a restarted stage does not pay twice. Without comments of stage 18 the stage works as before.
 - The registry carries `depends_on` and `contract` but nothing reads them at run time; see [[contract]].
 
 ## Connected to

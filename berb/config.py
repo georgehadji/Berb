@@ -971,13 +971,16 @@ class RefinementConfig:
     enabled: bool = False
     strategy: str = "score"
     """"objections": stage 18 also has critics on several models read the paper and checks their
-    comments one by one (objections.json, objections.md). It only reports: stage 19 works as with
-    "score". Needs OpenRouter and ``models.by_stage``."""
+    comments one by one (objections.json, objections.md). Without ``enabled`` it only reports. With
+    it, stage 19 corrects the confirmed faults passage by passage and has the whole text read again
+    (berb/review/consensus.py). Needs OpenRouter and ``models.by_stage``."""
     max_rounds: int = 2
     epsilon: float = 0.25
     loop_personas: tuple[str, ...] = ("reviewer_1", "reviewer_3", "reviewer_4")
     reviewer_model: str = ""
     veto_on_dropped_citations: bool = True
+    max_cost_usd: float = 3.0
+    """What the corrections of strategy "objections" may cost at stage 19."""
 
 
 @dataclass(frozen=True)
@@ -2281,6 +2284,7 @@ def _parse_refinement_config(ref: dict[str, Any]) -> RefinementConfig:
         veto_on_dropped_citations=bool(
             ref.get("veto_on_dropped_citations", RefinementConfig.veto_on_dropped_citations)
         ),
+        max_cost_usd=max(0.0, _safe_float(ref.get("max_cost_usd"), default.max_cost_usd)),
     )
 
 
