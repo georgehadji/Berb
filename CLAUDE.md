@@ -177,6 +177,8 @@ adding a constant, table or default, look for its owner here.
 | Prompts | `berb/prompts.py` (`prompts.default.yaml` is generated) |
 | Rules for generated Julia | `_RULES` in `berb/experiment/julia.py` |
 | Choice of GPU or CPU in generated Julia | `berb/experiment/julia_device.jl` |
+| Look, standard charts and measured checks of figures | `berb/agents/figure_agent/figure_kit.py` (copied next to each plotting script) |
+| Design and caption rules given to the models | `berb/agents/figure_agent/style_config.py` |
 | Version | `__version__` in `berb/__init__.py` |
 
 ### Bridges (External Integrations)

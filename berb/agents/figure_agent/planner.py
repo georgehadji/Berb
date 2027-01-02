@@ -16,8 +16,15 @@ import logging
 from typing import Any
 
 from berb.agents.base import AgentStepResult, BaseAgent
-from berb.agents.figure_agent.style_config import is_result_metric
-from berb.experiment.visualize import MAX_BARS
+from berb.agents.figure_agent.style_config import (
+    CAPTION_RULE,
+    CHART_TYPES,
+    FIGURE_RULES,
+    MAX_BARS,
+    SENIOR_ROLE,
+    is_result_metric,
+    metric_value,
+)
 from berb.utils.keywords import mentions
 from berb.utils.sanitize import sanitize_figure_id
 
@@ -240,13 +247,9 @@ class PlannerAgent(BaseAgent):
         condition_values: dict[str, float] = {}
         for cond, cdata in condition_summaries.items():
             if isinstance(cdata, dict):
-                metrics = cdata.get("metrics", {})
-                val = metrics.get(f"{metric_key}_mean") or metrics.get(metric_key)
-                if val is not None:
-                    try:
-                        condition_values[cond] = float(val)
-                    except (ValueError, TypeError):
-                        pass
+                value = metric_value(cdata.get("metrics") or {}, metric_key)
+                if value is not None:
+                    condition_values[cond] = value
         analysis["condition_values"] = condition_values
 
         return analysis
@@ -269,29 +272,27 @@ class PlannerAgent(BaseAgent):
         domain_charts = _CHART_TYPE_MATRIX.get(domain, _CHART_TYPE_MATRIX["default"])
 
         system_prompt = (
-            "You are an expert scientific visualization advisor. "
-            "Given experiment data from an ML research paper, you plan which "
-            "figures to include in the paper.\n\n"
-            "RULES:\n"
-            f"- Generate between {self._min_figures} and {self._max_figures} figures\n"
-            "- Each figure must serve a distinct purpose\n"
-            "- At minimum include: 1 main results comparison + 1 ablation/analysis figure\n"
-            "- If training history data exists, include a training curve\n"
-            "- Figures should tell a coherent story about the research contributions\n"
-            "- Do NOT generate figures for data that doesn't exist\n"
-            "- Caption should be precise and descriptive (not generic)\n\n"
-            "Available chart types: bar_comparison, grouped_bar, training_curve, "
-            "loss_curve, heatmap, scatter_plot, violin_box, ablation_grouped, "
-            "line_multi, radar_chart\n\n"
+            f"{SENIOR_ROLE} Given the data of a study, plan the figures of its paper.\n\n"
+            f"{FIGURE_RULES}\n\n"
+            "PLAN RULES\n"
+            f"- Plan between {self._min_figures} and {self._max_figures} figures. The first shows "
+            "the main result.\n"
+            "- Each figure answers its own question, and together they carry the argument.\n"
+            "- Plan only figures that the data listed below can fill.\n"
+            "- If training history exists, include a training curve; if ablations exist, show them.\n"
+            "- When the names of the conditions hold parameter values, plot against the "
+            "parameter instead of listing the conditions.\n"
+            f"- {CAPTION_RULE} State a finding only if the values below show it.\n\n"
+            f"Available chart types: {', '.join(CHART_TYPES)}\n\n"
             "Return a JSON object with key 'figures' containing a list of figure "
             "specifications. Each figure spec must have:\n"
             "- figure_id: string (e.g. 'fig_main_results')\n"
             "- chart_type: one of the available types\n"
-            "- title: short title for the chart\n"
-            "- caption: detailed caption text (1-2 sentences)\n"
+            "- title: short name of the figure, for lists; it is not drawn\n"
+            "- caption: the caption, 2-4 sentences\n"
             "- data_source: what data to plot (metric names, conditions)\n"
-            "- x_label: x-axis label\n"
-            "- y_label: y-axis label\n"
+            "- x_label: x-axis label with symbol and unit\n"
+            "- y_label: y-axis label with symbol and unit\n"
             "- width: 'single_column' or 'double_column'\n"
             "- priority: 1 (must-have) to 3 (nice-to-have)\n"
             "- section: which paper section ('method', 'results', 'analysis')\n"

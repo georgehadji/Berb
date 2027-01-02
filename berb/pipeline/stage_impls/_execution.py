@@ -20,7 +20,7 @@ from berb.experiment.validator import (
     validate_code,
 )
 from berb.llm.client import LLMClient
-from berb.llm.registry import resolve, routes_by_stage
+from berb.llm.registry import figure_vision_model
 from berb.pipeline._domain import is_numerical_study
 from berb.pipeline._helpers import (
     StageResult,
@@ -583,9 +583,7 @@ def _execute_experiment_run_with_search(
     if ec.figure_agent.enabled:
         from berb.experiment.plot_verdict import PixelPlotCritic, VLMPlotCritic
 
-        vision_model = ec.figure_agent.vision_model or (
-            resolve("vision", config) if routes_by_stage(config) else ""
-        )
+        vision_model = figure_vision_model(config)
         if vision_model and llm is not None:
             figure_critic = VLMPlotCritic(llm, model=vision_model)
         else:

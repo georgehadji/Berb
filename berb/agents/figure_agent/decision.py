@@ -22,6 +22,7 @@ import logging
 from typing import Any
 
 from berb.agents.base import AgentStepResult, BaseAgent
+from berb.agents.figure_agent.style_config import SENIOR_ROLE
 from berb.utils.thinking_tags import strip_thinking_tags
 
 logger = logging.getLogger(__name__)
@@ -42,9 +43,9 @@ def _safe_priority(val: object, default: int = 2) -> int:
 FIGURE_CATEGORY_DATA = "code"  # data-driven → Matplotlib / TikZ
 FIGURE_CATEGORY_IMAGE = "image"  # conceptual → Nano Banana (Gemini)
 
-_DECISION_SYSTEM_PROMPT = """\
-You are an expert academic paper analyst.  Your job is to analyze a research
-paper's content and decide which figures are needed.
+_DECISION_SYSTEM_PROMPT = f"""\
+{SENIOR_ROLE}
+Read what a paper is about and decide which figures it needs.
 
 For each figure, decide:
 1. **section** — Which section of the paper it belongs to (e.g. "Method",
@@ -66,31 +67,47 @@ For each figure, decide:
 Return a JSON array of figure decisions.  Example:
 ```json
 [
-  {
+  {{
     "section": "Method",
     "figure_type": "architecture_diagram",
     "backend": "image",
     "description": "Overview of the proposed model architecture showing encoder-decoder structure with attention mechanism",
     "priority": 1
-  },
-  {
+  }},
+  {{
     "section": "Results",
     "figure_type": "bar_comparison",
     "backend": "code",
     "description": "Bar chart comparing accuracy of proposed method vs baselines on CIFAR-100",
     "priority": 1
-  }
+  }}
 ]
 ```
 
 RULES:
-- Every research paper should have at least 1 architecture/method figure
 - Every paper with experiments should have at least 2 result figures
 - Prioritize figures that make the paper more convincing
 - Do NOT generate duplicate or redundant figures
 - Return ONLY valid JSON, no explanation
 - Do NOT include <think> or </think> tags
 """
+
+
+def _data_figures(decisions: list[dict[str, Any]], limit: int) -> list[dict[str, Any]]:
+    """The figures drawn from data; the result of a numerical study if none was chosen."""
+    chosen = sorted(
+        (d for d in decisions if d["backend"] == FIGURE_CATEGORY_DATA),
+        key=lambda d: d["priority"],
+    )
+    return chosen[:limit] or [
+        {
+            "section": "Results",
+            "figure_type": "line_chart",
+            "backend": FIGURE_CATEGORY_DATA,
+            "description": "The measured quantity against the parameters of the study",
+            "priority": 1,
+        }
+    ]
 
 
 class FigureDecisionAgent(BaseAgent):
@@ -138,6 +155,8 @@ class FigureDecisionAgent(BaseAgent):
         has_experiments = context.get("has_experiments", True)
         experiment_results = context.get("experiment_results", {})
         condition_summaries = context.get("condition_summaries", {})
+        # A numerical study has no model architecture to draw, only its results.
+        numerical = bool(context.get("numerical_study", False))
 
         # ── Try LLM-based decision ────────────────────────────────────
         if self._llm is not None:
@@ -151,7 +170,10 @@ class FigureDecisionAgent(BaseAgent):
                     condition_summaries=condition_summaries,
                 )
                 # Enforce bounds
-                decisions = self._enforce_bounds(decisions, has_experiments)
+                if numerical:
+                    decisions = _data_figures(decisions, self._max_figures)
+                else:
+                    decisions = self._enforce_bounds(decisions, has_experiments)
 
                 return self._make_result(
                     True,
@@ -171,6 +193,8 @@ class FigureDecisionAgent(BaseAgent):
             has_experiments=has_experiments,
             condition_summaries=condition_summaries,
         )
+        if numerical:
+            decisions = _data_figures(decisions, self._max_figures)
 
         return self._make_result(
             True,

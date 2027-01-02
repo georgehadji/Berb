@@ -9,6 +9,8 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
+import pytest
+
 # ---------------------------------------------------------------------------
 # Helpers
 # ---------------------------------------------------------------------------
@@ -99,20 +101,16 @@ _SAMPLE_METRICS_SUMMARY = {
 
 class TestStyleConfig:
     def test_constants_exist(self):
-        from berb.agents.figure_agent.style_config import (
-            COLORS_BRIGHT,
-            DPI_PUBLICATION,
+        from berb.agents.figure_agent.figure_kit import (
+            COLORS,
+            DPI,
             FIGURE_WIDTH,
-            MATPLOTLIB_STYLES,
-            OUTPUT_FORMAT_PRIMARY,
         )
 
-        assert len(COLORS_BRIGHT) >= 7
-        assert DPI_PUBLICATION >= 300
+        assert len(COLORS) >= 7
+        assert DPI >= 300
         assert "single_column" in FIGURE_WIDTH
         assert "double_column" in FIGURE_WIDTH
-        assert len(MATPLOTLIB_STYLES) >= 1
-        assert OUTPUT_FORMAT_PRIMARY in ("pdf", "png")
 
     def test_get_style_preamble(self):
         from berb.agents.figure_agent.style_config import get_style_preamble
@@ -398,7 +396,7 @@ class TestCodeGenAgent:
         assert result.success
         scripts = result.data["scripts"]
         assert len(scripts) == 1
-        assert "imshow" in scripts[0]["script"]
+        assert "figure_kit.heatmap(" in scripts[0]["script"]
 
     def test_llm_fallback_for_unknown_type(self):
         from berb.agents.figure_agent.codegen import CodeGenAgent
@@ -615,7 +613,7 @@ class TestRendererAgent:
         # Script should be saved even if rendering fails
         script_path = output_dir / "scripts" / "fig_save.py"
         assert script_path.exists()
-        assert script_path.read_text() == "print('hello')"
+        assert script_path.read_text().endswith("print('hello')")
 
 
 # =========================================================================
@@ -1098,13 +1096,11 @@ class TestBackwardCompatibility:
         from berb.experiment.visualize import (
             generate_all_charts,
             plot_condition_comparison,
-            plot_experiment_comparison,
             plot_metric_trajectory,
         )
 
         assert callable(generate_all_charts)
         assert callable(plot_condition_comparison)
-        assert callable(plot_experiment_comparison)
         assert callable(plot_metric_trajectory)
 
     def test_figure_agent_importable(self):
@@ -1244,3 +1240,250 @@ def test_rejected_figure_is_dropped_and_named(tmp_path, caplog):
     assert [p.name for p in charts.glob("*.png")] == ["good.png"]
     assert (charts / "rejected" / "bad.png").exists()
     assert "Dropping figures the critic rejected: ['bad']" in caplog.text
+
+
+# =========================================================================
+# What a senior data visualizer would insist on
+# =========================================================================
+
+
+def _messages(fig) -> str:
+    from berb.agents.figure_agent import figure_kit
+
+    return " ".join(f"{i['severity']}: {i['message']}" for i in figure_kit.check(fig))
+
+
+@pytest.fixture
+def plt():
+    pytest.importorskip("matplotlib")
+    from berb.agents.figure_agent import figure_kit
+
+    plt = figure_kit.use_style()
+    yield plt
+    plt.close("all")
+
+
+def _labelled(plt, **kwargs):
+    fig, ax = plt.subplots(figsize=(3.5, 2.8), **kwargs)
+    ax.plot([0, 1], [0, 1], "k")
+    ax.set_xlabel("x (m)")
+    ax.set_ylabel("y (s)")
+    return fig, ax
+
+
+def _cut_bars(ax):
+    ax.bar([1, 2], [90, 91])
+    ax.set_ylim(89, 92)
+
+
+def _log_bars(ax):
+    ax.bar([1, 2], [10, 1000])
+    ax.set_yscale("log")
+
+
+def _twins(ax):
+    ax.plot([0, 1], [0, 1], color="#4477AA", label="a")
+    ax.plot([0, 1], [1, 0], color="#228833", label="b")
+
+
+@pytest.mark.parametrize(
+    ("draw", "complaint"),
+    [
+        (_cut_bars, "critical: The bars do not start at zero"),
+        (_log_bars, "critical: Bars on a log axis"),
+        (_twins, "major: Two lines differ only in hue"),
+        (lambda ax: ax.get_lines()[0].remove(), "critical: A panel shows no data"),
+        (lambda ax: ax.set_xlabel(""), "major: A numeric x-axis has no label"),
+        (lambda ax: ax.imshow([[0, 1]], cmap="jet"), "major: A rainbow colour map"),
+        (lambda ax: ax.pie([1, 2]), "major: Pie slices"),
+        (lambda ax: ax.text(0.5, 0.5, "tiny", fontsize=4), "major: Some text is smaller"),
+        (lambda ax: ax.figure.text(0.9, 0.5, "far too long"), "major: Some text is cut"),
+        (lambda ax: [ax.text(0.5, 0.5, t) for t in ("one", "two")], "major: Text inside a panel"),
+        (lambda ax: ax.set_xticks([0, 0.01], ["1000", "1001"]), "major: Tick labels on a x-axis"),
+    ],
+)
+def test_check_finds_the_fault(plt, draw, complaint):
+    fig, ax = _labelled(plt)
+    assert _messages(fig) == ""
+    draw(ax)
+    assert complaint in _messages(fig)
+
+
+def test_check_accepts_good_practice(plt):
+    fig, ax = _labelled(plt)
+    ax.hist([1, 1, 2, 2, 2, 3, 4, 5, 6, 7], bins=7, log=True)  # bars that touch: a histogram
+    assert _messages(fig) == ""
+    fig, ax = _labelled(plt)
+    ax.plot([0, 1], [0, 1], "o-", label="a")
+    ax.plot([0, 1], [1, 0], "s--", label="b")
+    ax.legend()
+    assert _messages(fig) == ""
+
+
+def test_standard_charts_pass_their_own_checks(plt):
+    from berb.agents.figure_agent import figure_kit
+
+    names = [f"condition_{i}" for i in range(6)]
+    wide = [3.0 * 10**i for i in range(6)]
+    near = [0.91, 0.84, 0.88, 0.79, 0.95, 0.9]
+    low, high = ([v * f for v in near] for f in (0.97, 1.03))
+    bars = figure_kit.comparison(names, near, low, high, quantity="Accuracy")
+    dots = figure_kit.comparison(names, wide, wide, wide, quantity="Time (iterates)")
+    assert bars.axes[0].get_xlim()[0] <= 0 and dots.axes[0].get_xscale() == "log"
+    table = [[a, b, None] for a, b in zip(near, wide, strict=True)]
+    for fig in (
+        bars,
+        dots,
+        figure_kit.small_multiples(names, ["accuracy", "time", "missing"], table),
+        figure_kit.heatmap(names, ["accuracy", "time", "missing"], table),
+    ):
+        assert _messages(fig) == ""
+
+
+def test_missing_value_is_not_drawn_as_zero():
+    from berb.agents.figure_agent.codegen import CodeGenAgent
+
+    result = CodeGenAgent(_FakeLLM()).execute(
+        {
+            "figures": [{"figure_id": "f", "chart_type": "heatmap"}],
+            "condition_summaries": {
+                "a": {"metrics": {"energy": 0.0, "angle": 2.0}},
+                "b": {"metrics": {"energy": 1.0}},
+            },
+            "metrics_summary": {"energy": {}, "angle": {}},
+        }
+    )
+    assert "table = [[0.0, 2.0], [1.0, None]]" in result.data["scripts"][0]["script"]
+
+
+def test_script_reads_all_data_and_leaves_a_checked_pdf(tmp_path, plt):
+    from berb.agents.figure_agent.critic import CriticAgent
+    from berb.agents.figure_agent.renderer import RendererAgent
+    from berb.agents.figure_agent.style_config import get_style_preamble
+
+    conditions = {f"f_{i}": {"metrics": {"t": i + 0.5}} for i in range(40)}
+    script = (
+        f"from __future__ import annotations\n{get_style_preamble()}\n"
+        "values = [c['metrics']['t'] for c in figure_kit.data().values()]\n"
+        "assert len(values) == 40\n"
+        "fig, ax = plt.subplots()\nax.plot(values)\nax.set_ylabel('T (s)')\n"
+        f"fig.savefig({(tmp_path / 'f.png').as_posix()!r})\nplt.close(fig)\n"
+    )
+    rendered = RendererAgent(_FakeLLM(), use_docker=False).execute(
+        {
+            "scripts": [{"figure_id": "f", "script": script}],
+            "output_dir": tmp_path,
+            "condition_summaries": conditions,
+        }
+    )
+    assert rendered.success, rendered.data
+    assert (tmp_path / "f.pdf").read_bytes().startswith(b"%PDF")
+
+    review = CriticAgent(_FakeLLM('{"quality_score": 9, "issues": []}')).execute(
+        {
+            **rendered.data,
+            "scripts": [{"figure_id": "f", "script": script}],
+            "condition_summaries": conditions,
+            "metric_key": "t",
+        }
+    )
+    [figure] = review.data["reviews"]
+    assert [i["message"] for i in figure["issues"]] == [
+        "A numeric x-axis has no label. Name the quantity and its unit."
+    ]
+    assert figure["usable"] and not figure["passed"]
+
+
+def test_critic_looks_at_the_image(tmp_path):
+    from berb.agents.figure_agent.critic import CriticAgent
+
+    image = tmp_path / "f.png"
+    image.write_bytes(b"\x89PNG\r\n\x1a\n")
+    llm = _FakeLLM('{"quality_score": 5, "issues": [{"severity": "major", "message": "dull"}]}')
+    seen = []
+    chat = llm.chat
+
+    def spy(messages, *, model=None, **kwargs):
+        seen.append((model, messages[0]["content"]))
+        return chat(messages, **kwargs)
+
+    llm.chat = spy
+    critic = CriticAgent(llm, vision_model="some/vision-model")
+    issues = critic._check_visual_quality("script", {"output_path": str(image)})
+    assert [i["message"] for i in issues] == ["dull"]
+    [(model, content)] = seen
+    assert model == "some/vision-model" and not isinstance(content, str)
+
+
+def test_true_figure_survives_a_worse_redraw(tmp_path):
+    from berb.agents.figure_agent.orchestrator import FigureAgentConfig, FigureOrchestrator
+
+    orch = FigureOrchestrator(
+        _FakeLLM(),
+        FigureAgentConfig(use_docker=False, nano_banana_enabled=False, max_iterations=2),
+    )
+    charts = tmp_path / "charts"
+    rounds = iter([(b"first", True), (b"second", False)])
+    state = {}
+
+    def step(agent, build):
+        agent.execute = lambda ctx: agent._make_result(True, data=build(ctx))
+
+    def render(ctx):
+        state["content"], state["usable"] = next(rounds)
+        (charts / "f.png").write_bytes(state["content"])
+        return {"rendered": [{"figure_id": "f", "success": True, "output_path": ""}]}
+
+    def review(ctx):
+        return {
+            "reviews": [{"figure_id": "f", "passed": False, "usable": state["usable"]}],
+            "all_passed": False,
+        }
+
+    step(orch._decision, lambda ctx: {"code_figures": [{}], "image_figures": []})
+    step(orch._planner, lambda ctx: {"figures": [{"figure_id": "f"}]})
+    step(orch._codegen, lambda ctx: {"scripts": ctx["figures"]})
+    step(orch._renderer, render)
+    step(orch._critic, review)
+    plan = orch.orchestrate({"output_dir": str(charts)})
+
+    assert [f["figure_id"] for f in plan.manifest] == ["f"]
+    assert (charts / "f.png").read_bytes() == b"first"
+
+
+def test_numerical_study_gets_only_data_figures():
+    from berb.agents.figure_agent.decision import FigureDecisionAgent
+
+    image_only = '[{"section": "Method", "figure_type": "x", "backend": "image", "priority": 1}]'
+    result = FigureDecisionAgent(_FakeLLM(image_only)).execute({"numerical_study": True})
+    assert [d["backend"] for d in result.data["decisions"]] == ["code"]
+
+
+def test_measured_time_is_a_result():
+    from berb.agents.figure_agent.style_config import is_result_metric
+
+    assert is_result_metric("median_crossing_time")
+    assert not is_result_metric("elapsed_sec") and not is_result_metric("seed_count")
+
+
+def test_paper_takes_the_vector_figure_at_its_own_size(tmp_path, plt):
+    from berb.agents.figure_agent import figure_kit
+    from berb.templates.compiler import remove_missing_figures, use_vector_figures
+
+    for name, width in (("narrow", 3.5), ("wide", 7.0)):
+        fig, ax = plt.subplots(figsize=(width, 2))
+        figure_kit.save(fig, tmp_path / "charts" / f"{name}.png")
+    (tmp_path / "charts" / "photo.png").write_bytes(b"png")
+    block = (
+        "\\begin{figure}[t]\n\\includegraphics[width=0.95\\columnwidth]{charts/%s.png}\n"
+        "\\caption{c}\n\\end{figure}\n"
+    )
+    tex = "".join(block % name for name in ("narrow", "wide", "photo"))
+    narrow, wide, photo = use_vector_figures(tex, tmp_path).strip().split("\n\\begin")
+    assert "{charts/narrow.pdf}" in narrow and "252bp" in narrow and "figure*" not in narrow
+    assert "{charts/wide.pdf}" in wide and "504bp" in wide and wide.count("figure*") == 2
+    assert "[width=0.95\\columnwidth]{charts/photo.png}" in photo
+
+    (tmp_path / "charts" / "wide.pdf").unlink()
+    left, removed = remove_missing_figures(use_vector_figures(tex, tmp_path), tmp_path)
+    assert removed == [] and "charts/wide.png" in left  # without a PDF the PNG stays

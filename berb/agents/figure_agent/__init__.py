@@ -4,11 +4,12 @@ Architecture
 ------------
 1. **Planner** — analyzes experiment results and determines which charts
    to generate, their types, layouts, and captions.
-2. **CodeGen** — generates Python matplotlib plotting scripts using
-   academic styling (SciencePlots, 300 DPI, colorblind-safe palettes).
-3. **Renderer** — executes plotting scripts and verifies output files.
-4. **Critic** — tri-modal review: numerical accuracy, text correctness,
-   and visual quality assessment.
+2. **CodeGen** — writes the plotting scripts on top of ``figure_kit``, which owns
+   the look, and under the design rules in ``style_config``.
+3. **Renderer** — executes the scripts. Each figure is measured while it is saved
+   and leaves a PNG, a PDF for the paper and the list of faults found.
+4. **Critic** — numbers against the results, the measured faults, and a model that
+   looks at the image. What can be drawn better goes back to CodeGen.
 5. **Integrator** — determines figure placement in the paper and
    generates markdown references with captions.
 

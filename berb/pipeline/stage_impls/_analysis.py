@@ -8,6 +8,7 @@ import math
 import re
 import statistics
 from collections.abc import Iterable
+from dataclasses import replace
 from pathlib import Path
 from typing import Any
 
@@ -18,6 +19,7 @@ from berb.config import RCConfig
 from berb.experiment.sandbox import extract_statements, statements_block
 from berb.integrity import check_hypothesis_lock
 from berb.llm.client import LLMClient
+from berb.llm.registry import figure_vision_model
 from berb.pipeline._domain import is_numerical_study
 from berb.pipeline._helpers import (
     StageResult,
@@ -837,7 +839,10 @@ Generated: {_utcnow_iso()}
         try:
             from berb.agents.figure_agent import FigureOrchestrator
 
-            _fa = FigureOrchestrator(llm, config.experiment.figure_agent, stage_dir=stage_dir)
+            _fa_config = replace(
+                config.experiment.figure_agent, vision_model=figure_vision_model(config)
+            )
+            _fa = FigureOrchestrator(llm, _fa_config, stage_dir=stage_dir)
 
             # Build conditions list from condition_summaries
             _fa_conditions = list(_condition_summaries.keys()) if _condition_summaries else []
@@ -866,6 +871,7 @@ Generated: {_utcnow_iso()}
                     "hypothesis": _read_prior_artifact(run_dir, "hypotheses.md") or "",
                     "paper_draft": _paper_draft,
                     "output_dir": str(stage_dir / "charts"),
+                    "numerical_study": is_numerical_study(config.research.topic),
                 }
             )
 

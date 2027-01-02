@@ -41,6 +41,8 @@ from typing import Any
 
 import yaml
 
+from berb.agents.figure_agent.style_config import CAPTION_RULE
+
 logger = logging.getLogger(__name__)
 
 # ---------------------------------------------------------------------------
@@ -734,7 +736,7 @@ _DEFAULT_BLOCKS: dict[str, str] = {
         "FIGURES AND TABLES:\n"
         "- Every figure MUST be referenced in the text (e.g., 'As shown in Figure 1')\n"
         "- Every table MUST be referenced in the text (e.g., 'Table 2 summarizes')\n"
-        "- Figure captions: 1-2 descriptive sentences (not just 'Results comparison')\n"
+        f"- Figure captions: {CAPTION_RULE}\n"
         "- Table captions go ABOVE the table; figure captions go BELOW the figure\n"
         "- Axis labels must include units where applicable\n"
         "- Use consistent font sizes across all figures\n\n"

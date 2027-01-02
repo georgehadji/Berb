@@ -29,6 +29,8 @@ from berb.config import FigureAgentConfig
 
 logger = logging.getLogger(__name__)
 
+_SUFFIXES = (".png", ".pdf", ".check.json")  # what one figure leaves in the charts folder
+
 
 # ---------------------------------------------------------------------------
 # Configuration
@@ -137,6 +139,7 @@ class FigureOrchestrator(AgentOrchestrator):
         self._critic = CriticAgent(
             llm,
             strict_mode=cfg.strict_mode,
+            vision_model=cfg.vision_model,
         )
 
         # Nano Banana agent (for conceptual/architectural images)
@@ -182,6 +185,7 @@ class FigureOrchestrator(AgentOrchestrator):
                 "has_experiments": bool(context.get("experiment_results")),
                 "experiment_results": context.get("experiment_results", {}),
                 "condition_summaries": context.get("condition_summaries", {}),
+                "numerical_study": context.get("numerical_study", False),
             }
         )
         self._accumulate(decision_result)
@@ -298,6 +302,8 @@ class FigureOrchestrator(AgentOrchestrator):
         critic_feedback: list[dict[str, Any]] = []
         final_rendered: list[dict[str, Any]] = []
         failed_ids: set[str] = set()
+        # Drawings that are true but not yet good: printed if no redraw turns out better.
+        usable: dict[str, tuple[dict[str, Any], dict[Path, bytes]]] = {}
 
         for iteration in range(self.max_iterations):
             self.logger.info(
@@ -340,6 +346,7 @@ class FigureOrchestrator(AgentOrchestrator):
                 {
                     "scripts": scripts,
                     "output_dir": str(output_dir),
+                    "condition_summaries": context.get("condition_summaries", {}),
                 }
             )
             self._accumulate(render_result)
@@ -394,6 +401,12 @@ class FigureOrchestrator(AgentOrchestrator):
                 break
 
             # Collect feedback for failed figures
+            drawn = {r.get("figure_id"): r for r in rendered if isinstance(r, dict)}
+            for review in reviews:
+                fid = review.get("figure_id")
+                if review.get("usable") and not review.get("passed") and fid in drawn:
+                    files = [output_dir / f"{fid}{suffix}" for suffix in _SUFFIXES]
+                    usable[fid] = (drawn[fid], {f: f.read_bytes() for f in files if f.exists()})
             critic_feedback = [r for r in reviews if not r.get("passed")]
 
             # Only retry figures that failed
@@ -413,15 +426,23 @@ class FigureOrchestrator(AgentOrchestrator):
                 len(rendered),
             )
 
+        for fid in failed_ids & usable.keys():
+            entry, files = usable[fid]
+            for path, content in files.items():
+                path.write_bytes(content)
+            final_rendered = [entry if r.get("figure_id") == fid else r for r in final_rendered]
+            self.logger.warning("Keeping figure %s although it could be drawn better", fid)
+        failed_ids -= usable.keys()
+
         if failed_ids:
             self.logger.warning("Dropping figures the critic rejected: %s", sorted(failed_ids))
             # Later stages take every charts/*.png, so the file has to go as well.
             rejected_dir = output_dir / "rejected"
             rejected_dir.mkdir(exist_ok=True)
             for fid in failed_ids:
-                image = output_dir / f"{fid}.png"
-                if image.exists():
-                    image.replace(rejected_dir / image.name)
+                for image in (output_dir / f"{fid}{suffix}" for suffix in _SUFFIXES):
+                    if image.exists():
+                        image.replace(rejected_dir / image.name)
         return [r for r in final_rendered if r.get("figure_id") not in failed_ids]
 
     # ------------------------------------------------------------------

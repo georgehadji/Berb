@@ -245,7 +245,8 @@ stages:
       - Where a referee asks for a computation that was not done, do not pretend it was. Limit the
         claim or state the limitation.
       - Keep all figures and tables of the draft and their numbers. Use at least 2 of the figures as
-        markdown images, ![Caption](charts/...), and discuss each one. Add no bold text
+        markdown images, ![Caption](charts/...), and discuss each one. Keep what a caption says
+        about symbols, error bars and sample sizes. Add no bold text
         'Figure N.' after a figure.
       - The body has at most 6,500 words. Flowing paragraphs, no lists outside the Introduction and
         the Limitations.

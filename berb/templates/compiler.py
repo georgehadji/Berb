@@ -584,6 +584,42 @@ def check_compiled_quality(
     return result
 
 
+def use_vector_figures(tex_text: str, stage_dir: Path) -> str:
+    """Use the PDF beside each PNG, at the size it was drawn for.
+
+    Enlarging a figure to the column would enlarge its text above that of the paper. One
+    wider than the text block shrinks to fit, and spans both columns where there are two.
+    """
+
+    def _vector(m: re.Match[str]) -> str:
+        block, png = m.group(0), m.group(3)
+        pdf = (stage_dir / png).with_suffix(".pdf")
+        size = (
+            re.search(rb"/MediaBox\s*\[\s*0\s+0\s+([\d.]+)", pdf.read_bytes())
+            if pdf.exists()
+            else None
+        )
+        if size is None:
+            return block
+        points = float(size.group(1))
+        wide = points > 4.5 * 72
+        limit = "\\textwidth" if wide else "\\columnwidth"
+        width = f"\\ifdim{points:g}bp>{limit} {limit}\\else {points:g}bp\\fi"
+        block = block.replace(
+            m.group(2) + "{" + png + "}",
+            f"\\includegraphics[width={width}]{{{Path(png).with_suffix('.pdf').as_posix()}}}",
+        )
+        return re.sub(r"(\\(?:begin|end)\{figure)\}", r"\1*}", block) if wide else block
+
+    return re.sub(
+        r"(\\begin\{figure\}(?:(?!\\end\{figure\}).)*?)(\\includegraphics(?:\[[^\]]*\])?)\{([^}]+\.png)\}"
+        r".*?\\end\{figure\}",
+        _vector,
+        tex_text,
+        flags=re.DOTALL,
+    )
+
+
 def remove_missing_figures(tex_text: str, stage_dir: Path) -> tuple[str, list[str]]:
     """Remove \\begin{figure}...\\end{figure} blocks that reference missing images.
 
@@ -620,7 +656,7 @@ def remove_missing_figures(tex_text: str, stage_dir: Path) -> tuple[str, list[st
         return block
 
     fixed = re.sub(
-        r"\\begin\{figure\}.*?\\end\{figure\}",
+        r"\\begin\{figure(\*?)\}.*?\\end\{figure\1\}",
         _check_fig,
         tex_text,
         flags=re.DOTALL,

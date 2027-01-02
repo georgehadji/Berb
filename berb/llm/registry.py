@@ -272,6 +272,12 @@ def routes_by_stage(cfg: RCConfig | None) -> bool:
     )
 
 
+def figure_vision_model(cfg: RCConfig) -> str:
+    """Model that looks at rendered figures; empty if none was chosen."""
+    chosen = cfg.experiment.figure_agent.vision_model
+    return chosen or (resolve("vision", cfg) if routes_by_stage(cfg) else "")
+
+
 def stage_model(stage: int, cfg: RCConfig) -> str:
     """Model that drives *stage* under *cfg*."""
     if routes_by_stage(cfg) and stage in STAGE_TASKS:
