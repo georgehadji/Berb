@@ -56,12 +56,19 @@ function exponent(k::Float64, seed::Int, n::Int)
     return total / n
 end
 
+if ARGS == ["validate"]
+    # Chirikov (1979): the exponent approaches ln(K/2) for large K.
+    println("validation_error: ", abs(exponent(10.0, 1, 200_000) - log(5)) / log(5))
+    exit()
+end
+
 for (name, k) in (("strong", 10.0), ("weak", 0.1)), seed in 1:3
     println("condition=$name seed=$seed lyapunov: ", exponent(k, seed, 100_000))
     flush(stdout)
 end
 """
 PROJECT = {"main.jl": MAIN, "map.jl": MAP}
+VALIDATED = 'if ARGS == ["validate"]\n    println("validation_error: 0.001")\n    exit()\nend\n'
 
 
 def _reply(files: dict[str, str]) -> str:
@@ -101,12 +108,66 @@ def test_sandbox_runs_a_julia_project(tmp_path: Path) -> None:
 
 @needs_julia
 def test_output_before_a_timeout_is_kept(tmp_path: Path) -> None:
-    code = 'println("condition=a seed=1 lyapunov: 0.5")\nflush(stdout)\nsleep(60)\n'
+    code = VALIDATED + 'println("condition=a seed=1 lyapunov: 0.5")\nflush(stdout)\nsleep(60)\n'
     result = ExperimentSandbox(SandboxConfig(), tmp_path / "work").run_project(
         _write(tmp_path / "project", {"main.jl": code}), timeout_sec=10
     )
     assert result.timed_out
     assert result.metrics["a/1/lyapunov"] == 0.5
+
+
+@needs_julia
+@pytest.mark.parametrize(
+    ("validate", "message"),
+    [
+        ('println("validation_error: 0.4")', "the relative error is 0.4"),
+        ('println("validation_error: NaN")', "the relative error is NaN"),
+        ('println("validation_error: about 0")', "printed no line"),
+        ('println("validation_error: small")', "the relative error is small"),
+        ('error("no energy")', "no energy"),
+        ("sleep(60)", "did not finish within 5s"),
+    ],
+)
+def test_experiment_does_not_start_without_its_known_result(
+    tmp_path: Path, validate: str, message: str
+) -> None:
+    code = (
+        f'if ARGS == ["validate"]\n    {validate}\n    exit()\nend\n'
+        'println("condition=a seed=1 lyapunov: 0.5")\n'
+    )
+    result = ExperimentSandbox(
+        SandboxConfig(julia_validation_timeout_sec=5), tmp_path / "work"
+    ).run_project(_write(tmp_path / "project", {"main.jl": code}))
+    assert result.returncode != 0
+    assert "known result was not reproduced" in result.stderr
+    assert message in result.stderr
+    assert not result.metrics
+    # A repair can fix this, so it is a failed run and not a refused one.
+    assert result.rejected_reason is None
+    assert not result.timed_out
+
+
+def test_validation_limits_reach_the_rules_and_come_from_the_config() -> None:
+    config = RCConfig.from_dict(
+        {
+            "project": {"name": "t"},
+            "research": {"topic": "t"},
+            "runtime": {"timezone": "UTC"},
+            "notifications": {"channel": "test"},
+            "knowledge_base": {"backend": "markdown", "root": "kb"},
+            "llm": {"base_url": "http://localhost", "api_key_env": "X", "primary_model": "m"},
+            "experiment": {
+                "sandbox": {
+                    "julia_validation_tolerance": 0.02,
+                    "julia_validation_timeout_sec": 77,
+                }
+            },
+        },
+        check_paths=False,
+    )
+    rules = julia.rules(config.experiment)
+    assert "at most 77 seconds" in rules
+    assert "above 0.02" in rules
 
 
 @needs_julia
@@ -246,6 +307,20 @@ def test_stage_10_repairs_reviews_and_writes_the_project(tmp_path: Path) -> None
     assert written.keys() == PROJECT.keys()
     assert "+ k" in written["map.jl"]
     assert _load_experiment_code(tmp_path) == written
+
+
+@needs_julia
+def test_stage_10_repairs_a_project_that_gets_the_known_result_wrong(tmp_path: Path) -> None:
+    # Twice the kick in the tangent map gives ln(K) instead of ln(K/2).
+    llm = _LLM(
+        _reply({**PROJECT, "main.jl": MAIN.replace("dp += k", "dp += 2k")}),
+        _reply({"main.jl": MAIN}),
+        json.dumps({"tests_the_plan": True, "problems": []}),
+    )
+    stage_dir, result = _stage_10(tmp_path, llm)
+    assert result.status is StageStatus.DONE, result.error
+    assert "known result was not reproduced" in llm.prompts[1]
+    assert "+= 2k" not in (stage_dir / "experiment" / "main.jl").read_text("utf-8")
 
 
 @needs_julia

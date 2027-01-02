@@ -6,13 +6,15 @@ there on a project is Julia if it holds a ``main.jl``.
 
 from __future__ import annotations
 
+import math
+import re
 import shutil
 import subprocess
 import tempfile
 from collections.abc import Iterable, Mapping
 from pathlib import Path
 
-from berb.config import ExperimentConfig
+from berb.config import ExperimentConfig, SandboxConfig
 from berb.experiment.validator import CodeValidation, ValidationIssue
 
 JULIA_MAIN = "main.jl"
@@ -31,6 +33,10 @@ STDLIB = (
     "Test",
 )
 
+# `julia main.jl validate` only reproduces a known result; any other start does the experiment.
+VALIDATE = "validate"
+_VALIDATION_ERROR = re.compile(r"^validation_error:\s*(\S+)\s*$", re.MULTILINE)
+
 _CHECKER = Path(__file__).with_name("julia_check.jl")
 _CHECK_TIMEOUT_SEC = 120
 
@@ -45,6 +51,12 @@ JULIA RULES (they override anything above that says otherwise):
   Threads.@threads, each iteration writing only to its own index.
 - Seed every random generator: Random.Xoshiro(seed).
 - No shell commands, eval, ccall, ENV, downloads, or deleting, moving or copying files.
+- `julia main.jl validate` (ARGS == ["validate"]) must only reproduce one result that is known from
+  theory or the literature and is not zero, in at most {validation_time} seconds, then exit. It
+  calls the same functions as the experiment, never copies of them. It prints
+  println("validation_error: $e") with e = abs(computed - known) / abs(known), and a comment names
+  the source of the known value. The experiment does not start if e is above {tolerance}.
+  Without that argument, main.jl runs the experiment and prints no validation_error line.
 - Print every result on a line of its own, without @info, and flush(stdout) after it:
   println("condition=$name seed=$seed {metric}: $value")
 """
@@ -67,7 +79,16 @@ def read_sources(project: Path) -> dict[str, str]:
 def rules(experiment: ExperimentConfig) -> str:
     """What a prompt must say for the reply to pass the checks and give results."""
     packages = ", ".join((*STDLIB, *experiment.sandbox.julia_packages))
-    return _RULES.replace("{packages}", packages).replace("{metric}", experiment.metric_key)
+    values = {
+        "{packages}": packages,
+        "{metric}": experiment.metric_key,
+        "{validation_time}": str(experiment.sandbox.julia_validation_timeout_sec),
+        "{tolerance}": str(experiment.sandbox.julia_validation_tolerance),
+    }
+    text = _RULES
+    for name, value in values.items():
+        text = text.replace(name, value)
+    return text
 
 
 def adapt_prompt(
@@ -94,13 +115,14 @@ def unavailable(experiment: ExperimentConfig) -> str | None:
     return None
 
 
-def command(script: Path) -> list[str]:
+def command(script: Path, *args: str) -> list[str]:
     return [
         shutil.which("julia") or "julia",
         "--startup-file=no",
         "--color=no",
         "--threads=auto",
         str(script),
+        *args,
     ]
 
 
@@ -160,3 +182,47 @@ def rejection(project: Path, *, import_policy: str, packages: Iterable[str]) -> 
         for issue in validation.errors:
             return f"Julia check rejected {name} line {issue.line or '?'}: {issue.message}"
     return None
+
+
+def known_result_problem(project: Path, sandbox: SandboxConfig) -> str | None:
+    """Why *project* must not do its experiment yet, or None if it reproduces its known result.
+
+    This runs the project, so it must have passed `check_project` first.
+    """
+    from berb.experiment.sandbox import _run_with_timeout, safe_subprocess_env
+
+    failed = f"The known result was not reproduced (`julia {JULIA_MAIN} {VALIDATE}`): "
+    limit = sandbox.julia_validation_timeout_sec
+    try:
+        done = _run_with_timeout(
+            command(project / JULIA_MAIN, VALIDATE),
+            timeout_sec=limit,
+            cwd=project,
+            env=safe_subprocess_env(),
+        )
+    except subprocess.TimeoutExpired:
+        return f"{failed}it did not finish within {limit}s"
+    if done.returncode != 0:
+        return f"{failed}it stopped with an error\n{done.stderr[:3000]}"
+    printed = _VALIDATION_ERROR.findall(done.stdout)
+    if not printed:
+        return f"{failed}it printed no line `validation_error: <number>`"
+    try:
+        error = abs(float(printed[-1]))
+    except ValueError:
+        error = math.nan
+    # `not <=` also refuses NaN.
+    if not error <= sandbox.julia_validation_tolerance:
+        return (
+            f"{failed}the relative error is {printed[-1]}, and at most "
+            f"{sandbox.julia_validation_tolerance} is allowed"
+        )
+    return None
+
+
+def known_result_problem_in(files: Mapping[str, str], sandbox: SandboxConfig) -> str | None:
+    """`known_result_problem` for files that are not on disk yet."""
+    with tempfile.TemporaryDirectory(prefix="berb-julia-", ignore_cleanup_errors=True) as tmp:
+        for name, code in files.items():
+            (Path(tmp) / name).write_text(code, encoding="utf-8")
+        return known_result_problem(Path(tmp), sandbox)

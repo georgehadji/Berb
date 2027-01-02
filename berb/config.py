@@ -412,6 +412,10 @@ class SandboxConfig:
     # Packages besides the standard library that Julia experiments may load. They must
     # already be installed in the user's default Julia environment.
     julia_packages: tuple[str, ...] = ()
+    # A Julia experiment starts only after `main.jl validate` has reproduced a known
+    # result within this relative error and this time.
+    julia_validation_tolerance: float = 0.05
+    julia_validation_timeout_sec: int = 300
     max_memory_mb: int = 4096
 
 
@@ -1572,6 +1576,12 @@ def _parse_experiment_config(data: dict[str, Any]) -> ExperimentConfig:
                 sandbox_data.get("allowed_imports", SandboxConfig.allowed_imports)
             ),
             julia_packages=tuple(sandbox_data.get("julia_packages") or ()),
+            julia_validation_tolerance=_safe_float(
+                sandbox_data.get("julia_validation_tolerance"), 0.05
+            ),
+            julia_validation_timeout_sec=_safe_int(
+                sandbox_data.get("julia_validation_timeout_sec"), 300
+            ),
             max_memory_mb=_safe_int(sandbox_data.get("max_memory_mb"), 4096),
         ),
         docker=DockerSandboxConfig(

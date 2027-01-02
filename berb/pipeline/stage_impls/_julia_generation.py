@@ -52,7 +52,8 @@ SUGGESTED FILES:
 REQUIREMENTS:
 - Implement every condition of the plan, under the plan's names, and give each one the same initial
   conditions. Conditions must really differ in method or parameters.
-- First reproduce one known result and print it as `validation_error: <number>`.
+- Choose the known result for `main.jl validate` so that it tests the equations and the method the
+  experiment depends on.
 - Use at least 3 seeds (or 3 independent samples of initial conditions) per condition.
 - The whole run has {budget} seconds on one computer, Julia's compilation included. Time a small case
   first, choose sizes from that, and stop cleanly at 80% of the time with what is done.
@@ -81,9 +82,10 @@ PROJECT:
 
 Look only for faults that would make the results wrong or beside the point: wrong equations of motion,
 maps or derivatives; a deviation vector or tangent map that does not match the map or flow; an
-integrator that is not what its name says; conditions that are identical; made-up results; data
-races between threads; an experiment that does not test the plan; methods it will not run because
-of an undefined name or a wrong argument type. Ignore style.
+integrator that is not what its name says; conditions that are identical; made-up results; a
+validation that skips the experiment's own functions, copies its answer or has a wrong known value;
+data races between threads; an experiment that does not test the plan; methods it will not run
+because of an undefined name or a wrong argument type. Ignore style.
 
 Reply with JSON only: {{"tests_the_plan": true or false, "problems": ["file: what is wrong and the fix"]}}
 """
@@ -105,6 +107,9 @@ def _problems(files: dict[str, str], config: RCConfig) -> str:
     metric = config.experiment.metric_key
     if not any("condition=" in code and f"{metric}:" in code for code in files.values()):
         found.append(f"No file prints result lines of the form `condition=... {metric}: <number>`.")
+    if not found:
+        wrong = julia.known_result_problem_in(files, config.experiment.sandbox)
+        found = [wrong] if wrong else []
     return "\n\n".join(found)
 
 
