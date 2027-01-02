@@ -172,6 +172,7 @@ adding a constant, table or default, look for its owner here.
 | Config defaults | the dataclasses in `berb/config.py` (parsers read `Cls.field`; components import these classes) |
 | Stage names, numbers, count | `Stage` in `berb/pipeline/stages.py` |
 | Model prices, context sizes, vision support | `berb/llm/openrouter_models_data.py`, read through `berb/llm/catalogue.py` |
+| Which papers the novelty check reads | `berb/literature/closest.py` |
 | Model per task and per stage | `TASK_PROFILES`, `STAGE_TASKS` in `berb/llm/registry.py` |
 | LLM provider URLs, key variables, default models | `PROVIDER_PRESETS` in `berb/llm/__init__.py` |
 | Reading JSON from a model reply | `berb/utils/model_json.py` (decoding in `berb/utils/json_parse.py`) |
@@ -206,7 +207,7 @@ LLM prompts live in `berb/prompts.py`. `prompts.default.yaml` is the template us
 
 ### LLM Routing
 
-**Model per stage:** with `models.by_stage: true` (OpenRouter only; on in the shipped configs, off by default) each stage runs on the model chosen for its job in `berb/llm/registry.py` (`TASK_PROFILES`, `STAGE_TASKS`). Off, every stage uses `llm.primary_model`. Rationale and test results: `tasks/model_selection_2026-12.md`. Stage 5 reranks candidates (`berb/llm/rerank.py`) on OpenRouter either way.
+**Model per stage:** with `models.by_stage: true` (OpenRouter only; on in the shipped configs, off by default) each stage runs on the model chosen for its job in `berb/llm/registry.py` (`TASK_PROFILES`, `STAGE_TASKS`). Off, every stage uses `llm.primary_model`. Rationale and test results: `tasks/model_selection_2026-12.md`. Stage 5 reranks candidates (`berb/llm/rerank.py`) on OpenRouter either way. In the novelty check `DECISION_MODEL` scores every paper (`berb/llm/decisions.py`) next to the reranker, unless `models.decisions: false`.
 
 `berb/llm/nadirclaw_router.py` (used by `berb/llm/smart_client.py` when `config.nadirclaw.enabled`) optimizes model selection and context by cost when enabled, and then overrides the per-stage choice. `berb/llm/extended_router.py` was deleted on 2026-09-02 (W4): its `_create_provider` returned a `_MockProvider` ("In production, this would create the actual provider instance"), nothing under `berb/pipeline/` imported it, and its only real consumer was a test mocking against it. Supported providers, via `berb.llm.create_llm_client()`: OpenAI, Anthropic, DeepSeek, Perplexity, xAI, OpenRouter, MiniMax.
 

@@ -20,8 +20,7 @@ from berb.adapters import AdapterBundle
 from berb.config import RCConfig
 from berb.llm.client import LLMClient
 from berb.llm.cost_tracker import SpendingLimitReachedError
-from berb.llm.registry import resolve, routes_by_stage
-from berb.llm.rerank import try_rerank
+from berb.llm.registry import decision_model, resolve, routes_by_stage
 from berb.pipeline._domain import is_numerical_study
 from berb.pipeline._helpers import (
     StageResult,
@@ -95,13 +94,8 @@ def _check_novelty(
         (stage_dir / name).unlink(missing_ok=True)
     # The search module is resolved at call time: tests replace its functions.
     from berb.literature import novelty
-    from berb.literature.models import Paper
+    from berb.literature.closest import closest_papers
     from berb.literature.search import _dicts_to_papers, search_papers_multi_query
-
-    def rank(claim: str, papers: list[Paper]) -> list[Paper]:
-        documents = [f"{p.title}. {p.abstract}"[:2000] for p in papers]
-        order = try_rerank(getattr(llm, "config", None), claim, documents)
-        return papers if order is None else [papers[i] for i in order]
 
     try:
         web = config.perplexity.enabled
@@ -121,7 +115,7 @@ def _check_novelty(
                 perplexity_top_up=web,
                 perplexity_api_key=web_key,
             ),
-            rank=rank,
+            shortlist=partial(closest_papers, getattr(llm, "config", None), decision_model(config)),
             web_check=(
                 (lambda claims: novelty.find_web_overlaps(topic, claims, api_key=web_key))
                 if web

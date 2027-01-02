@@ -27,8 +27,10 @@ from pathlib import Path
 from typing import Any
 
 from berb.config import RCConfig
+from berb.literature.closest import closest_papers
 from berb.literature.models import Paper
 from berb.literature.novelty import (
+    Claim,
     NoveltyReport,
     Overlap,
     check_novelty,
@@ -37,8 +39,7 @@ from berb.literature.openalex_client import search_openalex
 from berb.literature.search import search_papers, search_papers_multi_query
 from berb.llm import create_llm_client
 from berb.llm.cost_tracker import get_cost_tracker
-from berb.llm.registry import resolve, routes_by_stage
-from berb.llm.rerank import try_rerank
+from berb.llm.registry import decision_model, resolve, routes_by_stage
 from berb.trends.topic_finder import find_topics, free_topics
 from berb.trends.topic_ranking import DYNAMICS_JOURNALS
 from berb.utils.json_parse import parse_json_object
@@ -100,12 +101,12 @@ class Models:
 
         return ask
 
-    def rank(self, claim: str, papers: list[Paper]) -> list[Paper]:
-        """Order papers by relevance to a claim."""
+    def shortlist(self, claim: Claim, papers: list[Paper]) -> list[Paper]:
+        """The papers to judge for a claim."""
         self._check_budget()
-        documents = [f"{p.title}. {p.abstract}"[:2000] for p in papers]
-        order = try_rerank(getattr(self._llm, "config", None), claim, documents)
-        return papers if order is None else [papers[i] for i in order]
+        return closest_papers(
+            getattr(self._llm, "config", None), decision_model(self._config), claim, papers
+        )
 
 
 def _is_json(reply: str) -> bool:
@@ -139,7 +140,7 @@ def check(
         return [p for p in papers if p.year > after and (not until or 0 < p.year <= until)]
 
     return check_novelty(
-        title, [text], [], ask=models.asker("review"), search=search, rank=models.rank
+        title, [text], [], ask=models.asker("review"), search=search, shortlist=models.shortlist
     )
 
 

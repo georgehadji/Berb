@@ -35,7 +35,6 @@ from berb.health import print_doctor_report, run_doctor, write_doctor_report
 from berb.llm import PROVIDER_PRESETS
 
 if TYPE_CHECKING:
-    from berb.literature.models import Paper
     from berb.trends.topic_finder import Topic
     from berb.trends.topic_ranking import RankingReport
 
@@ -882,24 +881,21 @@ def _check_topics(
 ) -> RankingReport:
     """Check topics against published work and the journals of their field, and rank them.
 
-    *llm_config* is the LLM client's own configuration, with the key that reranking needs.
+    *llm_config* is the LLM client's own configuration, with the key that choosing papers needs.
     """
     from functools import partial
 
+    from berb.literature.closest import closest_papers
     from berb.literature.novelty import find_web_overlaps
     from berb.literature.openalex_client import search_openalex
     from berb.literature.search import search_papers_multi_query
-    from berb.llm.rerank import try_rerank
+    from berb.llm.registry import decision_model
     from berb.pipeline._domain import _detect_domain
     from berb.trends.topic_ranking import DYNAMICS_JOURNALS, rank_topics
 
     # A web search cannot be held to a cutoff year.
     web = config.perplexity.enabled and not until
     web_key = os.environ.get(config.perplexity.api_key_env, "") if web else ""
-
-    def rank(claim: str, papers: list[Paper]) -> list[Paper]:
-        order = try_rerank(llm_config, claim, [f"{p.title}. {p.abstract}"[:2000] for p in papers])
-        return papers if order is None else [papers[i] for i in order]
 
     subject = " ".join(f"{t.title} {t.question}" for t in topics)
     return rank_topics(
@@ -918,7 +914,7 @@ def _check_topics(
             search_openalex, limit=30, year_min=year_min, year_max=until, raise_on_failure=True
         ),
         journals=DYNAMICS_JOURNALS if _detect_domain(subject)[0] == "dynamics" else (),
-        rank=rank,
+        shortlist=partial(closest_papers, llm_config, decision_model(config)),
         web_check=partial(find_web_overlaps, api_key=web_key) if web else None,
         year_max=until,
         top=top,

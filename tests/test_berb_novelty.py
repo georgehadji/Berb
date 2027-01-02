@@ -237,7 +237,7 @@ class TestCheckNovelty:
     def test_the_ranking_decides_what_is_judged(self) -> None:
         reply = [{"paper": 1, "quotes": {"1": SMOOTHING}}]
         last_first = lambda _claim, papers: sorted(papers, key=lambda p: p is not PAPER)  # noqa: E731
-        report = _check(_model(reply), [OTHER, PAPER], rank=last_first)
+        report = _check(_model(reply), [OTHER, PAPER], shortlist=last_first)
 
         assert report.verdicts[0].matches[0].paper is PAPER
 
@@ -462,7 +462,7 @@ def test_stage_8_judges_the_collected_and_the_found_papers(
 
     assert unchanged == document
     assert files == ("novelty_report.json", "closest_work.md")
-    assert ranked == ["claim 1"]
+    assert ranked == [" ".join(("claim 1", "smoothing", "scaling"))]
     report = json.loads((tmp_path / "novelty_report.json").read_text(encoding="utf-8"))
     (entry,) = report["hypotheses"]
     assert (entry["overlap"], report["papers_found"]) == ("partial", 1)

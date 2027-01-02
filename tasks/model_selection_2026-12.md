@@ -18,7 +18,8 @@ Switch: `models.by_stage: true` (OpenRouter only). Off, every stage runs on
 | code_review | 10, review of generated Julia | anthropic/claude-opus-5.6 | high | 4 / 20 |
 | vision | any call with an image | moonshotai/kimi-k3.2-flash | low | 0.30 / 1.20 |
 | image_gen | figures | google/gemini-nano-banana-3 | - | 1.50 / 7.50 |
-| rerank | 5, before screening | cohere/rerank-5-fast | - | 0.02 / - |
+| rerank | 5, before screening; 8, novelty check | cohere/rerank-5-fast | - | 0.02 / - |
+| decision | 8, novelty check, and topic finder | typesafe/jev-1.16 | - | 0.042 / 0 |
 
 ## Published scores (Artificial Analysis, read 2026-12-28)
 
@@ -47,6 +48,13 @@ answered correctly; Not invented = share of misses that were not made up.
 - **Rerank**, 639 candidates from the label-smoothing pilot, top 25 graded by two
   models: keyword order had 14 on topic; all five rerankers had 24. The cheapest
   won ($0.003).
+- **Overlapping papers** (2027-01-02), 3,188 papers of the cantorus run, one claim with
+  three criteria. 20 rankings; 110 papers judged by Claude Sonnet 5.6 with checked quotes,
+  41 overlap. Found in the top 25: Jev 1.16 and Gemini Decision 2 24, SubQ Snap 1.3 23, the
+  other decision models 10 to 20, the reranker 12, and 16 with the criteria in its query.
+  Jev read all papers for $0.087 and left 10 of the 41 outside its top 40, so the
+  reranker keeps a say. One topic; the models other than Jev and the reranker read only
+  378 papers that those two had ranked high.
 - **Extraction**, 10 abstracts, twice per model: DeepSeek V4.1 Flash without
   reasoning copied 30 of 31 decimals and invented none, in 21-25 s.
   deepseek-v3.2 copied 28 of 31 in 57-71 s.
