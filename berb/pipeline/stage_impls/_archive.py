@@ -25,7 +25,11 @@ from berb.pipeline._helpers import (
     _utcnow_iso,
 )
 from berb.pipeline.contracts import StageContract
-from berb.pipeline.paper_verifier import ALWAYS_ALLOWED_NUMBERS, holm_p_values
+from berb.pipeline.paper_verifier import (
+    ALWAYS_ALLOWED_NUMBERS,
+    experiment_code_numbers,
+    holm_p_values,
+)
 from berb.pipeline.registry import register_stage
 from berb.pipeline.stages import Stage, StageStatus
 from berb.pipeline.verified_registry import VerifiedRegistry, is_settings_table
@@ -223,6 +227,9 @@ def _sanitize_fabricated_data(
     registry = VerifiedRegistry.from_run_dir(run_dir, best_only=True)
     for known in verified_values:
         registry.add_value(known, "experiment summary")
+    from berb.pipeline.experiment_repair import _load_experiment_code
+
+    code_numbers = experiment_code_numbers(_load_experiment_code(run_dir))
     table_holm: list[float] = []
 
     def _is_verified(num: float) -> bool:
@@ -280,6 +287,7 @@ def _sanitize_fabricated_data(
         return (
             # BUG-175: Always allow common constants / hyperparameters
             val in ALWAYS_ALLOWED_NUMBERS
+            or val in code_numbers
             # BUG-175: Small integer exemption — counts, indices,
             # epoch numbers, etc. (≤ 20 auto-pass)
             or (val == int(val) and abs(val) <= 20)

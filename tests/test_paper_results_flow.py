@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+from dataclasses import replace
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
@@ -275,3 +276,29 @@ def test_export_works_once_an_invented_citation_is_removed(
     result, _ = _export(run_dir, cfg, "# T\n\nAs in [real2020paper].\n")
 
     assert result.status is StageStatus.DONE, result.error
+
+
+def test_a_numerical_study_keeps_its_tables_and_may_state_ratios(
+    tmp_path: Path, run_dir: Path
+) -> None:
+    lines = "\n".join(
+        f"condition={name} accuracy: {value}"
+        for name, value in (("trough", 11861.5), ("peak", 484.25), ("red", 777.5))
+    )
+    cfg = _analysed(run_dir, tmp_path, f"{lines}\naccuracy: 777.5")
+    topic = "Which modulation spectrum sets transport through cantori of the Chirikov standard map?"
+    cfg = replace(cfg, research=replace(cfg.research, topic=topic))
+    paper = (
+        "# Title\n\n## Abstract\n\nText.\n\n## Results\n\n"
+        "The trough band was slower by a factor of 24.49.\n\n"
+        "| Spectrum | T |\n|---|---|\n| Trough | 11861.5 |\n| Peak | 484.25 |\n"
+    )
+    result, _ = _export(run_dir, cfg, paper)
+    assert result.status is StageStatus.DONE, result.error
+
+    result, final = _export(run_dir, cfg, paper + "| Red | 912.37 |\n")
+    assert result.status is StageStatus.FAILED and "912.37" in result.error
+    assert "912.37" in final  # named, not blanked
+
+    result, _ = _export(run_dir, cfg, paper.replace("24.49", "31.77"))
+    assert result.status is StageStatus.FAILED and "31.77" in result.error

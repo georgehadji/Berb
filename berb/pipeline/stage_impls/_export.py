@@ -29,7 +29,7 @@ from berb.llm.cross_model import (
     resolve_adversarial_llm_config,
 )
 from berb.llm.registry import stage_model
-from berb.pipeline._domain import _detect_domain  # noqa: F401
+from berb.pipeline._domain import _detect_domain, is_numerical_study  # noqa: F401
 from berb.pipeline._helpers import (
     StageResult,
     _chat_with_prompt,
@@ -405,7 +405,15 @@ def _execute_export_publish(
     (stage_dir / "paper_presanitized.md").write_text(final_paper, encoding="utf-8")
 
     # Sanitize unverified data in tables — always-on, not just degraded mode
-    final_paper, _san_report = _sanitize_fabricated_data(final_paper, run_dir)
+    _checked_paper, _san_report = _sanitize_fabricated_data(final_paper, run_dir)
+    # The tables of a numerical study hold intervals and derived constants too. Blanking
+    # those would spoil correct tables, so the export stops below and names the numbers.
+    _unknown_cells: list[str] = []
+    if is_numerical_study(config.research.topic):
+        _unknown_cells = list(_san_report.get("replaced_samples", []))
+        _san_report = {**_san_report, "numbers_replaced": 0}
+    else:
+        final_paper = _checked_paper
     (stage_dir / "sanitization_report.json").write_text(
         json.dumps(_san_report, indent=2), encoding="utf-8"
     )
@@ -1186,12 +1194,14 @@ def _execute_export_publish(
 
         # The cleanup below only reaches tables and results sections, so a
         # number invented in running text would otherwise be exported.
-        if _unsupported:
-            _bad = ", ".join(dict.fromkeys(f"{u.value:g}" for u in _unsupported))
+        if _unsupported or _unknown_cells:
+            _bad = ", ".join(
+                dict.fromkeys([*(f"{u.value:g}" for u in _unsupported), *_unknown_cells])
+            )
             logger.error(
-                "Stage 22: %d number(s) in the text match no experiment result — "
+                "Stage 22: %d number(s) in the paper match no experiment result — "
                 "blocking export: %s",
-                len(_unsupported),
+                len(_unsupported) + len(_unknown_cells),
                 _bad,
             )
             artifacts.append("paper_verification.json")
@@ -1201,13 +1211,18 @@ def _execute_export_publish(
                 artifacts=tuple(artifacts),
                 evidence_refs=tuple(f"stage-22/{a}" for a in artifacts),
                 error=(
-                    f"E22_EXPORT_FAIL: {len(_unsupported)} number(s) in the text match no "
+                    f"E22_EXPORT_FAIL: {len(_unsupported) + len(_unknown_cells)} number(s) "
+                    "in the paper match no "
                     f"experiment result: {_bad} (see paper_verification.json)"
                 ),
             )
 
         # BUG-23 P1: Enforce REJECT verdict — sanitize unverified numbers
-        if _vresult is not None and getattr(_vresult, "severity", None) == "REJECT":
+        if (
+            _vresult is not None
+            and getattr(_vresult, "severity", None) == "REJECT"
+            and not is_numerical_study(config.research.topic)  # its tables were checked above
+        ):
             logger.warning(
                 "Stage 22: Paper REJECTED by verifier (fabrication_rate=%.1f%%, "
                 "%d strict violations). Sanitizing unverified numbers.",

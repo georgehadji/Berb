@@ -9,9 +9,11 @@ This is the **hard, deterministic** defense against fabrication.
 
 from __future__ import annotations
 
+import itertools
 import logging
 import math
 import re
+from collections.abc import Sequence
 from dataclasses import dataclass, field
 from pathlib import Path
 
@@ -223,6 +225,7 @@ def verify_paper(
     tolerance: float = 0.01,
     strict_sections: set[str] | None = None,
     lenient_sections: set[str] | None = None,
+    ratios: Sequence[float] | None = None,
 ) -> VerificationResult:
     """Verify that all numbers in the paper are grounded in experiment data.
 
@@ -238,6 +241,8 @@ def verify_paper(
         Section names where unverified numbers cause REJECT.
     lenient_sections:
         Section names where unverified numbers cause WARNING only.
+    ratios:
+        Ratios that running text may state; by default ``table_ratios`` of *tex_text*.
 
     Returns
     -------
@@ -252,6 +257,8 @@ def verify_paper(
     result = VerificationResult(passed=True, severity="PASS")
 
     tex_text = _plain_numbers(tex_text, registry)
+    if ratios is None:
+        ratios = table_ratios(tex_text, registry)
 
     # 1. Parse sections
     sections = _parse_sections(tex_text)
@@ -310,6 +317,10 @@ def verify_paper(
 
             table_holm = next((holm[s] for s, e, _ in table_ranges if s <= line_idx <= e), [])
             if any(prints_as(v, num_str) for v in (*registry.seed_statistics, *table_holm)):
+                result.total_numbers_verified += 1
+                continue
+
+            if not in_table and "." in num_str and any(prints_as(r, num_str) for r in ratios):
                 result.total_numbers_verified += 1
                 continue
 
@@ -482,6 +493,32 @@ def holm_p_values(rows: list[str], registry: VerifiedRegistry) -> list[float]:
     return adjusted
 
 
+def table_ratios(text: str, registry: VerifiedRegistry) -> list[float]:
+    """Ratios of two measured values in one row or column of a table of *text*.
+
+    Running text may state them ("4.5 times slower"). Only values that stand together in
+    a table count: among all results, some pair would fit nearly any number.
+    """
+    ratios: list[float] = []
+    table: list[list[float | None]] = []
+    for line in [*text.split("\n"), ""]:
+        row = line.strip().strip("|")
+        mark = "|" if line.strip().startswith("|") else "&"
+        if mark in row:
+            cells: list[float | None] = []
+            for cell in re.split(rf"(?<!\\){re.escape(mark)}", row):
+                found = _NUMBER_RE.findall(cell.replace(",", ""))
+                known = len(found) == 1 and registry.matches_as_printed(found[0])
+                cells.append(float(found[0]) if known else None)
+            table.append(cells)
+        elif table and "rule" not in row and "hline" not in row:
+            for group in (*table, *itertools.zip_longest(*table)):
+                values = [v for v in group if v]
+                ratios += [a / b for a in values for b in values if a != b]
+            table = []
+    return ratios
+
+
 def _reads_as_measurement(line: str, m: re.Match[str]) -> bool:
     """True when the number at *m* is stated as a result of this paper.
 
@@ -526,7 +563,8 @@ def unsupported_in_markdown(
     tex = re.sub(r"^[ \t]*\|.*$", "", tex, flags=re.MULTILINE)
     tex = re.sub(r"\[(@?[a-zA-Z]+\d{4}[^\]\n]*)\]", r"\\cite{\1}", tex)
     known = experiment_code_numbers(_load_experiment_code(run_dir))
-    found = verify_paper(tex, registry).unsupported_measurements
+    ratios = table_ratios(paper, registry)
+    found = verify_paper(tex, registry, ratios=ratios).unsupported_measurements
     return [u for u in found if u.value not in known]
 
 
