@@ -19,6 +19,7 @@ Switch: `models.by_stage: true` (OpenRouter only). Off, every stage runs on
 | vision | any call with an image | moonshotai/kimi-k3.2-flash | low | 0.30 / 1.20 |
 | image_gen | figures | google/gemini-nano-banana-3 | - | 1.50 / 7.50 |
 | rerank | 5, before screening; 8, novelty check | cohere/rerank-5-fast | - | 0.02 / - |
+| drafts | topic search, only with `--drafts` | river/river-1-base | - | 0.50 / 2.50 |
 | decision | 8, novelty check, and topic finder | typesafe/jev-1.16 | - | 0.042 / 0 |
 
 ## Published scores (Artificial Analysis, read 2026-12-28)

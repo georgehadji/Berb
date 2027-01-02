@@ -390,7 +390,7 @@ class OpenRouterProvider:
         Returns:
             List of matching models
         """
-        models = list(OPENROUTER_MODELS.values())
+        models = [m for m in OPENROUTER_MODELS.values() if m.supports_chat]
 
         if tier:
             models = [m for m in models if m.tier == tier]
