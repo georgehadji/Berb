@@ -68,6 +68,96 @@ for (name, k) in (("strong", 10.0), ("weak", 0.1)), seed in 1:3
 end
 """
 PROJECT = {"main.jl": MAIN, "map.jl": MAP}
+# The structure and style that the rules ask for.
+LAYERED = {
+    "systems.jl": '''
+"""Maps that can be studied, and the functions every indicator uses."""
+module Systems
+
+export AbstractMap, StandardMap, step_map, step_tangent
+
+abstract type AbstractMap end
+
+"""The Chirikov standard map with kick strength `k`."""
+struct StandardMap{T <: Real} <: AbstractMap
+    k::T
+end
+
+function step_map(map::StandardMap, p::Real, x::Real)
+    p = mod2pi(p + map.k * sin(x))
+    return p, mod2pi(x + p)
+end
+
+function step_tangent(map::StandardMap, x::Real, dp::Real, dx::Real)
+    dp += map.k * cos(x) * dx
+    return dp, dx + dp
+end
+
+end
+''',
+    "indicators.jl": '''
+"""Chaos indicators for any `AbstractMap`."""
+module Indicators
+
+using Random: Xoshiro
+
+using ..Systems: AbstractMap, step_map, step_tangent
+
+"""The maximal Lyapunov exponent per iteration, from a random start."""
+function lyapunov(map::AbstractMap, seed::Integer, iterations::Integer)
+    iterations > 0 || throw(ArgumentError("iterations must be positive"))
+    rng = Xoshiro(seed)
+    p, x = 2pi * rand(rng), 2pi * rand(rng)
+    dp, dx, total = 1.0, 0.0, 0.0
+    for _ in 1:iterations
+        dp, dx = step_tangent(map, x, dp, dx)
+        p, x = step_map(map, p, x)
+        size = hypot(dp, dx)
+        total += log(size)
+        dp, dx = dp / size, dx / size
+    end
+    return total / iterations
+end
+
+function lyapunov!(values::AbstractVector, map::AbstractMap, iterations::Integer)
+    Threads.@threads for seed in eachindex(values)
+        values[seed] = lyapunov(map, seed, iterations)
+    end
+    return values
+end
+
+end
+''',
+    "main.jl": """
+include("systems.jl")
+include("indicators.jl")
+
+using .Indicators: lyapunov, lyapunov!
+using .Systems: StandardMap
+
+const ITERATIONS = 200_000
+const SEEDS = 3
+
+function main()
+    if ARGS == ["validate"]
+        # Chirikov (1979): the exponent approaches ln(K/2) for large K.
+        known = log(5)
+        error = abs(lyapunov(StandardMap(10.0), 1, ITERATIONS) - known) / known
+        println("validation_error: $error")
+        return
+    end
+    for (name, k) in (("strong", 10.0), ("weak", 0.1))
+        values = lyapunov!(zeros(SEEDS), StandardMap(k), ITERATIONS)
+        for (seed, value) in enumerate(values)
+            println("condition=$name seed=$seed lyapunov: $value")
+            flush(stdout)
+        end
+    end
+end
+
+main()
+""",
+}
 VALIDATED = 'if ARGS == ["validate"]\n    println("validation_error: 0.001")\n    exit()\nend\n'
 
 
@@ -95,8 +185,9 @@ def test_numerical_domains_use_julia(topic: str, entry: str) -> None:
 
 
 @needs_julia
-def test_sandbox_runs_a_julia_project(tmp_path: Path) -> None:
-    project = _write(tmp_path / "project", PROJECT)
+@pytest.mark.parametrize("files", [PROJECT, LAYERED], ids=["flat", "layered"])
+def test_sandbox_runs_a_julia_project(tmp_path: Path, files: dict[str, str]) -> None:
+    project = _write(tmp_path / "project", files)
     result = ExperimentSandbox(SandboxConfig(), tmp_path / "work").run_project(
         project, timeout_sec=120
     )
