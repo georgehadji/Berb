@@ -145,6 +145,35 @@ def conserved_tokens(
     return tuple(findings)
 
 
+_RE_GROUPED_DIGITS: Final = re.compile(r"(?<=\d),(?=\d{3}(?!\d))")
+_RE_PLAIN_NUMBER: Final = re.compile(r"\d+(?:\.\d+)?(?:e[-+]?\d+)?", re.IGNORECASE)
+
+
+def _without_citations(text: str) -> str:
+    return _RE_GROUPED_DIGITS.sub("", _RE_BRACKET_GROUP.sub(" ", _RE_CITE_KEYS.sub(" ", text)))
+
+
+def added_numbers(before: str, after: str, supported: str) -> list[str]:
+    """Numbers that *after* states and neither *before* nor *supported* does.
+
+    A number is supported if a value there rounds to it, also as a percentage of it.
+    """
+    added = _extract_numbers(_without_citations(after)) - _extract_numbers(
+        _without_citations(before)
+    )
+    if not added:
+        return []
+    known = {float(n) for n in _RE_PLAIN_NUMBER.findall(_RE_GROUPED_DIGITS.sub("", supported))}
+
+    def rounds_to(number: str) -> bool:
+        stated = float(number.rstrip("%"))
+        half = 0.5 * 10.0 ** -len(number.rstrip("%").partition(".")[2]) * (1 + 1e-9)
+        scales = (1.0, 100.0) if number.endswith("%") else (1.0,)
+        return any(abs(stated - scale * value) <= half for value in known for scale in scales)
+
+    return sorted(number for number in added if not rounds_to(number))
+
+
 # ---------------------------------------------------------------------------
 # Layer B — claim-strength drift (LLM-advisory)
 # ---------------------------------------------------------------------------

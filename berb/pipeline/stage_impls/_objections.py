@@ -10,6 +10,7 @@ import dataclasses
 import hashlib
 import json
 import logging
+import math
 import re
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, field
@@ -145,6 +146,34 @@ def collect_evidence(run_dir: Path, paper: str) -> Evidence:
 
 
 @dataclass
+class ReplyLog:
+    """Replies that were paid for, by question, so that a stage that starts again asks once."""
+
+    path: Path
+    replies: dict[str, Reply] = field(default_factory=dict)
+
+    @classmethod
+    def open(cls, path: Path) -> ReplyLog:
+        log = cls(path)
+        text = path.read_text(encoding="utf-8") if path.exists() else ""
+        for line in text.splitlines():
+            row = _safe_json_loads(line, {})
+            if isinstance(row, dict) and {"key", "text", "model"} <= row.keys():
+                log.replies[row["key"]] = Reply(row["text"], row["model"])
+        return log
+
+    @staticmethod
+    def key(task: str, prompt: str) -> str:
+        return hashlib.sha256(f"{task}\n{prompt}".encode()).hexdigest()
+
+    def add(self, key: str, task: str, reply: Reply) -> None:
+        self.replies[key] = reply
+        row = {"key": key, "task": task, "model": reply.model, "text": reply.text}
+        with self.path.open("a", encoding="utf-8") as file:
+            file.write(json.dumps(row, ensure_ascii=False) + "\n")
+
+
+@dataclass
 class Asker:
     """Model calls by registry task, which never touch the money kept for later stages."""
 
@@ -152,19 +181,34 @@ class Asker:
     config: RCConfig
     keep_usd: float
     refused: int = 0
+    stop_at_usd: float = math.inf
+    """Total cost of the run that these calls must not exceed."""
 
-    def ask(self, task: str, max_tokens: int) -> Ask:
+    log: ReplyLog | None = None
+
+    def ask(self, task: str, max_tokens: int, *, whole: bool = False) -> Ask:
+        """A caller for *task*. With *whole*, a reply cut at the limit counts as none."""
+
         def call(prompt: str) -> Reply:
+            key = ReplyLog.key(task, prompt)
+            if self.log is not None and key in self.log.replies:
+                return self.log.replies[key]
             tracker = get_cost_tracker()
             longest = max_tokens + _REASONING_HEADROOM[TASK_PROFILES[task].effort]
             most = tracker.most_usd(resolve(task, self.config), len(prompt), longest)
-            if not tracker.can_afford(most, self.keep_usd):
+            within = tracker.total_usd() + most <= self.stop_at_usd
+            if not within or not tracker.can_afford(most, self.keep_usd):
                 self.refused += 1
                 raise RuntimeError(f"No money for a call of up to ${most:.2f} to {task}")
             response = _chat_with_prompt(
                 self.llm, "", prompt, json_mode=True, max_tokens=max_tokens, task=task
             )
-            return Reply(response.content, response.model)
+            if whole and getattr(response, "truncated", False):
+                raise RuntimeError(f"The reply of {task} was cut at the limit")
+            reply = Reply(response.content, response.model)
+            if self.log is not None and reply.text.strip():
+                self.log.add(key, task, reply)
+            return reply
 
         return call
 
@@ -232,14 +276,33 @@ def review(
 ) -> ReviewReport:
     """Comments of every critic and of the citation check, each serious one decided if possible."""
     asker = Asker(llm, config, keep_usd)
+    panel, raised = read_paper(evidence, asker)
+    settled, answers = decide_serious(raised, evidence, asker, panel.answered)
+    return ReviewReport(panel, settled, answers, asker.refused)
+
+
+def read_paper(
+    evidence: Evidence, asker: Asker, settled: Sequence[Objection] = ()
+) -> tuple[PanelResult, list[Objection]]:
+    """What the critics answered, and every comment of theirs and of the citation check."""
     seats = [Seat(task, asker.ask(task, _CRITIC_TOKENS)) for task in CRITICS]
-    panel = convene(evidence.paper, evidence.for_critics(), seats)
+    panel = convene(evidence.paper, evidence.for_critics(), seats, settled)
     on_sources = check_citations(
         evidence.paper,
         evidence.sources,
         asker.ask(_CITATIONS, _CHECK_TOKENS),
         raised_by=_CITATIONS,
     )
+    return panel, merged([*panel.objections, *on_sources])
+
+
+def decide_serious(
+    raised: Sequence[Objection],
+    evidence: Evidence,
+    asker: Asker,
+    answered: Mapping[str, str],
+) -> tuple[tuple[Objection, ...], dict[str, list[Answer]]]:
+    """Every comment, the serious ones decided if possible, and the answers that decided them."""
 
     def check_by(task: str) -> Check:
         ask = asker.ask(task, _CHECK_TOKENS)
@@ -247,11 +310,11 @@ def review(
 
     settled: list[Objection] = []
     answers: dict[str, list[Answer]] = {}
-    for objection in in_order_of_checking(merged([*panel.objections, *on_sources])):
+    for objection in in_order_of_checking(raised):
         if objection.severity is ObjectionSeverity.SERIOUS:
             checks: list[Check] = []
             if evidence.deciding(objection):
-                checks = [check_by(t) for t in checkers(objection, panel.answered, config)[:2]]
+                checks = [check_by(t) for t in checkers(objection, answered, asker.config)[:2]]
             if objection.kind is EvidenceKind.NUMBER:
                 checks = [lambda o: check_number(o, evidence.values), *checks[:1]]
             if checks:
@@ -259,7 +322,7 @@ def review(
             else:
                 objection = objection.moved_to(Status.UNDECIDED)
         settled.append(objection)
-    return ReviewReport(panel, tuple(settled), answers, asker.refused)
+    return tuple(settled), answers
 
 
 _HEADINGS = {

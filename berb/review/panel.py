@@ -55,7 +55,7 @@ You review the research paper above before it goes to a journal. The evidence af
 program that was run, its output, the plan and the measured values.
 
 {task}
-
+{settled}
 Do not comment on style. It is a good answer that there is nothing to object to: then reply with
 an empty list. Give each fault once, at the passage where it matters most.
 
@@ -104,13 +104,29 @@ QUESTIONS = (_ERRORS, _METHOD)
 """Asked separately: in the first trial, with one question, few comments were about the method."""
 
 
-def convene(paper: str, evidence: str, seats: Sequence[Seat]) -> PanelResult:
-    """Every seat's comments, one for each fault. A seat that fails does not stop the others."""
+_SETTLED = """
+These comments on an earlier version are settled. Repeat one only if the text above still has the
+fault, and then say what in the text or the evidence shows it:
+{comments}
+"""
+
+
+def convene(
+    paper: str, evidence: str, seats: Sequence[Seat], settled: Sequence[Objection] = ()
+) -> PanelResult:
+    """Every seat's comments, one for each fault. A seat that fails does not stop the others.
+
+    *settled* are comments on an earlier version of the paper that need no repetition.
+    """
+    comments = "\n".join(f"- {o.status.value}: {o.claim}" for o in settled)
     prompts = [
         _PROMPT.format(
             paper=wrap_untrusted(paper, "paper"),
             evidence=wrap_untrusted(evidence, "evidence"),
             task=task,
+            settled=_SETTLED.format(comments=wrap_untrusted(comments, "comments"))
+            if settled
+            else "",
         )
         for task in QUESTIONS
     ]

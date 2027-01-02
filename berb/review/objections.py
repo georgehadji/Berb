@@ -8,7 +8,7 @@ from __future__ import annotations
 import hashlib
 import re
 from collections.abc import Iterable, Mapping
-from dataclasses import dataclass, replace
+from dataclasses import dataclass, fields, replace
 from enum import StrEnum
 from typing import Any
 
@@ -115,6 +115,23 @@ def settle(objection: Objection, answer: Answer | None) -> Objection:
     return objection.moved_to(Status.CONFIRMED if answer.side is Side.COMMENT else Status.REJECTED)
 
 
+def objection_from_dict(raw: Mapping[str, Any]) -> Objection:
+    """Inverse of ``dataclasses.asdict``; further keys are ignored. Raises on a broken entry."""
+    values = {f.name: raw[f.name] for f in fields(Objection)}
+    measured = values["measurement"]
+    return Objection(
+        **values
+        | {
+            "severity": ObjectionSeverity(values["severity"]),
+            "kind": EvidenceKind(values["kind"]),
+            "status": Status(values["status"]),
+            "raised_by": tuple(values["raised_by"]),
+            "measurement": measured
+            and Measurement(**measured | {"conditions": tuple(measured["conditions"])}),
+        }
+    )
+
+
 def _text(value: object) -> str:
     return " ".join(value.split()) if isinstance(value, str) else ""
 
@@ -162,7 +179,8 @@ def read_objection(raw: Mapping[str, Any], paper: str, raised_by: str) -> Object
     )
 
 
-def _same(a: Objection, b: Objection) -> bool:
+def same_fault(a: Objection, b: Objection) -> bool:
+    """Whether two comments are about the same fault in the same passage."""
     first, second = normalize_text(a.passage), normalize_text(b.passage)
     if a.kind is not b.kind or not (first in second or second in first):
         return False
@@ -175,7 +193,7 @@ def merged(objections: Iterable[Objection]) -> list[Objection]:
     kept: list[Objection] = []
     for new in objections:
         for i, old in enumerate(kept):
-            if _same(old, new):
+            if same_fault(old, new):
                 serious = ObjectionSeverity.SERIOUS in (old.severity, new.severity)
                 kept[i] = replace(
                     old,

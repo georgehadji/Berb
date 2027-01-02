@@ -41,6 +41,7 @@ from berb.pipeline._io_helpers import _is_archived_stage_path, _stage_rank
 from berb.pipeline.contracts import StageContract
 from berb.pipeline.paper_verifier import unsupported_in_markdown
 from berb.pipeline.registry import register_stage
+from berb.pipeline.stage_impls import _corrections as _cor
 from berb.pipeline.stage_impls import _objections as _obj
 from berb.pipeline.stage_impls import _refinement as _ref
 from berb.pipeline.stages import Stage, StageStatus
@@ -204,6 +205,18 @@ def _execute_peer_review(
 
     _objection_files = _obj.report(stage_dir, run_dir, draft, config, llm)
     _objection_refs = tuple(f"stage-18/{name}" for name in _objection_files)
+
+    if _objection_files and _cor.will_answer(stage_dir, config):
+        # Stage 19 answers these comments, so a second review would only cost money.
+        (stage_dir / "reviews.md").write_text(
+            (stage_dir / "objections.md").read_text(encoding="utf-8"), encoding="utf-8"
+        )
+        return StageResult(
+            stage=Stage.PEER_REVIEW,
+            status=StageStatus.DONE,
+            artifacts=("reviews.md", *_objection_files),
+            evidence_refs=("stage-18/reviews.md", *_objection_refs),
+        )
 
     if llm is not None and config.writing.refinement.enabled:
         # Score-gated loop: structured persona-subset review of the draft. The
@@ -419,11 +432,12 @@ def _execute_paper_revision(
                 _rev_blocks[_bname] = ""
         # Load draft quality directives from Stage 17
         _quality_prefix = ""
+        _dq_directives: list[str] = []
         _quality_json_path = _find_prior_file(run_dir, "draft_quality.json")
         if _quality_json_path and _quality_json_path.exists():
             try:
                 _dq = json.loads(_quality_json_path.read_text(encoding="utf-8"))
-                _dq_directives = _dq.get("revision_directives", [])
+                _dq_directives = [str(d) for d in _dq.get("revision_directives", [])]
                 if _dq_directives:
                     _quality_prefix = (
                         "MANDATORY QUALITY FIXES (address ALL of these):\n"
@@ -541,8 +555,18 @@ def _execute_paper_revision(
                     revised = draft
             return revised
 
+        _corrected = None
+        if _cor.corrects(config):
+            _corrected = _cor.run_correction_loop(
+                draft=draft,
+                run_dir=run_dir,
+                stage_dir=stage_dir,
+                llm=llm,
+                config=config,
+                directives=_dq_directives,
+            )
         _loop = None
-        if config.writing.refinement.enabled:
+        if config.writing.refinement.enabled and not _cor.corrects(config):
             _loop = _ref.run_refinement_loop(
                 draft=draft,
                 run_dir=run_dir,
@@ -553,13 +577,18 @@ def _execute_paper_revision(
                 postprocess=AntiAIEncoder().fix_mechanical,
                 review_context=_collect_experiment_evidence(run_dir),
             )
-        revised = _revise_once(draft, reviews) if _loop is None else _loop.best_text
+        if _corrected is not None:
+            revised = _corrected
+        else:
+            revised = _revise_once(draft, reviews) if _loop is None else _loop.best_text
         try:
             revised = _correct_unsupported_numbers(
                 revised, run_dir, config, llm, raw_metrics_revision
             )
         except Exception:  # noqa: BLE001 - stage 22 still refuses what is left
             logger.warning("Stage 19: could not correct unsupported numbers", exc_info=True)
+        if _corrected is not None and revised != _corrected:
+            _cor.note_late_change(stage_dir)
     else:
         revised = draft
     if revised:
@@ -577,6 +606,10 @@ def _execute_paper_revision(
     # when no llm is available for this run.
     artifacts = ["paper_revised.md"]
     evidence_refs = ["stage-19/paper_revised.md"]
+    for _name in ("open_points.md", _cor.OPEN_POINTS, _cor.LOG):
+        if (stage_dir / _name).is_file():
+            artifacts.append(_name)
+            evidence_refs.append(f"stage-19/{_name}")
     if draft and revised:
         try:
             revision_findings = conserved_tokens(
@@ -822,6 +855,13 @@ def _execute_quality_gate(
     _bad_headline = unsupported_headline_changes(revised)
     if _bad_headline:
         report["unsupported_headline_claims"] = _bad_headline
+    if _open_points := _safe_json_loads(_read_prior_artifact(run_dir, _cor.OPEN_POINTS) or "", {}):
+        report["review_loop"] = _open_points
+        logger.warning(
+            "Stage 20: the review ended as %s with %d open point(s), see open_points.md",
+            _open_points.get("stop"),
+            len(_open_points.get("open") or ()),
+        )
     (stage_dir / "quality_report.json").write_text(json.dumps(report, indent=2), encoding="utf-8")
 
     # T2.1: Enforce quality gate — fail if score below threshold

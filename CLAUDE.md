@@ -185,6 +185,8 @@ adding a constant, table or default, look for its owner here.
 | Checks fixed before an experiment: form, limits, pass or fail | `berb/experiment/checks.py` (proposed by `berb/reasoning/pre_mortem.py`, off unless `experiment.design_checks`) |
 | When a decision of stage 15 is doubtful, and when a challenge changes it | `berb/reasoning/debate.py` (off unless `research.challenge_decision`) |
 | A reviewer's comment: form, status changes, when it counts as confirmed | `berb/review/objections.py`, decided in `berb/review/blind_check.py` (off unless `writing.refinement.strategy: objections`) |
+| When the correction of a paper stops, and what may be called agreement | `berb/review/consensus.py` (off unless `writing.refinement.enabled` and `strategy: objections`) |
+| Which correction of a passage is allowed | `berb/review/corrections.py`, guard in `stage_impls/_corrections.py` |
 | Choice of GPU or CPU in generated Julia | `berb/experiment/julia_device.jl` |
 | Look, standard charts and measured checks of figures | `berb/agents/figure_agent/figure_kit.py` (copied next to each plotting script) |
 | Design and caption rules given to the models | `berb/agents/figure_agent/style_config.py` |
