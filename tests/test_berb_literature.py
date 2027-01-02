@@ -319,6 +319,37 @@ class TestArxiv:
         assert papers[0].title == "Test Paper"
         assert papers[0].arxiv_id == "2401.00001"
 
+    @pytest.mark.parametrize(
+        ("query", "sent"),
+        [
+            ("standard map statistics", ["all:standard AND all:map AND all:statistics", None]),
+            ("chaos", ["chaos"]),
+            ("neural network chaotic regular orbit classification", [None]),
+            ("ti:chaos maps", [None]),
+            ("chaos OR maps", [None]),
+        ],
+    )
+    def test_arxiv_needs_every_word_of_a_short_query(
+        self, monkeypatch: pytest.MonkeyPatch, query: str, sent: list[str | None]
+    ) -> None:
+        """And it falls back to the plain query, which *None* stands for, if that finds nothing."""
+        from types import SimpleNamespace
+        from unittest.mock import MagicMock
+
+        from berb.literature import arxiv_client
+
+        asked: list[str] = []
+        fake = MagicMock()
+        fake.Search = lambda query, **_: asked.append(query)
+        monkeypatch.setattr(arxiv_client, "arxiv", fake)
+        monkeypatch.setattr(
+            arxiv_client, "_get_client", lambda: SimpleNamespace(results=lambda _search: [])
+        )
+        arxiv_client._breaker.reset()
+
+        assert search_arxiv(query) == []
+        assert asked == [text or query for text in sent]
+
     def test_search_arxiv_error_graceful(self, monkeypatch: pytest.MonkeyPatch) -> None:
         """search_arxiv returns empty list on error, not raise."""
         import types

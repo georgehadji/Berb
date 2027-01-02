@@ -11,6 +11,7 @@ import logging
 import re
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass, field, replace
+from itertools import zip_longest
 from typing import Any
 
 from berb.literature.models import Paper
@@ -167,6 +168,11 @@ class RankedTopic:
         for match in matches[:3]:
             lines.append(f"- {cite(match.paper)}")
             lines += [f'  - "{quote}"' for quote in match.quotes.values()]
+        closest = self.novelty.verdicts[0].closest if self.novelty.verdicts else ()
+        if closest:
+            lines.append("\nClosest papers that cover no part of it:\n")
+        for match in closest[:3]:
+            lines += [f"- {cite(match.paper)}", f"  - Difference: {match.note}"]
         lines.append(f"\nScores, {self.total} of {5 * len(_SCORES)}:\n")
         lines += [f"- {name}: {score}. {why}" for name, (score, why) in self.scores.items()]
         if self.journals:
@@ -357,8 +363,9 @@ def _check(
     if journals:
         issns = [j.issn for j in journals]
         try:
-            for query in novelty.queries:
-                found += search_journals(query, issns=issns)
+            replies = [search_journals(query, issns=issns) for query in novelty.queries]
+            # In turns, so that every query has papers among the first ones.
+            found = [p for turn in zip_longest(*replies) for p in turn if p]
         except Exception as exc:  # noqa: BLE001
             logger.warning("Topic ranking: journal search failed: %s", exc)
             return replace(item, rejected="the journal search failed")

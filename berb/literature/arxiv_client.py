@@ -30,6 +30,8 @@ from berb.literature.models import Author, Paper
 logger = logging.getLogger(__name__)
 
 _breaker = RateLimitBreaker("arXiv", initial_cooldown_sec=180)
+# With more words than this, hardly any paper contains them all.
+_MAX_WORDS = 4
 
 
 # ---------------------------------------------------------------------------
@@ -54,6 +56,17 @@ def _get_client() -> arxiv.Client:
 # ---------------------------------------------------------------------------
 # Public API
 # ---------------------------------------------------------------------------
+
+
+def _all_words(query: str) -> str:
+    """A short plain query in the form that needs every word; any other query unchanged.
+
+    arXiv answers a plain query with papers that contain any of its words.
+    """
+    words = query.split()
+    if not 1 < len(words) <= _MAX_WORDS or re.search(r'[:"()]|\b(AND|OR|ANDNOT)\b', query):
+        return query
+    return " AND ".join(f"all:{word}" for word in words)
 
 
 def search_arxiv(
@@ -107,21 +120,20 @@ def search_arxiv(
     }
     criterion = sort_map.get(sort_by, arxiv.SortCriterion.Relevance)
 
-    search = arxiv.Search(
-        query=query,
-        max_results=limit,
-        sort_by=criterion,
-        sort_order=arxiv.SortOrder.Descending,
-    )
-
     papers: list[Paper] = []
     try:
         client = _get_client()
-        for result in client.results(search):
-            paper = _convert_result(result)
-            if year_min > 0 and paper.year < year_min:
-                continue
-            papers.append(paper)
+        for text in dict.fromkeys((_all_words(query), query)):
+            search = arxiv.Search(
+                query=text,
+                max_results=limit,
+                sort_by=criterion,
+                sort_order=arxiv.SortOrder.Descending,
+            )
+            results = [_convert_result(result) for result in client.results(search)]
+            if results:
+                papers = [p for p in results if not (year_min > 0 and p.year < year_min)]
+                break
         _breaker.record_success()
         logger.info("arXiv: found %d papers for %r", len(papers), query)
     except arxiv.HTTPError as exc:

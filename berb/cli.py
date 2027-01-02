@@ -886,7 +886,7 @@ def _check_topics(
     from functools import partial
 
     from berb.literature.closest import closest_papers
-    from berb.literature.novelty import find_web_overlaps
+    from berb.literature.novelty import RESULTS_PER_QUERY, find_web_overlaps
     from berb.literature.openalex_client import search_openalex
     from berb.literature.search import search_papers_multi_query
     from berb.llm.registry import decision_model
@@ -903,7 +903,7 @@ def _check_topics(
         ask=ask,
         search=lambda queries: search_papers_multi_query(
             queries,
-            limit_per_query=15,
+            limit_per_query=RESULTS_PER_QUERY,
             year_max=until,
             s2_api_key=config.llm.s2_api_key,
             perplexity_top_up=web,
