@@ -128,8 +128,9 @@ class TestOrchestratorHeadlessRunner:
             )
 
     @patch("pathlib.Path.exists")
-    def test_run_orchestrator_success(self, mock_exists, mock_sub_run):
-        """Should execute the orchestrator with correct arguments."""
+    def test_run_orchestrator_success(self, mock_exists, mock_sub_run, monkeypatch):
+        """Should execute the orchestrator with correct arguments and no other secrets."""
+        monkeypatch.setenv("TAVILY_API_KEY", "other")
         mock_exists.side_effect = lambda: True
 
         mock_res = MagicMock()
@@ -143,7 +144,6 @@ class TestOrchestratorHeadlessRunner:
             budget=10.0,
             output_dir="/tmp/out",
             orchestrator_dir="/some/path",
-            quiet=True,
         )
 
         assert result["status"] == "success"
@@ -152,13 +152,10 @@ class TestOrchestratorHeadlessRunner:
 
         called_args = mock_sub_run.call_args[0][0]
         assert "orchestrator.cli" in called_args
-        assert "build" in called_args
-        assert "--project" in called_args
-        assert "Test project" in called_args
-        assert "--budget" in called_args
-        assert "10.0" in called_args
+        # `--budget` belongs to the program and `--description` to its `build` command.
+        assert called_args[3:8] == ["--budget", "10.0", "build", "--description", "Test project"]
         assert "--output-dir" in called_args
-        assert "--quiet" in called_args
+        assert "TAVILY_API_KEY" not in mock_sub_run.call_args.kwargs["env"]
 
 
 class TestCLICommandHandlers:
@@ -233,7 +230,6 @@ class TestCLICommandHandlers:
             budget=5.0,
             output_dir="/tmp/out",
             path="/some/path",
-            quiet=True,
         )
 
         exit_code = cmd_run_orchestrator(args)
@@ -243,5 +239,4 @@ class TestCLICommandHandlers:
             budget=5.0,
             output_dir="/tmp/out",
             orchestrator_dir="/some/path",
-            quiet=True,
         )

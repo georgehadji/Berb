@@ -255,6 +255,15 @@ experiment:
     docker_network_policy: "none"   # none | full
     docker_memory_limit_mb: 8192
     docker_shm_size_mb: 2048
+  # AI Orchestrator writes the first version of a Julia project; Berb then checks, repairs and
+  # reviews it, and writes the project itself if that fails. Paid model calls: see budget_usd.
+  orchestrator:
+    enabled: false
+    path: ""                     # Folder of the AI Orchestrator repository
+    python: ""                   # Empty = the .venv or venv in that folder
+    api_key_env: "OPENROUTER_API_KEY"  # The only key it is given
+    budget_usd: 0.5              # Most it may spend on one project
+    timeout_sec: 1800
   # OpenCode Beast Mode — external AI coding agent for complex experiments
   # Install: npm i -g opencode-ai@latest  (or use `berb setup`)
   opencode:

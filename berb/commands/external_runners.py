@@ -17,10 +17,11 @@ import sys
 from pathlib import Path
 from typing import Any
 
+from berb.pipeline.orchestrator_bridge import orchestrator_env, orchestrator_python
+
 logger = logging.getLogger(__name__)
 
 DEFAULT_REASONER_DIR = r"E:\Documents\Vibe-Coding\Reasoner"
-DEFAULT_ORCHESTRATOR_DIR = r"E:\Documents\Vibe-Coding\Ai Orchestrator"
 
 
 # =============================================================================
@@ -100,20 +101,20 @@ def run_reasoner_headless(
 
 def run_orchestrator_headless(
     project: str,
+    orchestrator_dir: str | Path,
     budget: float = 8.0,
     output_dir: str | Path | None = None,
-    orchestrator_dir: str | Path = DEFAULT_ORCHESTRATOR_DIR,
-    quiet: bool = False,
+    api_key_env: str = "OPENROUTER_API_KEY",
     extra_args: list[str] | None = None,
 ) -> dict[str, Any]:
     """Execute the AI Orchestrator build pipeline headlessly.
 
     Args:
         project: Project description or user intent.
+        orchestrator_dir: Path to the AI Orchestrator repository.
         budget: Max budget in USD.
         output_dir: Optional directory to write structured output files.
-        orchestrator_dir: Path to the AI Orchestrator repository.
-        quiet: Whether to suppress progress outputs.
+        api_key_env: The one API key that the Orchestrator is given.
         extra_args: Additional arbitrary arguments to pass to the CLI.
 
     Returns:
@@ -126,20 +127,18 @@ def run_orchestrator_headless(
 
     # Build command utilizing orchestrator.cli module
     cmd = [
-        sys.executable,
+        orchestrator_python(orch_path),
         "-m",
         "orchestrator.cli",
-        "build",
-        "--project",
-        project,
         "--budget",
         str(budget),
+        "build",
+        "--description",
+        project,
     ]
 
     if output_dir:
         cmd.extend(["--output-dir", str(Path(output_dir).resolve())])
-    if quiet:
-        cmd.append("--quiet")
     if extra_args:
         cmd.extend(extra_args)
 
@@ -150,7 +149,7 @@ def run_orchestrator_headless(
         cwd=str(orch_path),
         capture_output=True,
         text=True,
-        env=os.environ.copy(),
+        env=orchestrator_env(api_key_env),
     )
 
     return {
@@ -218,7 +217,6 @@ def cmd_run_orchestrator(args: argparse.Namespace) -> int:
             budget=args.budget,
             output_dir=args.output_dir,
             orchestrator_dir=args.path,
-            quiet=args.quiet,
         )
 
         if res["status"] == "success":
