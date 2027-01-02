@@ -32,7 +32,7 @@ from berb.review.objections import (
     read_objection,
     settle,
 )
-from berb.review.panel import Reply, Seat, convene
+from berb.review.panel import QUESTIONS, Reply, Seat, convene
 from berb.review.support import check_citations
 
 NUMBER = "White noise shortened the median time by 20% at the larger kick."
@@ -128,7 +128,22 @@ def test_seats_of_one_vendor_count_once_and_a_failed_seat_is_missing() -> None:
     )
     assert result.answered == {"a": "x/1", "b": "x/2"}
     assert result.vendors == {"x"}
-    assert len(result.objections) == 1 and result.dropped == 1
+    assert len(result.objections) == 1 and result.dropped == len(QUESTIONS)
+
+
+def test_errors_and_method_are_separate_questions_to_every_critic() -> None:
+    asked: list[str] = []
+
+    def ask(prompt: str) -> Reply:
+        asked.append(prompt)
+        # Only the second question gets an answer: the seat still counts.
+        return Reply("" if len(asked) == 1 else json.dumps({"objections": [_raw()]}), "x/1")
+
+    result = convene(PAPER, "evidence", [Seat("a", ask)])
+    assert [q in p for q, p in zip(QUESTIONS, asked, strict=True)] == [True, True]
+    assert result.answered == {"a": "x/1"} and len(result.objections) == 1
+    shared = asked[0].index(QUESTIONS[0])
+    assert PAPER in asked[0][:shared] and asked[0][:shared] == asked[1][:shared]
 
 
 def test_the_order_of_the_answers_does_not_tell_which_is_the_papers() -> None:
@@ -317,7 +332,7 @@ def test_stage_18_reports_and_the_usual_review_stays(tmp_path: Path) -> None:
     report = json.loads((stage / "objections.json").read_text(encoding="utf-8"))
     assert report["vendors"] == ["anthropic", "openai"]
     assert [o["status"] for o in report["objections"]] == ["confirmed", "raised"]
-    assert llm.tasks == [*glue.CRITICS, "code_review", None]
+    assert llm.tasks == [*glue.CRITICS, *glue.CRITICS, "code_review", None]
     text = (stage / "objections.md").read_text(encoding="utf-8")
     assert "## Confirmed (1)" in text and "start = (0.0, 0.0)" in text
 
@@ -341,6 +356,6 @@ def test_without_the_setting_money_or_models_stage_18_works_as_before(
     llm = _LLM()
     stage, _ = _run(tmp_path, _config(tmp_path), llm)
     assert llm.tasks == [None]  # the kept money was not touched, and nothing was refused
-    assert json.loads((stage / "objections.json").read_text("utf-8"))["calls_without_money"] == 2
+    assert json.loads((stage / "objections.json").read_text("utf-8"))["calls_without_money"] == 4
     with tracker.reserve(0.1):
         pass
