@@ -23,18 +23,22 @@ from __future__ import annotations
 from dataclasses import dataclass, field
 from typing import Any
 
+from berb.llm import PROVIDER_PRESETS
+from berb.llm.openrouter_models_data import OPENROUTER_MODELS, OpenRouterModel
+
 
 @dataclass
 class ModelConfig:
     """Configuration for a single model."""
 
     model_id: str
-    provider: str
-    price_input: float  # $/1M input tokens
-    price_output: float  # $/1M output tokens
-    context_window: int = 128000  # Default context window
     stages: list[str] = field(default_factory=list)  # Target pipeline stages
     capabilities: list[str] = field(default_factory=list)  # e.g., ["reasoning", "coding"]
+
+    @property
+    def catalogued(self) -> OpenRouterModel:
+        """The model's catalogue row: provider, prices and context length."""
+        return OPENROUTER_MODELS[self.model_id]
 
 
 @dataclass
@@ -60,107 +64,63 @@ MODELS = {
     # DeepSeek models
     "deepseek-v3.2": ModelConfig(
         model_id="deepseek/deepseek-v3.2",
-        provider="deepseek",
-        price_input=0.23,
-        price_output=0.34,
-        context_window=131072,
         stages=["8", "9", "13", "15"],
         capabilities=["reasoning", "coding", "math"],
     ),
     "deepseek-r1": ModelConfig(
         model_id="deepseek/deepseek-r1",
-        provider="deepseek",
-        price_input=0.70,
-        price_output=2.50,
-        context_window=163840,
         stages=["2", "8", "15"],
         capabilities=["reasoning", "chain-of-thought"],
     ),
     # Alibaba Qwen models
     "qwen3-max": ModelConfig(
         model_id="qwen/qwen3-max",
-        provider="qwen",
-        price_input=0.78,
-        price_output=3.90,
-        context_window=262144,
         stages=["5", "18"],
         capabilities=["long-context", "analysis"],
     ),
     "qwen3-turbo": ModelConfig(
         model_id="qwen/qwen3.5-flash-02-23",
-        provider="qwen",
-        price_input=0.065,
-        price_output=0.26,
-        context_window=1000000,
         stages=["1", "11"],
         capabilities=["fast", "cheap"],
     ),
     "qwen3.7-flash": ModelConfig(
         model_id="qwen/qwen3.7-flash",
-        provider="qwen",
-        price_input=0.03,
-        price_output=0.13,
-        context_window=1000000,
         stages=["1", "4", "11"],
         capabilities=["fast", "cheap", "vision", "long-context"],
     ),
     # ZhipuAI GLM models (OpenRouter prefix is "z-ai", not "zhipuai")
     "glm-4.5": ModelConfig(
         model_id="z-ai/glm-4.5",
-        provider="z-ai",
-        price_input=0.60,
-        price_output=2.20,
-        context_window=131072,
         stages=["7", "20"],
         capabilities=["analysis", "synthesis"],
     ),
     # Anthropic Claude models
     "claude-sonnet-4.6": ModelConfig(
         model_id="anthropic/claude-sonnet-4.6",
-        provider="anthropic",
-        price_input=3.00,
-        price_output=15.00,
-        context_window=1000000,
         stages=["14", "18"],
         capabilities=["writing", "analysis", "long-context"],
     ),
     # Google Gemini models
     "gemini-2.5-flash": ModelConfig(
         model_id="google/gemini-2.5-flash",
-        provider="google",
-        price_input=0.30,
-        price_output=2.50,
-        context_window=1048576,  # 1M context!
         stages=["4"],
         capabilities=["massive-context", "multimodal"],
     ),
     # Perplexity Sonar models
     "sonar-pro": ModelConfig(
         model_id="perplexity/sonar-pro",
-        provider="perplexity",
-        price_input=3.00,
-        price_output=15.00,
-        context_window=200000,
         stages=["5", "23"],
         capabilities=["search-grounded", "factual"],
     ),
     # Mistral models (EU sovereign)
     "mistral-large-3": ModelConfig(
         model_id="mistralai/mistral-large",
-        provider="mistralai",
-        price_input=2.00,
-        price_output=6.00,
-        context_window=128000,
         stages=["7", "18"],
         capabilities=["eu-sovereign", "gdpr"],
     ),
     # MiniMax models
     "minimax-m2.5": ModelConfig(
         model_id="minimax/minimax-m2.5",
-        provider="minimax",
-        price_input=0.15,
-        price_output=0.90,
-        context_window=204800,
         stages=["8", "15"],
         capabilities=["diversity", "long-context"],
     ),
@@ -172,7 +132,7 @@ PRESETS = {
     "berb-max-quality": PresetConfig(
         name="berb-max-quality",
         description="Best models regardless of cost - maximum research quality",
-        base_url="https://openrouter.ai/api/v1",
+        base_url=PROVIDER_PRESETS["openrouter"]["base_url"],
         api_key_env="OPENROUTER_API_KEY",
         primary_model="anthropic/claude-sonnet-4.6",
         fallback_models=[
@@ -199,7 +159,7 @@ PRESETS = {
     "berb-budget": PresetConfig(
         name="berb-budget",
         description="Cheapest viable models - maximum cost efficiency",
-        base_url="https://openrouter.ai/api/v1",
+        base_url=PROVIDER_PRESETS["openrouter"]["base_url"],
         api_key_env="OPENROUTER_API_KEY",
         primary_model="qwen/qwen3.5-flash-02-23",
         fallback_models=[
@@ -223,7 +183,7 @@ PRESETS = {
     "berb-research": PresetConfig(
         name="berb-research",
         description="Search-grounded models - best for literature review",
-        base_url="https://openrouter.ai/api/v1",
+        base_url=PROVIDER_PRESETS["openrouter"]["base_url"],
         api_key_env="OPENROUTER_API_KEY",
         primary_model="perplexity/sonar-pro",
         fallback_models=[
@@ -249,7 +209,7 @@ PRESETS = {
     "berb-eu-sovereign": PresetConfig(
         name="berb-eu-sovereign",
         description="GDPR-compliant models - EU data sovereignty",
-        base_url="https://openrouter.ai/api/v1",
+        base_url=PROVIDER_PRESETS["openrouter"]["base_url"],
         api_key_env="OPENROUTER_API_KEY",
         primary_model="mistralai/mistral-large",
         fallback_models=[
@@ -375,9 +335,11 @@ def print_preset_info(name: str | None = None) -> None:
         print(f"\nModels ({len(preset.models)}):")
         for model in preset.models:
             print(f"  • {model.model_id}")
-            print(f"    Provider: {model.provider}")
-            print(f"    Price: ${model.price_input:.2f}/${model.price_output:.2f} per 1M tokens")
-            print(f"    Context: {model.context_window:,}")
+            print(f"    Provider: {model.catalogued.provider}")
+            print(
+                f"    Price: ${model.catalogued.input_price:.2f}/${model.catalogued.output_price:.2f} per 1M tokens"
+            )
+            print(f"    Context: {model.catalogued.context_length:,}")
             print(f"    Stages: {', '.join(model.stages)}")
             print(f"    Capabilities: {', '.join(model.capabilities)}")
     else:

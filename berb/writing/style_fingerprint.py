@@ -26,6 +26,9 @@ from pydantic import BaseModel, Field
 
 logger = logging.getLogger(__name__)
 
+# Native English speaking countries
+ENGLISH_COUNTRIES = {"US", "GB", "AU", "CA", "NZ", "IE"}
+
 
 class VocabularyLevel(StrEnum):
     """Vocabulary complexity levels."""
@@ -72,8 +75,7 @@ class AuthorProfile(BaseModel):
         Returns:
             True if affiliation country is primarily English-speaking
         """
-        english_countries = {"US", "GB", "AU", "CA", "NZ", "IE"}
-        return self.country in english_countries if self.country else False
+        return self.country in ENGLISH_COUNTRIES if self.country else False
 
 
 class StyleFingerprint(BaseModel):
@@ -300,9 +302,6 @@ class StyleFingerprintEngine:
         num_target_authors: Number of authors to analyze
         papers_per_author: Papers to analyze per author
     """
-
-    # Native English speaking countries
-    ENGLISH_COUNTRIES = {"US", "GB", "AU", "CA", "NZ", "IE"}
 
     # Hedging phrases for detection
     HEDGING_PHRASES = [

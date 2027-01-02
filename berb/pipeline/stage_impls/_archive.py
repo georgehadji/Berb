@@ -25,7 +25,7 @@ from berb.pipeline._helpers import (
     _utcnow_iso,
 )
 from berb.pipeline.contracts import StageContract
-from berb.pipeline.paper_verifier import holm_p_values
+from berb.pipeline.paper_verifier import ALWAYS_ALLOWED_NUMBERS, holm_p_values
 from berb.pipeline.registry import register_stage
 from berb.pipeline.stages import Stage, StageStatus
 from berb.pipeline.verified_registry import VerifiedRegistry, is_settings_table
@@ -245,68 +245,7 @@ def _sanitize_fabricated_data(
         return False
 
     # --- 2. Find and sanitize markdown tables ---
-    # BUG-175: Always-allowed set — common constants, hyperparameters, and
-    # structural values that should never be sanitized (matches paper_verifier.py).
-    _SANITIZER_ALWAYS_ALLOWED: set[float] = {
-        0.0,
-        1.0,
-        2.0,
-        3.0,
-        4.0,
-        5.0,
-        10.0,
-        20.0,
-        50.0,
-        100.0,
-        200.0,
-        0.5,
-        0.01,
-        0.001,
-        0.0001,
-        0.1,
-        0.05,
-        0.95,
-        0.99,
-        2024.0,
-        2025.0,
-        2026.0,
-        2027.0,
-        8.0,
-        16.0,
-        32.0,
-        64.0,
-        128.0,
-        256.0,
-        512.0,
-        1024.0,
-        2048.0,
-        224.0,
-        299.0,
-        384.0,  # Common image sizes
-        # BUG-192: Common hyperparameter values
-        0.0003,
-        0.0005,
-        0.002,  # learning rates
-        0.2,
-        0.3,
-        0.25,
-        0.7,
-        0.6,
-        0.8,  # clip epsilon, dropout, gradient clip, GCE q, common HP
-        0.9,
-        0.999,
-        0.9999,  # Adam betas, momentum
-        0.02,
-        0.03,  # weight init std
-        1e-5,
-        1e-6,
-        1e-8,  # epsilon, weight decay
-        300.0,
-        400.0,
-        500.0,  # epochs
-        4096.0,
-        8192.0,  # larger batch sizes / hidden dims
-    }
+    # Common constants are never sanitized; the paper verifier owns that list.
     # Match markdown table blocks (header + separator + data rows)
     table_pat = _re_san.compile(
         r"((?:^[ \t]*\|.+\|[ \t]*\n)+"  # one or more pipe-delimited lines
@@ -340,7 +279,7 @@ def _sanitize_fabricated_data(
         val = float(num_str)
         return (
             # BUG-175: Always allow common constants / hyperparameters
-            val in _SANITIZER_ALWAYS_ALLOWED
+            val in ALWAYS_ALLOWED_NUMBERS
             # BUG-175: Small integer exemption — counts, indices,
             # epoch numbers, etc. (≤ 20 auto-pass)
             or (val == int(val) and abs(val) <= 20)
@@ -731,7 +670,7 @@ def _sanitize_fabricated_data(
                 except ValueError:
                     return m.group(0)
                 # Skip common constants / small integers
-                if val in _SANITIZER_ALWAYS_ALLOWED:
+                if val in ALWAYS_ALLOWED_NUMBERS:
                     return m.group(0)
                 if val == int(val) and abs(val) <= 20:
                     return m.group(0)
@@ -755,18 +694,3 @@ def _sanitize_fabricated_data(
         "generated": _utcnow_iso(),
     }
     return sanitized, report
-
-
-# ---------------------------------------------------------------------------
-# BUG-176: Missing citation resolution
-# BUG-194: Validate search results to avoid replacing correct entries with
-#           garbage.  Previous code searched by cite-key fragments (e.g.
-#           "he 2016 deep") which returned completely unrelated papers.
-#           Fix: (1) consult seminal_papers.yaml first, (2) require title-
-#           similarity validation for API results, (3) build better queries.
-# ---------------------------------------------------------------------------
-
-# Minimum title-similarity between search result and expected title/query
-# for a result to be accepted.  Prevents "Jokowi and the New Developmentalism"
-# from replacing "Deep Residual Learning for Image Recognition".
-_CITATION_RESOLVE_MIN_SIMILARITY = 0.30

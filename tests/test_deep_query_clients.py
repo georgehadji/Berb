@@ -8,7 +8,7 @@ import pytest
 from berb.llm.deep_query_client import (
     DeepMindAIClient,
     DeepQueryClient,
-    _reset_circuit_breaker,
+    _breaker,
     create_deepmind_ai_client,
     create_deepquery_client,
 )
@@ -31,7 +31,7 @@ class TestDeepQueryClient:
     def _isolate(self, monkeypatch: pytest.MonkeyPatch) -> None:
         """Reset the circuit breaker and stub cost tracking (no real SQLite
         writes from unit tests) before every test in this class."""
-        _reset_circuit_breaker()
+        _breaker.reset()
         monkeypatch.setattr(
             "berb.metrics.reasoning_cost_tracker.get_cost_tracker",
             lambda *a, **kw: MagicMock(),
@@ -201,9 +201,9 @@ class TestDeepQueryClient:
         with pytest.raises(RuntimeError, match="Perplexity search failed"):
             client.search("test", model="quick")
 
-        from berb.llm.deep_query_client import _cb_state
+        from berb.llm.deep_query_client import _breaker
 
-        assert _cb_state == "open"
+        assert _breaker.state == "open"
 
     def test_literature_review(self, monkeypatch: pytest.MonkeyPatch) -> None:
         """Test literature review functionality."""

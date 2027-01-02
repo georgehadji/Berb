@@ -31,6 +31,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Protocol
 
+from berb.config import CodeAgentConfig
 from berb.pipeline._io_helpers import _extract_rewrite
 
 logger = logging.getLogger(__name__)
@@ -38,47 +39,6 @@ logger = logging.getLogger(__name__)
 # ---------------------------------------------------------------------------
 # Configuration
 # ---------------------------------------------------------------------------
-
-
-@dataclass(frozen=True)
-class CodeAgentConfig:
-    """Configuration for the advanced code generation agent.
-
-    All phases are independently toggleable.  The default profile enables
-    Phases 1 (blueprint), 2 (sequential generation + exec-fix), and 5
-    (review), which gives a large quality boost at moderate extra cost.
-
-    NOTE: Tree search (Phase 4) has been promoted to Stage 12 via
-    berb.experiment.search.SearchRunner (E2). The tree_search_* fields
-    below are DEPRECATED and retained only for backward compatibility.
-    Use SearchConfig in the experiment config for new deployments.
-    """
-
-    enabled: bool = True
-
-    # Phase 1: Blueprint planning (deep implementation blueprint)
-    architecture_planning: bool = True
-
-    # Phase 2: Sequential file generation (generate files one-by-one
-    # following dependency order from blueprint, with CodeMem summaries)
-    sequential_generation: bool = True
-
-    # Phase 2.5: Hard validation gates (AST-based)
-    hard_validation: bool = True
-    hard_validation_max_repairs: int = 4
-
-    # Phase 3: Execution-in-the-loop
-    exec_fix_max_iterations: int = 3
-    exec_fix_timeout_sec: int = 60
-
-    # Phase 4: Solution tree search (DEPRECATED — promoted to Stage 12 via SearchRunner)
-    tree_search_enabled: bool = False
-    tree_search_candidates: int = 3
-    tree_search_max_depth: int = 2
-    tree_search_eval_timeout_sec: int = 120
-
-    # Phase 5: Multi-agent review dialog
-    review_max_rounds: int = 2
 
 
 # ---------------------------------------------------------------------------

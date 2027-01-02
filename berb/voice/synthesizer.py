@@ -5,6 +5,8 @@ from __future__ import annotations
 import logging
 from typing import Any
 
+from berb.llm import PROVIDER_PRESETS
+
 logger = logging.getLogger(__name__)
 
 
@@ -34,7 +36,7 @@ class VoiceSynthesizer:
 
         async with httpx.AsyncClient(timeout=60.0) as client:
             response = await client.post(
-                "https://api.openai.com/v1/audio/speech",
+                f"{PROVIDER_PRESETS['openai']['base_url']}/audio/speech",
                 headers={"Authorization": f"Bearer {api_key}"},
                 json={
                     "model": "tts-1",

@@ -39,6 +39,7 @@ from collections.abc import Awaitable, Callable
 from dataclasses import dataclass, field
 from pathlib import Path
 
+from berb.config import DiscoveryConfig
 from berb.research.world_model import (
     Contradiction,
     DeadEnd,
@@ -65,32 +66,6 @@ __all__ = [
 # ─────────────────────────────────────────────────────────────────────────────
 # Configuration
 # ─────────────────────────────────────────────────────────────────────────────
-
-
-@dataclass(frozen=True)
-class DiscoveryConfig:
-    """Configuration for the discovery loop.
-
-    ``enabled=False`` restores single-pass pipeline behaviour exactly.
-    """
-
-    enabled: bool = False
-    """Master switch. False ⇒ single-pass, byte-identical to no loop at all."""
-
-    max_cycles: int = 3
-    """Maximum number of discovery cycles."""
-
-    width: int = 3
-    """Number of tasks to run concurrently per cycle."""
-
-    reflect_every: int = 2
-    """Run REFLECT every N cycles."""
-
-    budget_usd: float = 0.0
-    """Hard budget cap in USD. 0 = unlimited."""
-
-    min_established_for_convergence: int = 3
-    """Minimum established findings before convergence is even considered."""
 
 
 # ─────────────────────────────────────────────────────────────────────────────

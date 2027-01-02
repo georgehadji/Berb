@@ -15,7 +15,6 @@ new_files = [
     'berb/llm/model_cascade.py',
     'berb/llm/model_router.py',
     'berb/llm/speculative_gen.py',
-    'berb/llm/speculative_router.py',
     'berb/llm/eval_dataset.py',
     'berb/llm/adaptive_temp.py',
     'berb/llm/nadirclaw_router.py',

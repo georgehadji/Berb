@@ -5,11 +5,12 @@ from __future__ import annotations
 import sys
 from dataclasses import asdict, dataclass, field
 from pathlib import Path
-from typing import Any
+from typing import Any, Literal, get_args
 
 import yaml
 
 from berb.llm.registry import ModelsConfig, bare, resolve
+from berb.pipeline.stages import STAGE_COUNT
 
 # Nano Banana talks to Google's GenAI API, which wants the unprefixed id.
 _DEFAULT_IMAGE_MODEL = bare(resolve("image_gen"))
@@ -120,13 +121,8 @@ ACP_PERMISSION_MODES = {"approve-reads", "approve-all", "deny-all"}
 # dies with an unhandled RuntimeError from create_sandbox's terminal raise —
 # strictly worse than being rejected at load. "agentic" was exactly that until
 # 2026-09-02; see tasks/agentic_sandbox_wiring_research.md (defect A1).
-EXPERIMENT_MODES = {
-    "simulated",
-    "sandbox",
-    "docker",
-    "ssh_remote",
-    "colab_drive",
-}
+ExperimentMode = Literal["simulated", "sandbox", "docker", "ssh_remote", "colab_drive"]
+EXPERIMENT_MODES = frozenset(get_args(ExperimentMode))
 # Config sections that parse into a dataclass but that no code reads. Setting
 # them has no effect, which is worse than an unknown key: the pipeline reports
 # success and silently does nothing. Warn instead of failing, so existing
@@ -1147,93 +1143,160 @@ class RCConfig:
         writing_data = data.get("writing") or {}
 
         return cls(
-            project=ProjectConfig(name=project["name"], mode=project.get("mode", "docs-first")),
+            project=ProjectConfig(
+                name=project["name"], mode=project.get("mode", ProjectConfig.mode)
+            ),
             research=ResearchConfig(
                 topic=research["topic"],
                 domains=tuple(research.get("domains") or ()),
-                daily_paper_count=int(research.get("daily_paper_count", 0)),
-                quality_threshold=float(research.get("quality_threshold", 0.0)),
-                graceful_degradation=bool(research.get("graceful_degradation", True)),
+                daily_paper_count=int(
+                    research.get("daily_paper_count", ResearchConfig.daily_paper_count)
+                ),
+                quality_threshold=float(
+                    research.get("quality_threshold", ResearchConfig.quality_threshold)
+                ),
+                graceful_degradation=bool(
+                    research.get("graceful_degradation", ResearchConfig.graceful_degradation)
+                ),
                 uploaded_file_paths=tuple(research.get("uploaded_file_paths") or ()),
                 discovery=_parse_discovery_config(research.get("discovery") or {}),
             ),
             runtime=RuntimeConfig(
                 timezone=runtime["timezone"],
-                max_parallel_tasks=int(runtime.get("max_parallel_tasks", 1)),
-                approval_timeout_hours=int(runtime.get("approval_timeout_hours", 12)),
-                retry_limit=int(runtime.get("retry_limit", 0)),
+                max_parallel_tasks=int(
+                    runtime.get("max_parallel_tasks", RuntimeConfig.max_parallel_tasks)
+                ),
+                approval_timeout_hours=int(
+                    runtime.get("approval_timeout_hours", RuntimeConfig.approval_timeout_hours)
+                ),
+                retry_limit=int(runtime.get("retry_limit", RuntimeConfig.retry_limit)),
             ),
             notifications=NotificationsConfig(
                 channel=notifications["channel"],
-                target=notifications.get("target", ""),
-                on_stage_start=bool(notifications.get("on_stage_start", False)),
-                on_stage_fail=bool(notifications.get("on_stage_fail", False)),
-                on_gate_required=bool(notifications.get("on_gate_required", True)),
+                target=notifications.get("target", NotificationsConfig.target),
+                on_stage_start=bool(
+                    notifications.get("on_stage_start", NotificationsConfig.on_stage_start)
+                ),
+                on_stage_fail=bool(
+                    notifications.get("on_stage_fail", NotificationsConfig.on_stage_fail)
+                ),
+                on_gate_required=bool(
+                    notifications.get("on_gate_required", NotificationsConfig.on_gate_required)
+                ),
             ),
             knowledge_base=KnowledgeBaseConfig(
                 backend=knowledge_base.get("backend", "markdown"),
                 root=knowledge_base["root"],
-                obsidian_vault=knowledge_base.get("obsidian_vault", ""),
+                obsidian_vault=knowledge_base.get(
+                    "obsidian_vault", KnowledgeBaseConfig.obsidian_vault
+                ),
             ),
             openclaw_bridge=OpenClawBridgeConfig(
-                use_cron=bool(bridge.get("use_cron", False)),
-                use_message=bool(bridge.get("use_message", False)),
-                use_sessions_spawn=bool(bridge.get("use_sessions_spawn", False)),
-                use_web_fetch=bool(bridge.get("use_web_fetch", False)),
-                use_browser=bool(bridge.get("use_browser", False)),
+                use_cron=bool(bridge.get("use_cron", OpenClawBridgeConfig.use_cron)),
+                use_message=bool(bridge.get("use_message", OpenClawBridgeConfig.use_message)),
+                use_sessions_spawn=bool(
+                    bridge.get("use_sessions_spawn", OpenClawBridgeConfig.use_sessions_spawn)
+                ),
+                use_web_fetch=bool(bridge.get("use_web_fetch", OpenClawBridgeConfig.use_web_fetch)),
+                use_browser=bool(bridge.get("use_browser", OpenClawBridgeConfig.use_browser)),
             ),
             llm=_parse_llm_config(llm),
             models=_parse_models_config(models_data),
             security=SecurityConfig(
                 hitl_required_stages=tuple(
-                    int(s) for s in security.get("hitl_required_stages", (5, 9, 20))
+                    int(s)
+                    for s in security.get(
+                        "hitl_required_stages", SecurityConfig.hitl_required_stages
+                    )
                 ),
                 allow_publish_without_approval=bool(
-                    security.get("allow_publish_without_approval", False)
+                    security.get(
+                        "allow_publish_without_approval",
+                        SecurityConfig.allow_publish_without_approval,
+                    )
                 ),
-                redact_sensitive_logs=bool(security.get("redact_sensitive_logs", True)),
-                cross_model_verification=bool(security.get("cross_model_verification", False)),
+                redact_sensitive_logs=bool(
+                    security.get("redact_sensitive_logs", SecurityConfig.redact_sensitive_logs)
+                ),
+                cross_model_verification=bool(
+                    security.get(
+                        "cross_model_verification", SecurityConfig.cross_model_verification
+                    )
+                ),
                 cross_model_consent_granted=bool(
-                    security.get("cross_model_consent_granted", False)
+                    security.get(
+                        "cross_model_consent_granted", SecurityConfig.cross_model_consent_granted
+                    )
                 ),
-                cross_model_max_usd_per_run=float(security.get("cross_model_max_usd_per_run", 0.0)),
+                cross_model_max_usd_per_run=float(
+                    security.get(
+                        "cross_model_max_usd_per_run", SecurityConfig.cross_model_max_usd_per_run
+                    )
+                ),
             ),
             integrity=IntegrityConfig(
                 # Blank validates as the default, so it must load as it too.
-                mode=str(integrity.get("mode") or "").strip() or "draft",
-                retraction_ack=tuple(integrity.get("retraction_ack", ())),
+                mode=str(integrity.get("mode") or "").strip() or IntegrityConfig.mode,
+                retraction_ack=tuple(
+                    integrity.get("retraction_ack", IntegrityConfig.retraction_ack)
+                ),
             ),
             experiment=_parse_experiment_config(experiment),
             export=ExportConfig(
-                target_conference=export.get("target_conference", "neurips_2025"),
-                authors=export.get("authors", "Anonymous"),
-                bib_file=export.get("bib_file", "references"),
+                target_conference=export.get("target_conference", ExportConfig.target_conference),
+                authors=export.get("authors", ExportConfig.authors),
+                bib_file=export.get("bib_file", ExportConfig.bib_file),
                 formats=export.get("formats", ["latex", "markdown", "pdf"]),
-                output_dir=export.get("output_dir", "output"),
-                template=export.get("template", "article"),
+                output_dir=export.get("output_dir", ExportConfig.output_dir),
+                template=export.get("template", ExportConfig.template),
             ),
             prompts=PromptsConfig(
-                custom_file=prompts.get("custom_file", ""),
+                custom_file=prompts.get("custom_file", PromptsConfig.custom_file),
             ),
             web_search=WebSearchConfig(
-                enabled=bool(web_search.get("enabled", True)),
-                tavily_api_key=str(web_search.get("tavily_api_key", "")),
-                tavily_api_key_env=str(web_search.get("tavily_api_key_env", "TAVILY_API_KEY")),
-                enable_scholar=bool(web_search.get("enable_scholar", True)),
-                enable_crawling=bool(web_search.get("enable_crawling", True)),
-                enable_pdf_extraction=bool(web_search.get("enable_pdf_extraction", True)),
-                max_web_results=int(web_search.get("max_web_results", 10)),
-                max_scholar_results=int(web_search.get("max_scholar_results", 10)),
-                max_crawl_urls=int(web_search.get("max_crawl_urls", 5)),
+                enabled=bool(web_search.get("enabled", WebSearchConfig.enabled)),
+                tavily_api_key=str(
+                    web_search.get("tavily_api_key", WebSearchConfig.tavily_api_key)
+                ),
+                tavily_api_key_env=str(
+                    web_search.get("tavily_api_key_env", WebSearchConfig.tavily_api_key_env)
+                ),
+                enable_scholar=bool(
+                    web_search.get("enable_scholar", WebSearchConfig.enable_scholar)
+                ),
+                enable_crawling=bool(
+                    web_search.get("enable_crawling", WebSearchConfig.enable_crawling)
+                ),
+                enable_pdf_extraction=bool(
+                    web_search.get("enable_pdf_extraction", WebSearchConfig.enable_pdf_extraction)
+                ),
+                max_web_results=int(
+                    web_search.get("max_web_results", WebSearchConfig.max_web_results)
+                ),
+                max_scholar_results=int(
+                    web_search.get("max_scholar_results", WebSearchConfig.max_scholar_results)
+                ),
+                max_crawl_urls=int(
+                    web_search.get("max_crawl_urls", WebSearchConfig.max_crawl_urls)
+                ),
             ),
             perplexity=PerplexityConfig(
-                enabled=bool(perplexity.get("enabled", True)),
-                api_key_env=str(perplexity.get("api_key_env", "PERPLEXITY_API_KEY")),
+                enabled=bool(perplexity.get("enabled", PerplexityConfig.enabled)),
+                api_key_env=str(perplexity.get("api_key_env", PerplexityConfig.api_key_env)),
                 domain_filter=tuple(perplexity.get("domain_filter") or ()),
-                recency_filter=str(perplexity.get("recency_filter", "")),
-                literature_min_candidates=int(perplexity.get("literature_min_candidates", 10)),
+                recency_filter=str(
+                    perplexity.get("recency_filter", PerplexityConfig.recency_filter)
+                ),
+                literature_min_candidates=int(
+                    perplexity.get(
+                        "literature_min_candidates", PerplexityConfig.literature_min_candidates
+                    )
+                ),
                 literature_min_failed_sources=int(
-                    perplexity.get("literature_min_failed_sources", 2)
+                    perplexity.get(
+                        "literature_min_failed_sources",
+                        PerplexityConfig.literature_min_failed_sources,
+                    )
                 ),
             ),
             metaclaw_bridge=_parse_metaclaw_bridge_config(metaclaw),
@@ -1396,7 +1459,7 @@ def validate_config(
             errors.append("security.hitl_required_stages must be a list")
         else:
             for stage in hitl_required_stages:
-                if not isinstance(stage, int) or not 1 <= stage <= 23:
+                if not isinstance(stage, int) or not 1 <= stage <= STAGE_COUNT:
                     errors.append(f"Invalid security.hitl_required_stages entry: {stage}")
 
     loop_personas = _get_by_path(data, "writing.refinement.loop_personas")
@@ -1542,31 +1605,33 @@ def _parse_llm_config(data: dict[str, Any]) -> LlmConfig:
     acp_data = data.get("acp") or {}
     return LlmConfig(
         provider=data.get("provider", "openai-compatible"),
-        base_url=data.get("base_url", ""),
-        wire_api=data.get("wire_api", "chat_completions"),
-        api_key_env=data.get("api_key_env", ""),
-        api_key=data.get("api_key", ""),
-        primary_model=data.get("primary_model", ""),
+        base_url=data.get("base_url", LlmConfig.base_url),
+        wire_api=data.get("wire_api", LlmConfig.wire_api),
+        api_key_env=data.get("api_key_env", LlmConfig.api_key_env),
+        api_key=data.get("api_key", LlmConfig.api_key),
+        primary_model=data.get("primary_model", LlmConfig.primary_model),
         fallback_models=tuple(data.get("fallback_models") or ()),
         # P1 FIX: Multi-provider failover
         fallback_providers=tuple(data.get("fallback_providers") or ()),
         fallback_provider_models=tuple(
             (str(k), str(v)) for k, v in (data.get("fallback_provider_models") or {}).items()
         ),
-        max_retries=_safe_int(data.get("max_retries"), 3),
-        max_cost_usd=_safe_float(data.get("max_cost_usd"), 0.0),
+        max_retries=_safe_int(data.get("max_retries"), LlmConfig.max_retries),
+        max_cost_usd=_safe_float(data.get("max_cost_usd"), LlmConfig.max_cost_usd),
         provider_routing_order=tuple(data.get("provider_routing_order") or ()),
-        provider_routing_allow_fallbacks=bool(data.get("provider_routing_allow_fallbacks", True)),
-        batch_review_enabled=bool(data.get("batch_review_enabled", False)),
-        s2_api_key=data.get("s2_api_key", ""),
-        notes=data.get("notes", ""),
+        provider_routing_allow_fallbacks=bool(
+            data.get("provider_routing_allow_fallbacks", LlmConfig.provider_routing_allow_fallbacks)
+        ),
+        batch_review_enabled=bool(data.get("batch_review_enabled", LlmConfig.batch_review_enabled)),
+        s2_api_key=data.get("s2_api_key", LlmConfig.s2_api_key),
+        notes=data.get("notes", LlmConfig.notes),
         acp=AcpConfig(
-            agent=acp_data.get("agent", "claude"),
-            cwd=acp_data.get("cwd", "."),
-            acpx_command=acp_data.get("acpx_command", ""),
-            session_name=acp_data.get("session_name", "berb"),
-            timeout_sec=int(acp_data.get("timeout_sec", 1800)),
-            permission_mode=str(acp_data.get("permission_mode") or "approve-reads"),
+            agent=acp_data.get("agent", AcpConfig.agent),
+            cwd=acp_data.get("cwd", AcpConfig.cwd),
+            acpx_command=acp_data.get("acpx_command", AcpConfig.acpx_command),
+            session_name=acp_data.get("session_name", AcpConfig.session_name),
+            timeout_sec=int(acp_data.get("timeout_sec", AcpConfig.timeout_sec)),
+            permission_mode=str(acp_data.get("permission_mode") or AcpConfig.permission_mode),
         ),
     )
 
@@ -1577,72 +1642,103 @@ def _parse_experiment_config(data: dict[str, Any]) -> ExperimentConfig:
     ssh_data = data.get("ssh_remote") or {}
     colab_data = data.get("colab_drive") or {}
     return ExperimentConfig(
-        mode=data.get("mode", "simulated"),
-        time_budget_sec=_safe_int(data.get("time_budget_sec"), 300),
-        max_iterations=_safe_int(data.get("max_iterations"), 10),
-        max_refine_duration_sec=_safe_int(data.get("max_refine_duration_sec"), 0),
-        metric_key=data.get("metric_key", "primary_metric"),
-        metric_direction=data.get("metric_direction", "minimize"),
-        keep_threshold=_safe_float(data.get("keep_threshold"), 0.0),
+        mode=data.get("mode", ExperimentConfig.mode),
+        time_budget_sec=_safe_int(data.get("time_budget_sec"), ExperimentConfig.time_budget_sec),
+        max_iterations=_safe_int(data.get("max_iterations"), ExperimentConfig.max_iterations),
+        max_refine_duration_sec=_safe_int(
+            data.get("max_refine_duration_sec"), ExperimentConfig.max_refine_duration_sec
+        ),
+        metric_key=data.get("metric_key", ExperimentConfig.metric_key),
+        metric_direction=data.get("metric_direction", ExperimentConfig.metric_direction),
+        keep_threshold=_safe_float(data.get("keep_threshold"), ExperimentConfig.keep_threshold),
         sandbox=SandboxConfig(
-            python_path=sandbox_data.get("python_path", DEFAULT_PYTHON_PATH),
-            gpu_required=bool(sandbox_data.get("gpu_required", False)),
+            python_path=sandbox_data.get("python_path", SandboxConfig.python_path),
+            gpu_required=bool(sandbox_data.get("gpu_required", SandboxConfig.gpu_required)),
             import_policy=sandbox_data.get("import_policy", SandboxConfig.import_policy),
             allowed_imports=tuple(
                 sandbox_data.get("allowed_imports", SandboxConfig.allowed_imports)
             ),
             julia_packages=tuple(sandbox_data.get("julia_packages") or ()),
             julia_validation_tolerance=_safe_float(
-                sandbox_data.get("julia_validation_tolerance"), 0.05
+                sandbox_data.get("julia_validation_tolerance"),
+                SandboxConfig.julia_validation_tolerance,
             ),
             julia_validation_timeout_sec=_safe_int(
-                sandbox_data.get("julia_validation_timeout_sec"), 300
+                sandbox_data.get("julia_validation_timeout_sec"),
+                SandboxConfig.julia_validation_timeout_sec,
             ),
-            max_memory_mb=_safe_int(sandbox_data.get("max_memory_mb"), 4096),
+            max_memory_mb=_safe_int(sandbox_data.get("max_memory_mb"), SandboxConfig.max_memory_mb),
         ),
         docker=DockerSandboxConfig(
-            image=docker_data.get("image", "berb/experiment:latest"),
-            gpu_enabled=bool(docker_data.get("gpu_enabled", True)),
-            gpu_device_ids=tuple(int(g) for g in docker_data.get("gpu_device_ids", ())),
-            memory_limit_mb=_safe_int(docker_data.get("memory_limit_mb"), 8192),
-            network_policy=_validate_network_policy(
-                docker_data.get("network_policy", "setup_only"),
+            image=docker_data.get("image", DockerSandboxConfig.image),
+            gpu_enabled=bool(docker_data.get("gpu_enabled", DockerSandboxConfig.gpu_enabled)),
+            gpu_device_ids=tuple(
+                int(g)
+                for g in docker_data.get("gpu_device_ids", DockerSandboxConfig.gpu_device_ids)
             ),
-            pip_pre_install=tuple(docker_data.get("pip_pre_install", ())),
-            auto_install_deps=bool(docker_data.get("auto_install_deps", True)),
-            shm_size_mb=_safe_int(docker_data.get("shm_size_mb"), 2048),
-            container_python=docker_data.get("container_python", "/usr/bin/python3"),
-            keep_containers=bool(docker_data.get("keep_containers", False)),
+            memory_limit_mb=_safe_int(
+                docker_data.get("memory_limit_mb"), DockerSandboxConfig.memory_limit_mb
+            ),
+            network_policy=_validate_network_policy(
+                docker_data.get("network_policy", DockerSandboxConfig.network_policy),
+            ),
+            pip_pre_install=tuple(
+                docker_data.get("pip_pre_install", DockerSandboxConfig.pip_pre_install)
+            ),
+            auto_install_deps=bool(
+                docker_data.get("auto_install_deps", DockerSandboxConfig.auto_install_deps)
+            ),
+            shm_size_mb=_safe_int(docker_data.get("shm_size_mb"), DockerSandboxConfig.shm_size_mb),
+            container_python=docker_data.get(
+                "container_python", DockerSandboxConfig.container_python
+            ),
+            keep_containers=bool(
+                docker_data.get("keep_containers", DockerSandboxConfig.keep_containers)
+            ),
             # P0 FIX: Automatic fallback to sandbox
-            fallback_to_sandbox=bool(docker_data.get("fallback_to_sandbox", True)),
+            fallback_to_sandbox=bool(
+                docker_data.get("fallback_to_sandbox", DockerSandboxConfig.fallback_to_sandbox)
+            ),
         ),
         ssh_remote=SshRemoteConfig(
-            host=ssh_data.get("host", ""),
-            user=ssh_data.get("user", ""),
-            port=_safe_int(ssh_data.get("port"), 22),
-            key_path=ssh_data.get("key_path", ""),
-            gpu_ids=tuple(int(g) for g in ssh_data.get("gpu_ids", ())),
-            remote_workdir=ssh_data.get("remote_workdir", "/tmp/berb_experiments"),
-            remote_python=ssh_data.get("remote_python", "python3"),
+            host=ssh_data.get("host", SshRemoteConfig.host),
+            user=ssh_data.get("user", SshRemoteConfig.user),
+            port=_safe_int(ssh_data.get("port"), SshRemoteConfig.port),
+            key_path=ssh_data.get("key_path", SshRemoteConfig.key_path),
+            gpu_ids=tuple(int(g) for g in ssh_data.get("gpu_ids", SshRemoteConfig.gpu_ids)),
+            remote_workdir=ssh_data.get("remote_workdir", SshRemoteConfig.remote_workdir),
+            remote_python=ssh_data.get("remote_python", SshRemoteConfig.remote_python),
             setup_commands=tuple(ssh_data.get("setup_commands") or ()),
-            use_docker=bool(ssh_data.get("use_docker", False)),
-            docker_image=ssh_data.get("docker_image", "berb/experiment:latest"),
+            use_docker=bool(ssh_data.get("use_docker", SshRemoteConfig.use_docker)),
+            docker_image=ssh_data.get("docker_image", SshRemoteConfig.docker_image),
             docker_network_policy=_validate_network_policy(
                 ssh_data.get("docker_network_policy"), default="none"
             ),
-            docker_memory_limit_mb=_safe_int(ssh_data.get("docker_memory_limit_mb"), 8192),
-            docker_shm_size_mb=_safe_int(ssh_data.get("docker_shm_size_mb"), 2048),
-            timeout_sec=_safe_int(ssh_data.get("timeout_sec"), 600),
-            scp_timeout_sec=_safe_int(ssh_data.get("scp_timeout_sec"), 300),
-            setup_timeout_sec=_safe_int(ssh_data.get("setup_timeout_sec"), 300),
+            docker_memory_limit_mb=_safe_int(
+                ssh_data.get("docker_memory_limit_mb"), SshRemoteConfig.docker_memory_limit_mb
+            ),
+            docker_shm_size_mb=_safe_int(
+                ssh_data.get("docker_shm_size_mb"), SshRemoteConfig.docker_shm_size_mb
+            ),
+            timeout_sec=_safe_int(ssh_data.get("timeout_sec"), SshRemoteConfig.timeout_sec),
+            scp_timeout_sec=_safe_int(
+                ssh_data.get("scp_timeout_sec"), SshRemoteConfig.scp_timeout_sec
+            ),
+            setup_timeout_sec=_safe_int(
+                ssh_data.get("setup_timeout_sec"), SshRemoteConfig.setup_timeout_sec
+            ),
             # P1 FIX: SSH host key verification
-            strict_host_key_checking=ssh_data.get("strict_host_key_checking", "accept-new"),
+            strict_host_key_checking=ssh_data.get(
+                "strict_host_key_checking", SshRemoteConfig.strict_host_key_checking
+            ),
         ),
         colab_drive=ColabDriveConfig(
-            drive_root=colab_data.get("drive_root", ""),
-            poll_interval_sec=_safe_int(colab_data.get("poll_interval_sec"), 30),
-            timeout_sec=_safe_int(colab_data.get("timeout_sec"), 3600),
-            setup_script=colab_data.get("setup_script", ""),
+            drive_root=colab_data.get("drive_root", ColabDriveConfig.drive_root),
+            poll_interval_sec=_safe_int(
+                colab_data.get("poll_interval_sec"), ColabDriveConfig.poll_interval_sec
+            ),
+            timeout_sec=_safe_int(colab_data.get("timeout_sec"), ColabDriveConfig.timeout_sec),
+            setup_script=colab_data.get("setup_script", ColabDriveConfig.setup_script),
         ),
         code_agent=_parse_code_agent_config(data.get("code_agent") or {}),
         opencode=_parse_opencode_config(data.get("opencode") or {}),
@@ -1658,16 +1754,24 @@ def _parse_search_config(data: dict[str, Any]) -> ExperimentSearchConfig:
     if not data:
         return ExperimentSearchConfig()
     return ExperimentSearchConfig(
-        enabled=bool(data.get("enabled", False)),
-        num_workers=_safe_int(data.get("num_workers"), 3),
-        num_roots=_safe_int(data.get("num_roots"), 3),
-        max_nodes=_safe_int(data.get("max_nodes"), 12),
-        max_depth=_safe_int(data.get("max_depth"), 3),
-        debug_probability=_safe_float(data.get("debug_probability"), 0.5),
-        max_debug_depth=_safe_int(data.get("max_debug_depth"), 3),
-        eval_timeout_sec=_safe_int(data.get("eval_timeout_sec"), 300),
-        budget_usd=_safe_float(data.get("budget_usd"), 5.0),
-        budget_wallclock_sec=_safe_int(data.get("budget_wallclock_sec"), 3600),
+        enabled=bool(data.get("enabled", ExperimentSearchConfig.enabled)),
+        num_workers=_safe_int(data.get("num_workers"), ExperimentSearchConfig.num_workers),
+        num_roots=_safe_int(data.get("num_roots"), ExperimentSearchConfig.num_roots),
+        max_nodes=_safe_int(data.get("max_nodes"), ExperimentSearchConfig.max_nodes),
+        max_depth=_safe_int(data.get("max_depth"), ExperimentSearchConfig.max_depth),
+        debug_probability=_safe_float(
+            data.get("debug_probability"), ExperimentSearchConfig.debug_probability
+        ),
+        max_debug_depth=_safe_int(
+            data.get("max_debug_depth"), ExperimentSearchConfig.max_debug_depth
+        ),
+        eval_timeout_sec=_safe_int(
+            data.get("eval_timeout_sec"), ExperimentSearchConfig.eval_timeout_sec
+        ),
+        budget_usd=_safe_float(data.get("budget_usd"), ExperimentSearchConfig.budget_usd),
+        budget_wallclock_sec=_safe_int(
+            data.get("budget_wallclock_sec"), ExperimentSearchConfig.budget_wallclock_sec
+        ),
     )
 
 
@@ -1675,17 +1779,23 @@ def _parse_benchmark_agent_config(data: dict[str, Any]) -> BenchmarkAgentConfig:
     if not data:
         return BenchmarkAgentConfig()
     return BenchmarkAgentConfig(
-        enabled=bool(data.get("enabled", True)),
-        enable_hf_search=bool(data.get("enable_hf_search", True)),
-        max_hf_results=_safe_int(data.get("max_hf_results"), 10),
-        enable_web_search=bool(data.get("enable_web_search", True)),
-        max_web_results=_safe_int(data.get("max_web_results"), 5),
-        web_search_min_local=_safe_int(data.get("web_search_min_local"), 3),
-        tier_limit=_safe_int(data.get("tier_limit"), 2),
-        min_benchmarks=_safe_int(data.get("min_benchmarks"), 1),
-        min_baselines=_safe_int(data.get("min_baselines"), 2),
-        prefer_cached=bool(data.get("prefer_cached", True)),
-        max_iterations=_safe_int(data.get("max_iterations"), 2),
+        enabled=bool(data.get("enabled", BenchmarkAgentConfig.enabled)),
+        enable_hf_search=bool(data.get("enable_hf_search", BenchmarkAgentConfig.enable_hf_search)),
+        max_hf_results=_safe_int(data.get("max_hf_results"), BenchmarkAgentConfig.max_hf_results),
+        enable_web_search=bool(
+            data.get("enable_web_search", BenchmarkAgentConfig.enable_web_search)
+        ),
+        max_web_results=_safe_int(
+            data.get("max_web_results"), BenchmarkAgentConfig.max_web_results
+        ),
+        web_search_min_local=_safe_int(
+            data.get("web_search_min_local"), BenchmarkAgentConfig.web_search_min_local
+        ),
+        tier_limit=_safe_int(data.get("tier_limit"), BenchmarkAgentConfig.tier_limit),
+        min_benchmarks=_safe_int(data.get("min_benchmarks"), BenchmarkAgentConfig.min_benchmarks),
+        min_baselines=_safe_int(data.get("min_baselines"), BenchmarkAgentConfig.min_baselines),
+        prefer_cached=bool(data.get("prefer_cached", BenchmarkAgentConfig.prefer_cached)),
+        max_iterations=_safe_int(data.get("max_iterations"), BenchmarkAgentConfig.max_iterations),
     )
 
 
@@ -1694,20 +1804,27 @@ def _parse_figure_agent_config(data: dict[str, Any]) -> FigureAgentConfig:
         return FigureAgentConfig()
     use_docker_raw = data.get("use_docker", None)
     return FigureAgentConfig(
-        enabled=bool(data.get("enabled", True)),
-        min_figures=_safe_int(data.get("min_figures"), 3),
-        max_figures=_safe_int(data.get("max_figures"), 8),
-        max_iterations=_safe_int(data.get("max_iterations"), 3),
-        render_timeout_sec=_safe_int(data.get("render_timeout_sec"), 30),
+        enabled=bool(data.get("enabled", FigureAgentConfig.enabled)),
+        min_figures=_safe_int(data.get("min_figures"), FigureAgentConfig.min_figures),
+        max_figures=_safe_int(data.get("max_figures"), FigureAgentConfig.max_figures),
+        max_iterations=_safe_int(data.get("max_iterations"), FigureAgentConfig.max_iterations),
+        render_timeout_sec=_safe_int(
+            data.get("render_timeout_sec"), FigureAgentConfig.render_timeout_sec
+        ),
         use_docker=(None if use_docker_raw is None else bool(use_docker_raw)),
-        docker_image=data.get("docker_image", "berb/experiment:latest"),
-        output_format=data.get("output_format", "python"),
-        gemini_api_key=data.get("gemini_api_key", ""),
+        docker_image=data.get("docker_image", FigureAgentConfig.docker_image),
+        output_format=data.get("output_format", FigureAgentConfig.output_format),
+        gemini_api_key=data.get("gemini_api_key", FigureAgentConfig.gemini_api_key),
         gemini_model=data.get("gemini_model") or _DEFAULT_IMAGE_MODEL,
-        nano_banana_enabled=bool(data.get("nano_banana_enabled", True)),
-        strict_mode=bool(data.get("strict_mode", False)),
-        vision_model=str(data.get("vision_model", "") or ""),
-        dpi=_safe_int(data.get("dpi"), 300),
+        nano_banana_enabled=bool(
+            data.get("nano_banana_enabled", FigureAgentConfig.nano_banana_enabled)
+        ),
+        strict_mode=bool(data.get("strict_mode", FigureAgentConfig.strict_mode)),
+        vision_model=str(
+            data.get("vision_model", FigureAgentConfig.vision_model)
+            or FigureAgentConfig.vision_model
+        ),
+        dpi=_safe_int(data.get("dpi"), FigureAgentConfig.dpi),
     )
 
 
@@ -1715,12 +1832,16 @@ def _parse_experiment_repair_config(data: dict[str, Any]) -> ExperimentRepairCon
     if not data:
         return ExperimentRepairConfig()
     return ExperimentRepairConfig(
-        enabled=bool(data.get("enabled", True)),
-        max_cycles=_safe_int(data.get("max_cycles"), 3),
-        min_completion_rate=_safe_float(data.get("min_completion_rate"), 0.5),
-        min_conditions=_safe_int(data.get("min_conditions"), 2),
-        use_opencode=bool(data.get("use_opencode", True)),
-        timeout_sec_per_cycle=_safe_int(data.get("timeout_sec_per_cycle"), 600),
+        enabled=bool(data.get("enabled", ExperimentRepairConfig.enabled)),
+        max_cycles=_safe_int(data.get("max_cycles"), ExperimentRepairConfig.max_cycles),
+        min_completion_rate=_safe_float(
+            data.get("min_completion_rate"), ExperimentRepairConfig.min_completion_rate
+        ),
+        min_conditions=_safe_int(data.get("min_conditions"), ExperimentRepairConfig.min_conditions),
+        use_opencode=bool(data.get("use_opencode", ExperimentRepairConfig.use_opencode)),
+        timeout_sec_per_cycle=_safe_int(
+            data.get("timeout_sec_per_cycle"), ExperimentRepairConfig.timeout_sec_per_cycle
+        ),
     )
 
 
@@ -1728,27 +1849,47 @@ def _parse_code_agent_config(data: dict[str, Any]) -> CodeAgentConfig:
     if not data:
         return CodeAgentConfig()
     return CodeAgentConfig(
-        enabled=bool(data.get("enabled", True)),
-        architecture_planning=bool(data.get("architecture_planning", True)),
-        sequential_generation=bool(data.get("sequential_generation", True)),
-        hard_validation=bool(data.get("hard_validation", True)),
-        hard_validation_max_repairs=_safe_int(data.get("hard_validation_max_repairs"), 4),
-        exec_fix_max_iterations=_safe_int(data.get("exec_fix_max_iterations"), 3),
-        exec_fix_timeout_sec=_safe_int(data.get("exec_fix_timeout_sec"), 60),
-        tree_search_enabled=bool(data.get("tree_search_enabled", False)),
-        tree_search_candidates=_safe_int(data.get("tree_search_candidates"), 3),
-        tree_search_max_depth=_safe_int(data.get("tree_search_max_depth"), 2),
-        tree_search_eval_timeout_sec=_safe_int(data.get("tree_search_eval_timeout_sec"), 120),
-        review_max_rounds=_safe_int(data.get("review_max_rounds"), 2),
+        enabled=bool(data.get("enabled", CodeAgentConfig.enabled)),
+        architecture_planning=bool(
+            data.get("architecture_planning", CodeAgentConfig.architecture_planning)
+        ),
+        sequential_generation=bool(
+            data.get("sequential_generation", CodeAgentConfig.sequential_generation)
+        ),
+        hard_validation=bool(data.get("hard_validation", CodeAgentConfig.hard_validation)),
+        hard_validation_max_repairs=_safe_int(
+            data.get("hard_validation_max_repairs"), CodeAgentConfig.hard_validation_max_repairs
+        ),
+        exec_fix_max_iterations=_safe_int(
+            data.get("exec_fix_max_iterations"), CodeAgentConfig.exec_fix_max_iterations
+        ),
+        exec_fix_timeout_sec=_safe_int(
+            data.get("exec_fix_timeout_sec"), CodeAgentConfig.exec_fix_timeout_sec
+        ),
+        tree_search_enabled=bool(
+            data.get("tree_search_enabled", CodeAgentConfig.tree_search_enabled)
+        ),
+        tree_search_candidates=_safe_int(
+            data.get("tree_search_candidates"), CodeAgentConfig.tree_search_candidates
+        ),
+        tree_search_max_depth=_safe_int(
+            data.get("tree_search_max_depth"), CodeAgentConfig.tree_search_max_depth
+        ),
+        tree_search_eval_timeout_sec=_safe_int(
+            data.get("tree_search_eval_timeout_sec"), CodeAgentConfig.tree_search_eval_timeout_sec
+        ),
+        review_max_rounds=_safe_int(
+            data.get("review_max_rounds"), CodeAgentConfig.review_max_rounds
+        ),
     )
 
 
 def _parse_orchestrator_config(data: dict[str, Any]) -> OrchestratorConfig:
     default = OrchestratorConfig()
     return OrchestratorConfig(
-        enabled=bool(data.get("enabled", False)),
-        path=str(data.get("path") or ""),
-        python=str(data.get("python") or ""),
+        enabled=bool(data.get("enabled", OrchestratorConfig.enabled)),
+        path=str(data.get("path") or OrchestratorConfig.path),
+        python=str(data.get("python") or OrchestratorConfig.python),
         api_key_env=str(data.get("api_key_env") or default.api_key_env),
         budget_usd=_safe_float(data.get("budget_usd"), default.budget_usd),
         timeout_sec=_safe_int(data.get("timeout_sec"), default.timeout_sec),
@@ -1759,13 +1900,15 @@ def _parse_opencode_config(data: dict[str, Any]) -> OpenCodeConfig:
     if not data:
         return OpenCodeConfig()
     return OpenCodeConfig(
-        enabled=bool(data.get("enabled", True)),
-        auto=bool(data.get("auto", True)),
-        complexity_threshold=_safe_float(data.get("complexity_threshold"), 0.2),
-        model=str(data.get("model", "")),
-        timeout_sec=_safe_int(data.get("timeout_sec"), 600),
-        max_retries=_safe_int(data.get("max_retries"), 1),
-        workspace_cleanup=bool(data.get("workspace_cleanup", True)),
+        enabled=bool(data.get("enabled", OpenCodeConfig.enabled)),
+        auto=bool(data.get("auto", OpenCodeConfig.auto)),
+        complexity_threshold=_safe_float(
+            data.get("complexity_threshold"), OpenCodeConfig.complexity_threshold
+        ),
+        model=str(data.get("model", OpenCodeConfig.model)),
+        timeout_sec=_safe_int(data.get("timeout_sec"), OpenCodeConfig.timeout_sec),
+        max_retries=_safe_int(data.get("max_retries"), OpenCodeConfig.max_retries),
+        workspace_cleanup=bool(data.get("workspace_cleanup", OpenCodeConfig.workspace_cleanup)),
     )
 
 
@@ -1773,25 +1916,29 @@ def _parse_metaclaw_bridge_config(data: dict[str, Any]) -> MetaClawBridgeConfig:
     prm_data = data.get("prm") or {}
     l2s_data = data.get("lesson_to_skill") or {}
     return MetaClawBridgeConfig(
-        enabled=bool(data.get("enabled", False)),
-        proxy_url=data.get("proxy_url", "http://localhost:30000"),
-        skills_dir=data.get("skills_dir", "~/.metaclaw/skills"),
-        fallback_url=data.get("fallback_url", ""),
-        fallback_api_key=data.get("fallback_api_key", ""),
+        enabled=bool(data.get("enabled", MetaClawBridgeConfig.enabled)),
+        proxy_url=data.get("proxy_url", MetaClawBridgeConfig.proxy_url),
+        skills_dir=data.get("skills_dir", MetaClawBridgeConfig.skills_dir),
+        fallback_url=data.get("fallback_url", MetaClawBridgeConfig.fallback_url),
+        fallback_api_key=data.get("fallback_api_key", MetaClawBridgeConfig.fallback_api_key),
         prm=MetaClawPRMConfig(
-            enabled=bool(prm_data.get("enabled", False)),
-            api_base=prm_data.get("api_base", ""),
-            api_key_env=prm_data.get("api_key_env", ""),
-            api_key=prm_data.get("api_key", ""),
-            model=prm_data.get("model", "gpt-5.4"),
-            votes=_safe_int(prm_data.get("votes"), 3),
-            temperature=_safe_float(prm_data.get("temperature"), 0.6),
-            gate_stages=tuple(int(s) for s in prm_data.get("gate_stages", (5, 9, 15, 20))),
+            enabled=bool(prm_data.get("enabled", MetaClawPRMConfig.enabled)),
+            api_base=prm_data.get("api_base", MetaClawPRMConfig.api_base),
+            api_key_env=prm_data.get("api_key_env", MetaClawPRMConfig.api_key_env),
+            api_key=prm_data.get("api_key", MetaClawPRMConfig.api_key),
+            model=prm_data.get("model", MetaClawPRMConfig.model),
+            votes=_safe_int(prm_data.get("votes"), MetaClawPRMConfig.votes),
+            temperature=_safe_float(prm_data.get("temperature"), MetaClawPRMConfig.temperature),
+            gate_stages=tuple(
+                int(s) for s in prm_data.get("gate_stages", MetaClawPRMConfig.gate_stages)
+            ),
         ),
         lesson_to_skill=MetaClawLessonToSkillConfig(
-            enabled=bool(l2s_data.get("enabled", True)),
-            min_severity=l2s_data.get("min_severity", "warning"),
-            max_skills_per_run=_safe_int(l2s_data.get("max_skills_per_run"), 3),
+            enabled=bool(l2s_data.get("enabled", MetaClawLessonToSkillConfig.enabled)),
+            min_severity=l2s_data.get("min_severity", MetaClawLessonToSkillConfig.min_severity),
+            max_skills_per_run=_safe_int(
+                l2s_data.get("max_skills_per_run"), MetaClawLessonToSkillConfig.max_skills_per_run
+            ),
         ),
     )
 
@@ -1799,14 +1946,20 @@ def _parse_metaclaw_bridge_config(data: dict[str, Any]) -> MetaClawBridgeConfig:
 def _parse_memory_config(data: dict[str, Any]) -> MemoryConfig:
     if not data:
         return MemoryConfig()
-    stages = data.get("inject_at_stages", (1, 9, 10, 17))
+    stages = data.get("inject_at_stages", MemoryConfig.inject_at_stages)
     return MemoryConfig(
-        enabled=bool(data.get("enabled", True)),
-        store_dir=str(data.get("store_dir", ".berb/memory")),
-        embedding_model=str(data.get("embedding_model", "text-embedding-3-small")),
-        max_entries_per_category=int(data.get("max_entries_per_category", 500)),
-        decay_half_life_days=int(data.get("decay_half_life_days", 90)),
-        confidence_threshold=float(data.get("confidence_threshold", 0.3)),
+        enabled=bool(data.get("enabled", MemoryConfig.enabled)),
+        store_dir=str(data.get("store_dir", MemoryConfig.store_dir)),
+        embedding_model=str(data.get("embedding_model", MemoryConfig.embedding_model)),
+        max_entries_per_category=int(
+            data.get("max_entries_per_category", MemoryConfig.max_entries_per_category)
+        ),
+        decay_half_life_days=int(
+            data.get("decay_half_life_days", MemoryConfig.decay_half_life_days)
+        ),
+        confidence_threshold=float(
+            data.get("confidence_threshold", MemoryConfig.confidence_threshold)
+        ),
         inject_at_stages=tuple(int(s) for s in stages),
     )
 
@@ -1815,13 +1968,15 @@ def _parse_skills_config(data: dict[str, Any]) -> SkillsConfig:
     if not data:
         return SkillsConfig()
     return SkillsConfig(
-        enabled=bool(data.get("enabled", True)),
-        builtin_dir=str(data.get("builtin_dir", "")),
+        enabled=bool(data.get("enabled", SkillsConfig.enabled)),
+        builtin_dir=str(data.get("builtin_dir", SkillsConfig.builtin_dir)),
         custom_dirs=tuple(str(d) for d in (data.get("custom_dirs") or ())),
         external_dirs=tuple(str(d) for d in (data.get("external_dirs") or ())),
-        auto_match=bool(data.get("auto_match", True)),
-        max_skills_per_stage=int(data.get("max_skills_per_stage", 3)),
-        fallback_matching=bool(data.get("fallback_matching", True)),
+        auto_match=bool(data.get("auto_match", SkillsConfig.auto_match)),
+        max_skills_per_stage=int(
+            data.get("max_skills_per_stage", SkillsConfig.max_skills_per_stage)
+        ),
+        fallback_matching=bool(data.get("fallback_matching", SkillsConfig.fallback_matching)),
     )
 
 
@@ -1829,10 +1984,10 @@ def _parse_knowledge_graph_config(data: dict[str, Any]) -> KnowledgeGraphConfig:
     if not data:
         return KnowledgeGraphConfig()
     return KnowledgeGraphConfig(
-        enabled=bool(data.get("enabled", False)),
-        store_path=str(data.get("store_path", ".berb/knowledge_graph")),
-        max_entities=int(data.get("max_entities", 10000)),
-        auto_update=bool(data.get("auto_update", True)),
+        enabled=bool(data.get("enabled", KnowledgeGraphConfig.enabled)),
+        store_path=str(data.get("store_path", KnowledgeGraphConfig.store_path)),
+        max_entities=int(data.get("max_entities", KnowledgeGraphConfig.max_entities)),
+        auto_update=bool(data.get("auto_update", KnowledgeGraphConfig.auto_update)),
     )
 
 
@@ -1840,10 +1995,10 @@ def _parse_multi_project_config(data: dict[str, Any]) -> MultiProjectConfig:
     if not data:
         return MultiProjectConfig()
     return MultiProjectConfig(
-        enabled=bool(data.get("enabled", False)),
-        projects_dir=data.get("projects_dir", ".berb/projects"),
-        max_concurrent=int(data.get("max_concurrent", 2)),
-        shared_knowledge=bool(data.get("shared_knowledge", True)),
+        enabled=bool(data.get("enabled", MultiProjectConfig.enabled)),
+        projects_dir=data.get("projects_dir", MultiProjectConfig.projects_dir),
+        max_concurrent=int(data.get("max_concurrent", MultiProjectConfig.max_concurrent)),
+        shared_knowledge=bool(data.get("shared_knowledge", MultiProjectConfig.shared_knowledge)),
     )
 
 
@@ -1853,24 +2008,26 @@ def _parse_servers_config(data: dict[str, Any]) -> ServersConfig:
     raw_servers = data.get("servers") or ()
     servers = tuple(
         ServerEntryConfig(
-            name=s.get("name", ""),
-            host=s.get("host", ""),
-            server_type=s.get("server_type", "ssh"),
-            gpu=s.get("gpu", ""),
-            vram_gb=int(s.get("vram_gb", 0)),
-            priority=int(s.get("priority", 1)),
-            cost_per_hour=float(s.get("cost_per_hour", 0.0)),
-            scheduler=s.get("scheduler", ""),
-            cloud_provider=s.get("cloud_provider", ""),
+            name=s.get("name", ServerEntryConfig.name),
+            host=s.get("host", ServerEntryConfig.host),
+            server_type=s.get("server_type", ServerEntryConfig.server_type),
+            gpu=s.get("gpu", ServerEntryConfig.gpu),
+            vram_gb=int(s.get("vram_gb", ServerEntryConfig.vram_gb)),
+            priority=int(s.get("priority", ServerEntryConfig.priority)),
+            cost_per_hour=float(s.get("cost_per_hour", ServerEntryConfig.cost_per_hour)),
+            scheduler=s.get("scheduler", ServerEntryConfig.scheduler),
+            cloud_provider=s.get("cloud_provider", ServerEntryConfig.cloud_provider),
         )
         for s in raw_servers
     )
     return ServersConfig(
-        enabled=bool(data.get("enabled", False)),
+        enabled=bool(data.get("enabled", ServersConfig.enabled)),
         servers=servers,
-        prefer_free=bool(data.get("prefer_free", True)),
-        failover=bool(data.get("failover", True)),
-        monitor_interval_sec=int(data.get("monitor_interval_sec", 60)),
+        prefer_free=bool(data.get("prefer_free", ServersConfig.prefer_free)),
+        failover=bool(data.get("failover", ServersConfig.failover)),
+        monitor_interval_sec=int(
+            data.get("monitor_interval_sec", ServersConfig.monitor_interval_sec)
+        ),
     )
 
 
@@ -1878,9 +2035,9 @@ def _parse_mcp_config(data: dict[str, Any]) -> MCPIntegrationConfig:
     if not data:
         return MCPIntegrationConfig()
     return MCPIntegrationConfig(
-        server_enabled=bool(data.get("server_enabled", False)),
-        server_port=int(data.get("server_port", 3000)),
-        server_transport=data.get("server_transport", "stdio"),
+        server_enabled=bool(data.get("server_enabled", MCPIntegrationConfig.server_enabled)),
+        server_port=int(data.get("server_port", MCPIntegrationConfig.server_port)),
+        server_transport=data.get("server_transport", MCPIntegrationConfig.server_transport),
         external_servers=tuple(data.get("external_servers") or ()),
     )
 
@@ -1889,12 +2046,12 @@ def _parse_overleaf_config(data: dict[str, Any]) -> OverleafConfig:
     if not data:
         return OverleafConfig()
     return OverleafConfig(
-        enabled=bool(data.get("enabled", False)),
-        git_url=data.get("git_url", ""),
-        branch=data.get("branch", "main"),
-        auto_push=bool(data.get("auto_push", True)),
-        auto_pull=bool(data.get("auto_pull", False)),
-        poll_interval_sec=int(data.get("poll_interval_sec", 300)),
+        enabled=bool(data.get("enabled", OverleafConfig.enabled)),
+        git_url=data.get("git_url", OverleafConfig.git_url),
+        branch=data.get("branch", OverleafConfig.branch),
+        auto_push=bool(data.get("auto_push", OverleafConfig.auto_push)),
+        auto_pull=bool(data.get("auto_pull", OverleafConfig.auto_pull)),
+        poll_interval_sec=int(data.get("poll_interval_sec", OverleafConfig.poll_interval_sec)),
     )
 
 
@@ -1909,15 +2066,15 @@ def _parse_server_config(data: dict[str, Any]) -> ServerConfig:
     else:
         cors = (str(cors),)
     return ServerConfig(
-        enabled=bool(data.get("enabled", False)),
-        host=data.get("host", "127.0.0.1"),
-        port=int(data.get("port", 8080)),
+        enabled=bool(data.get("enabled", ServerConfig.enabled)),
+        host=data.get("host", ServerConfig.host),
+        port=int(data.get("port", ServerConfig.port)),
         cors_origins=cors,
-        auth_token=data.get("auth_token", ""),
-        insecure=bool(data.get("insecure", False)),
-        voice_enabled=bool(data.get("voice_enabled", False)),
-        whisper_model=data.get("whisper_model", "whisper-1"),
-        whisper_api_url=data.get("whisper_api_url", ""),
+        auth_token=data.get("auth_token", ServerConfig.auth_token),
+        insecure=bool(data.get("insecure", ServerConfig.insecure)),
+        voice_enabled=bool(data.get("voice_enabled", ServerConfig.voice_enabled)),
+        whisper_model=data.get("whisper_model", ServerConfig.whisper_model),
+        whisper_api_url=data.get("whisper_api_url", ServerConfig.whisper_api_url),
     )
 
 
@@ -1925,10 +2082,14 @@ def _parse_dashboard_config(data: dict[str, Any]) -> DashboardConfig:
     if not data:
         return DashboardConfig()
     return DashboardConfig(
-        enabled=bool(data.get("enabled", True)),
-        refresh_interval_sec=int(data.get("refresh_interval_sec", 5)),
-        max_log_lines=int(data.get("max_log_lines", 1000)),
-        browser_notifications=bool(data.get("browser_notifications", True)),
+        enabled=bool(data.get("enabled", DashboardConfig.enabled)),
+        refresh_interval_sec=int(
+            data.get("refresh_interval_sec", DashboardConfig.refresh_interval_sec)
+        ),
+        max_log_lines=int(data.get("max_log_lines", DashboardConfig.max_log_lines)),
+        browser_notifications=bool(
+            data.get("browser_notifications", DashboardConfig.browser_notifications)
+        ),
     )
 
 
@@ -1942,12 +2103,12 @@ def _parse_trends_config(data: dict[str, Any]) -> TrendsConfig:
     if isinstance(domains, list):
         domains = tuple(domains)
     return TrendsConfig(
-        enabled=bool(data.get("enabled", False)),
+        enabled=bool(data.get("enabled", TrendsConfig.enabled)),
         domains=domains,
-        daily_digest=bool(data.get("daily_digest", True)),
-        digest_time=data.get("digest_time", "08:00"),
-        max_papers_per_day=int(data.get("max_papers_per_day", 20)),
-        trend_window_days=int(data.get("trend_window_days", 30)),
+        daily_digest=bool(data.get("daily_digest", TrendsConfig.daily_digest)),
+        digest_time=data.get("digest_time", TrendsConfig.digest_time),
+        max_papers_per_day=int(data.get("max_papers_per_day", TrendsConfig.max_papers_per_day)),
+        trend_window_days=int(data.get("trend_window_days", TrendsConfig.trend_window_days)),
         sources=sources,
     )
 
@@ -1956,26 +2117,32 @@ def _parse_copilot_config(data: dict[str, Any]) -> CoPilotConfig:
     if not data:
         return CoPilotConfig()
     return CoPilotConfig(
-        mode=data.get("mode", "auto-pilot"),
-        pause_at_gates=bool(data.get("pause_at_gates", True)),
-        pause_at_every_stage=bool(data.get("pause_at_every_stage", False)),
-        feedback_timeout_sec=int(data.get("feedback_timeout_sec", 3600)),
-        allow_branching=bool(data.get("allow_branching", True)),
-        max_branches=int(data.get("max_branches", 3)),
+        mode=data.get("mode", CoPilotConfig.mode),
+        pause_at_gates=bool(data.get("pause_at_gates", CoPilotConfig.pause_at_gates)),
+        pause_at_every_stage=bool(
+            data.get("pause_at_every_stage", CoPilotConfig.pause_at_every_stage)
+        ),
+        feedback_timeout_sec=int(
+            data.get("feedback_timeout_sec", CoPilotConfig.feedback_timeout_sec)
+        ),
+        allow_branching=bool(data.get("allow_branching", CoPilotConfig.allow_branching)),
+        max_branches=int(data.get("max_branches", CoPilotConfig.max_branches)),
     )
 
 
 def _parse_quality_assessor_config(data: dict[str, Any]) -> QualityAssessorConfig:
     if not data:
         return QualityAssessorConfig()
-    dimensions = data.get("dimensions", ("novelty", "rigor", "clarity", "impact", "experiments"))
+    dimensions = data.get("dimensions", QualityAssessorConfig.dimensions)
     if isinstance(dimensions, list):
         dimensions = tuple(dimensions)
     return QualityAssessorConfig(
-        enabled=bool(data.get("enabled", True)),
+        enabled=bool(data.get("enabled", QualityAssessorConfig.enabled)),
         dimensions=dimensions,
-        venue_recommendation=bool(data.get("venue_recommendation", True)),
-        score_history=bool(data.get("score_history", True)),
+        venue_recommendation=bool(
+            data.get("venue_recommendation", QualityAssessorConfig.venue_recommendation)
+        ),
+        score_history=bool(data.get("score_history", QualityAssessorConfig.score_history)),
     )
 
 
@@ -1983,13 +2150,17 @@ def _parse_discovery_config(data: dict[str, Any]) -> DiscoveryConfig:
     if not data:
         return DiscoveryConfig()
     return DiscoveryConfig(
-        enabled=bool(data.get("enabled", False)),
-        max_cycles=max(1, _safe_int(data.get("max_cycles"), 3)),
-        width=max(1, _safe_int(data.get("width"), 3)),
-        reflect_every=max(0, _safe_int(data.get("reflect_every"), 2)),
-        budget_usd=_safe_float(data.get("budget_usd"), 0.0),
+        enabled=bool(data.get("enabled", DiscoveryConfig.enabled)),
+        max_cycles=max(1, _safe_int(data.get("max_cycles"), DiscoveryConfig.max_cycles)),
+        width=max(1, _safe_int(data.get("width"), DiscoveryConfig.width)),
+        reflect_every=max(0, _safe_int(data.get("reflect_every"), DiscoveryConfig.reflect_every)),
+        budget_usd=_safe_float(data.get("budget_usd"), DiscoveryConfig.budget_usd),
         min_established_for_convergence=max(
-            1, _safe_int(data.get("min_established_for_convergence"), 3)
+            1,
+            _safe_int(
+                data.get("min_established_for_convergence"),
+                DiscoveryConfig.min_established_for_convergence,
+            ),
         ),
     )
 
@@ -2005,16 +2176,25 @@ def _parse_cascade_config(data: dict[str, Any]) -> LlmCascadeConfig:
         steps.append(
             CascadeStepConfig(
                 model=str(raw["model"]),
-                min_score=_safe_float(raw.get("min_score"), 0.0),
-                max_tokens=(None if max_tokens is None else _safe_int(max_tokens, 0) or None),
-                temperature=_safe_float(raw.get("temperature"), 0.7),
+                min_score=_safe_float(raw.get("min_score"), CascadeStepConfig.min_score),
+                max_tokens=(
+                    None
+                    if max_tokens is None
+                    else _safe_int(max_tokens, 0) or CascadeStepConfig.max_tokens
+                ),
+                temperature=_safe_float(raw.get("temperature"), CascadeStepConfig.temperature),
             )
         )
     return LlmCascadeConfig(
-        enabled=bool(data.get("enabled", False)),
+        enabled=bool(data.get("enabled", LlmCascadeConfig.enabled)),
         steps=tuple(steps),
-        quick_eval_enabled=bool(data.get("quick_eval_enabled", True)),
-        fallback_model=str(data.get("fallback_model", "") or ""),
+        quick_eval_enabled=bool(
+            data.get("quick_eval_enabled", LlmCascadeConfig.quick_eval_enabled)
+        ),
+        fallback_model=str(
+            data.get("fallback_model", LlmCascadeConfig.fallback_model)
+            or LlmCascadeConfig.fallback_model
+        ),
     )
 
 
@@ -2023,7 +2203,7 @@ def _parse_writing_config(data: dict[str, Any]) -> WritingConfig:
         refinement=_parse_refinement_config(data.get("refinement") or {}),
         related_work=_parse_related_work_config(data.get("related_work") or {}),
         outline=OutlineConfig(
-            structured=bool((data.get("outline") or {}).get("structured", False))
+            structured=bool((data.get("outline") or {}).get("structured", OutlineConfig.structured))
         ),
         targeted_citations=_parse_targeted_citation_config(data.get("targeted_citations") or {}),
     )
@@ -2032,7 +2212,7 @@ def _parse_writing_config(data: dict[str, Any]) -> WritingConfig:
 def _parse_targeted_citation_config(tc: dict[str, Any]) -> TargetedCitationConfig:
     d = TargetedCitationConfig()
     return TargetedCitationConfig(
-        enabled=bool(tc.get("enabled", False)),
+        enabled=bool(tc.get("enabled", TargetedCitationConfig.enabled)),
         max_hints=max(1, _safe_int(tc.get("max_hints"), d.max_hints)),
     )
 
@@ -2045,12 +2225,17 @@ def _parse_refinement_config(ref: dict[str, Any]) -> RefinementConfig:
     if isinstance(personas, str):
         personas = (personas,)
     return RefinementConfig(
-        enabled=bool(ref.get("enabled", False)),
+        enabled=bool(ref.get("enabled", RefinementConfig.enabled)),
         max_rounds=max(1, _safe_int(ref.get("max_rounds"), default.max_rounds)),
         epsilon=max(0.0, _safe_float(ref.get("epsilon"), default.epsilon)),
         loop_personas=tuple(str(p) for p in personas),
-        reviewer_model=str(ref.get("reviewer_model", "") or ""),
-        veto_on_dropped_citations=bool(ref.get("veto_on_dropped_citations", True)),
+        reviewer_model=str(
+            ref.get("reviewer_model", RefinementConfig.reviewer_model)
+            or RefinementConfig.reviewer_model
+        ),
+        veto_on_dropped_citations=bool(
+            ref.get("veto_on_dropped_citations", RefinementConfig.veto_on_dropped_citations)
+        ),
     )
 
 
@@ -2059,8 +2244,8 @@ def _parse_related_work_config(rw: dict[str, Any]) -> RelatedWorkConfig:
     if not rw:
         return d
     return RelatedWorkConfig(
-        grounded=bool(rw.get("grounded", False)),
-        coverage=bool(rw.get("coverage", False)),
+        grounded=bool(rw.get("grounded", RelatedWorkConfig.grounded)),
+        coverage=bool(rw.get("coverage", RelatedWorkConfig.coverage)),
         gist_chars=max(50, _safe_int(rw.get("gist_chars"), d.gist_chars)),
         max_digest_refs=max(1, _safe_int(rw.get("max_digest_refs"), d.max_digest_refs)),
         min_shortlist_coverage=min(
@@ -2078,15 +2263,27 @@ def _parse_nadirclaw_config(data: dict[str, Any]) -> NadirClawConfig:
         return NadirClawConfig()
     thresholds = data.get("tier_thresholds") or (0.3, 0.7)
     return NadirClawConfig(
-        enabled=bool(data.get("enabled", False)),
-        simple_model=str(data.get("simple_model", "") or ""),
-        mid_model=str(data.get("mid_model", "") or ""),
-        complex_model=str(data.get("complex_model", "") or ""),
+        enabled=bool(data.get("enabled", NadirClawConfig.enabled)),
+        simple_model=str(
+            data.get("simple_model", NadirClawConfig.simple_model) or NadirClawConfig.simple_model
+        ),
+        mid_model=str(
+            data.get("mid_model", NadirClawConfig.mid_model) or NadirClawConfig.mid_model
+        ),
+        complex_model=str(
+            data.get("complex_model", NadirClawConfig.complex_model)
+            or NadirClawConfig.complex_model
+        ),
         tier_thresholds=(_safe_float(thresholds[0], 0.3), _safe_float(thresholds[1], 0.7)),
-        cache_enabled=bool(data.get("cache_enabled", True)),
-        cache_ttl=max(0, _safe_int(data.get("cache_ttl"), 3600)),
-        cache_max_size=max(1, _safe_int(data.get("cache_max_size"), 1000)),
-        context_optimize_mode=str(data.get("context_optimize_mode", "safe") or "safe"),
+        cache_enabled=bool(data.get("cache_enabled", NadirClawConfig.cache_enabled)),
+        cache_ttl=max(0, _safe_int(data.get("cache_ttl"), NadirClawConfig.cache_ttl)),
+        cache_max_size=max(
+            1, _safe_int(data.get("cache_max_size"), NadirClawConfig.cache_max_size)
+        ),
+        context_optimize_mode=str(
+            data.get("context_optimize_mode", NadirClawConfig.context_optimize_mode)
+            or NadirClawConfig.context_optimize_mode
+        ),
     )
 
 
@@ -2096,14 +2293,14 @@ def _parse_calendar_config(data: dict[str, Any]) -> CalendarConfig:
     venues = data.get("target_venues", ())
     if isinstance(venues, list):
         venues = tuple(venues)
-    reminder = data.get("reminder_days_before", (30, 14, 7, 3, 1))
+    reminder = data.get("reminder_days_before", CalendarConfig.reminder_days_before)
     if isinstance(reminder, list):
         reminder = tuple(reminder)
     return CalendarConfig(
-        enabled=bool(data.get("enabled", False)),
+        enabled=bool(data.get("enabled", CalendarConfig.enabled)),
         target_venues=venues,
         reminder_days_before=reminder,
-        auto_plan=bool(data.get("auto_plan", True)),
+        auto_plan=bool(data.get("auto_plan", CalendarConfig.auto_plan)),
     )
 
 

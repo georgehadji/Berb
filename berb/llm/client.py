@@ -25,6 +25,7 @@ from dataclasses import dataclass, field
 from enum import StrEnum
 from typing import TYPE_CHECKING, Any
 
+from berb.llm import PROVIDER_PRESETS
 from berb.llm.registry import (
     STAGE_TASKS,
     TASK_PROFILES,
@@ -524,8 +525,6 @@ class LLMClient:
 
     @classmethod
     def from_rc_config(cls, rc_config: Any, circuit_breaker_enabled: bool = True) -> LLMClient:
-        from berb.llm import PROVIDER_PRESETS
-
         provider = getattr(rc_config.llm, "provider", "openai")
         preset = PROVIDER_PRESETS.get(provider, {})
         preset_base_url = preset.get("base_url")
@@ -1330,7 +1329,7 @@ def create_client_from_yaml(yaml_path: str | None = None) -> LLMClient:
 
     return LLMClient(
         LLMConfig(
-            base_url=llm_section.get("base_url", "https://api.openai.com/v1"),
+            base_url=llm_section.get("base_url", PROVIDER_PRESETS["openai"]["base_url"]),
             api_key=api_key,
             wire_api=llm_section.get("wire_api", "chat_completions"),
             primary_model=llm_section.get("primary_model") or _default_model(),
@@ -1377,8 +1376,6 @@ class MultiProviderLLMClient:
 
         Reads fallback_providers from config and creates clients for each.
         """
-        from berb.llm import PROVIDER_PRESETS
-
         # Create primary client
         primary_client = LLMClient.from_rc_config(rc_config)
         provider_names = [rc_config.llm.provider]
@@ -1407,7 +1404,7 @@ class MultiProviderLLMClient:
 
             # Try to get API key for fallback provider
             # Convention: FALLBACK_PROVIDER_API_KEY (e.g., DEEPSEEK_API_KEY)
-            env_var = f"{fallback_provider.upper()}_API_KEY"
+            env_var = preset.get("api_key_env") or f"{fallback_provider.upper()}_API_KEY"
             api_key = os.environ.get(env_var, "")
 
             if not api_key:

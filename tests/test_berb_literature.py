@@ -206,9 +206,9 @@ class TestSemanticScholar:
     def test_search_semantic_scholar_mock(self, monkeypatch: pytest.MonkeyPatch) -> None:
         """Mock urllib to return sample S2 response."""
         # Reset S2 circuit breaker (may be tripped from prior test API calls)
-        from berb.literature.semantic_scholar import _reset_circuit_breaker
+        from berb.literature.semantic_scholar import _breaker
 
-        _reset_circuit_breaker()
+        _breaker.reset()
 
         response_bytes = json.dumps(SAMPLE_S2_RESPONSE).encode("utf-8")
 
@@ -228,9 +228,9 @@ class TestSemanticScholar:
 
     def test_search_semantic_scholar_network_error(self, monkeypatch: pytest.MonkeyPatch) -> None:
         """Should return empty list on network error."""
-        from berb.literature.semantic_scholar import _reset_circuit_breaker
+        from berb.literature.semantic_scholar import _breaker
 
-        _reset_circuit_breaker()
+        _breaker.reset()
 
         import urllib.error
 
@@ -310,9 +310,9 @@ class TestArxiv:
             "berb.literature.arxiv_client._get_client",
             lambda: mock_client,
         )
-        from berb.literature.arxiv_client import _reset_circuit_breaker
+        from berb.literature.arxiv_client import _breaker
 
-        _reset_circuit_breaker()
+        _breaker.reset()
 
         papers = search_arxiv("test", limit=10)
         assert len(papers) == 1
@@ -351,9 +351,9 @@ class TestArxiv:
             "berb.literature.arxiv_client._get_client",
             lambda: mock_client,
         )
-        from berb.literature.arxiv_client import _reset_circuit_breaker
+        from berb.literature.arxiv_client import _breaker
 
-        _reset_circuit_breaker()
+        _breaker.reset()
 
         papers = search_arxiv("test", limit=10)
         assert papers == []
@@ -726,9 +726,9 @@ class TestEdgeCases:
 
 class TestArxivCircuitBreaker:
     def setup_method(self) -> None:
-        from berb.literature.arxiv_client import _reset_circuit_breaker
+        from berb.literature.arxiv_client import _breaker
 
-        _reset_circuit_breaker()
+        _breaker.reset()
 
     def test_failure_triggers_circuit_breaker(self) -> None:
         """Three consecutive failures should trip the circuit breaker."""
@@ -736,10 +736,10 @@ class TestArxivCircuitBreaker:
 
         # Simulate 3 consecutive failures
         for _ in range(3):
-            arxiv_client._cb_on_failure()
+            arxiv_client._breaker.record_failure()
 
-        assert arxiv_client._cb_state == arxiv_client._CB_OPEN
-        assert arxiv_client._cb_trip_count == 1
+        assert arxiv_client._breaker.state == "open"
+        assert arxiv_client._breaker.trip_count == 1
 
     def test_breaker_open_skips_requests(self) -> None:
         """When breaker is OPEN, requests should be skipped."""
@@ -747,33 +747,33 @@ class TestArxivCircuitBreaker:
 
         from berb.literature import arxiv_client
 
-        arxiv_client._cb_state = arxiv_client._CB_OPEN
-        arxiv_client._cb_open_since = time_mod.monotonic()
-        arxiv_client._cb_cooldown_sec = 999
+        arxiv_client._breaker.state = "open"
+        arxiv_client._breaker.open_since = time_mod.monotonic()
+        arxiv_client._breaker.cooldown_sec = 999
 
-        assert not arxiv_client._cb_should_allow()
+        assert not arxiv_client._breaker.allows_request()
 
     def test_success_resets_breaker(self) -> None:
         """A successful request should reset the circuit breaker."""
         from berb.literature import arxiv_client
 
-        arxiv_client._cb_state = arxiv_client._CB_HALF_OPEN
-        arxiv_client._cb_consecutive_429s = 2
+        arxiv_client._breaker.state = "half_open"
+        arxiv_client._breaker.failures = 2
 
-        arxiv_client._cb_on_success()
-        assert arxiv_client._cb_state == arxiv_client._CB_CLOSED
-        assert arxiv_client._cb_consecutive_429s == 0
+        arxiv_client._breaker.record_success()
+        assert arxiv_client._breaker.state == "closed"
+        assert arxiv_client._breaker.failures == 0
 
     def test_half_open_probe_failure_doubles_cooldown(self) -> None:
         """Probe failure in HALF_OPEN should double the cooldown."""
         from berb.literature import arxiv_client
 
-        arxiv_client._cb_state = arxiv_client._CB_HALF_OPEN
-        initial_cooldown = arxiv_client._cb_cooldown_sec
+        arxiv_client._breaker.state = "half_open"
+        initial_cooldown = arxiv_client._breaker.cooldown_sec
 
-        arxiv_client._cb_on_failure()
-        assert arxiv_client._cb_state == arxiv_client._CB_OPEN
-        assert arxiv_client._cb_cooldown_sec == min(initial_cooldown * 2, 600)
+        arxiv_client._breaker.record_failure()
+        assert arxiv_client._breaker.state == "open"
+        assert arxiv_client._breaker.cooldown_sec == min(initial_cooldown * 2, 600)
 
     def test_search_with_http_error(self, monkeypatch: pytest.MonkeyPatch) -> None:
         """search_arxiv should return empty list on HTTPError."""
@@ -804,9 +804,9 @@ class TestArxivCircuitBreaker:
             "berb.literature.arxiv_client._get_client",
             lambda: mock_client,
         )
-        from berb.literature.arxiv_client import _reset_circuit_breaker
+        from berb.literature.arxiv_client import _breaker
 
-        _reset_circuit_breaker()
+        _breaker.reset()
 
         papers = search_arxiv("test", limit=5)
         assert papers == []

@@ -17,11 +17,11 @@ Public API
 
 from __future__ import annotations
 
-import json
 import logging
 import os
 
 from berb.literature.models import Author, Paper
+from berb.utils.json_parse import parse_json_object
 
 logger = logging.getLogger(__name__)
 
@@ -49,21 +49,6 @@ Rules:
 - If you found fewer than {limit} real papers, return fewer entries.
 - "year" must be an integer publication year.
 - Do not include any text outside the JSON object."""
-
-
-def _extract_json(text: str) -> dict | None:
-    """Parse a JSON object out of LLM output, tolerating markdown fences."""
-    cleaned = text.strip()
-    if cleaned.startswith("```"):
-        cleaned = cleaned.strip("`")
-        if cleaned.lower().startswith("json"):
-            cleaned = cleaned[4:]
-        cleaned = cleaned.strip()
-    try:
-        result = json.loads(cleaned)
-    except (json.JSONDecodeError, ValueError):
-        return None
-    return result if isinstance(result, dict) else None
 
 
 def _parse_year(value: object) -> int:
@@ -135,7 +120,7 @@ def search_perplexity(
         logger.warning("Perplexity search failed for %r: %s", query, exc)
         return []
 
-    payload = _extract_json(result.content)
+    payload = parse_json_object(result.content)
     if not payload or not isinstance(payload.get("papers"), list):
         logger.warning("Perplexity search returned unparseable content for %r", query)
         return []

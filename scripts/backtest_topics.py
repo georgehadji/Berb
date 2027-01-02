@@ -31,7 +31,6 @@ from berb.literature.models import Paper
 from berb.literature.novelty import (
     NoveltyReport,
     Overlap,
-    _extract_json_object,
     check_novelty,
 )
 from berb.literature.openalex_client import search_openalex
@@ -42,6 +41,7 @@ from berb.llm.registry import resolve, routes_by_stage
 from berb.llm.rerank import try_rerank
 from berb.trends.topic_finder import find_topics, free_topics
 from berb.trends.topic_ranking import DYNAMICS_JOURNALS
+from berb.utils.json_parse import parse_json_object
 
 FIELDS = (
     "chaos indicators Hamiltonian systems",
@@ -108,7 +108,7 @@ class Models:
 
 def _is_json(reply: str) -> bool:
     """False for a saved reply that is worth paying for again."""
-    return _extract_json_object(reply) is not None
+    return parse_json_object(reply) is not None
 
 
 def _load(path: Path, default: Any) -> Any:

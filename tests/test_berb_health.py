@@ -476,6 +476,8 @@ llm:
   provider: acp
   acp:
     agent: claude
+experiment:
+  mode: sandbox
 """,
         encoding="utf-8",
     )

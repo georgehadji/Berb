@@ -12,7 +12,7 @@ import pytest
 from berb.config import DockerSandboxConfig, ExperimentConfig
 from berb.experiment.docker_sandbox import DockerSandbox, _next_container_name
 from berb.experiment.factory import create_sandbox
-from berb.experiment.sandbox import SandboxResult
+from berb.experiment.sandbox import SandboxResult, inject_harness
 
 # ── SandboxResult contract ─────────────────────────────────────────────
 
@@ -133,7 +133,7 @@ def test_harness_injection(tmp_path: Path):
 
     target = tmp_path / "project"
     target.mkdir()
-    DockerSandbox._inject_harness(target)
+    inject_harness(target)
     assert (target / "experiment_harness.py").exists()
 
 

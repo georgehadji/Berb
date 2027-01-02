@@ -17,8 +17,6 @@ from __future__ import annotations
 
 import logging
 import re
-import threading
-import time
 from pathlib import Path
 
 try:
@@ -26,88 +24,12 @@ try:
 except ImportError:
     arxiv = None  # type: ignore[assignment]
 
+from berb.literature._circuit_breaker import RateLimitBreaker
 from berb.literature.models import Author, Paper
 
 logger = logging.getLogger(__name__)
 
-# ---------------------------------------------------------------------------
-# Circuit breaker (kept for extra safety on top of arxiv library retries)
-# ---------------------------------------------------------------------------
-
-_CB_THRESHOLD = 3
-_CB_INITIAL_COOLDOWN = 180
-_CB_MAX_COOLDOWN = 600
-
-_CB_CLOSED = "closed"
-_CB_OPEN = "open"
-_CB_HALF_OPEN = "half_open"
-
-_cb_state: str = _CB_CLOSED
-_cb_consecutive_429s: int = 0
-_cb_cooldown_sec: float = _CB_INITIAL_COOLDOWN
-_cb_open_since: float = 0.0
-_cb_trip_count: int = 0
-_cb_lock = threading.Lock()
-
-
-def _reset_circuit_breaker() -> None:
-    """Reset circuit breaker state (for tests)."""
-    global _cb_state, _cb_consecutive_429s, _cb_cooldown_sec  # noqa: PLW0603
-    global _cb_open_since, _cb_trip_count  # noqa: PLW0603
-    with _cb_lock:
-        _cb_state = _CB_CLOSED
-        _cb_consecutive_429s = 0
-        _cb_cooldown_sec = _CB_INITIAL_COOLDOWN
-        _cb_open_since = 0.0
-        _cb_trip_count = 0
-
-
-def _cb_should_allow() -> bool:
-    global _cb_state  # noqa: PLW0603
-    with _cb_lock:
-        if _cb_state == _CB_CLOSED:
-            return True
-        if _cb_state == _CB_OPEN:
-            elapsed = time.monotonic() - _cb_open_since
-            if elapsed >= _cb_cooldown_sec:
-                _cb_state = _CB_HALF_OPEN
-                logger.info(
-                    "arXiv circuit breaker → HALF_OPEN (%.0fs cooldown elapsed)",
-                    elapsed,
-                )
-                return True
-            return False
-        return True  # HALF_OPEN: allow probe
-
-
-def _cb_on_success() -> None:
-    global _cb_state, _cb_consecutive_429s, _cb_cooldown_sec  # noqa: PLW0603
-    with _cb_lock:
-        _cb_consecutive_429s = 0
-        if _cb_state != _CB_CLOSED:
-            logger.info("arXiv circuit breaker → CLOSED (request succeeded)")
-            _cb_state = _CB_CLOSED
-            _cb_cooldown_sec = _CB_INITIAL_COOLDOWN
-
-
-def _cb_on_failure() -> bool:
-    global _cb_state, _cb_consecutive_429s, _cb_cooldown_sec  # noqa: PLW0603
-    global _cb_open_since, _cb_trip_count  # noqa: PLW0603
-    with _cb_lock:
-        _cb_consecutive_429s += 1
-        if _cb_state == _CB_HALF_OPEN or _cb_consecutive_429s >= _CB_THRESHOLD:
-            if _cb_state == _CB_HALF_OPEN:
-                _cb_cooldown_sec = min(_cb_cooldown_sec * 2, _CB_MAX_COOLDOWN)
-            _cb_state = _CB_OPEN
-            _cb_open_since = time.monotonic()
-            _cb_trip_count += 1
-            logger.warning(
-                "arXiv circuit breaker TRIPPED (trip #%d, cooldown %.0fs)",
-                _cb_trip_count,
-                _cb_cooldown_sec,
-            )
-            return True
-        return False
+_breaker = RateLimitBreaker("arXiv", initial_cooldown_sec=180)
 
 
 # ---------------------------------------------------------------------------
@@ -170,7 +92,7 @@ def search_arxiv(
         if raise_on_failure:
             raise RuntimeError("arxiv library not installed")
         return []
-    if not _cb_should_allow():
+    if not _breaker.allows_request():
         logger.info("[rate-limit] arXiv circuit breaker OPEN — skipping")
         if raise_on_failure:
             raise RuntimeError("arXiv circuit breaker open")
@@ -200,21 +122,21 @@ def search_arxiv(
             if year_min > 0 and paper.year < year_min:
                 continue
             papers.append(paper)
-        _cb_on_success()
+        _breaker.record_success()
         logger.info("arXiv: found %d papers for %r", len(papers), query)
     except arxiv.HTTPError as exc:
         logger.warning("arXiv HTTP error: %s", exc)
-        _cb_on_failure()
+        _breaker.record_failure()
         if raise_on_failure:
             raise RuntimeError(f"arXiv HTTP error: {exc}") from exc
     except arxiv.UnexpectedEmptyPageError as exc:
         logger.warning("arXiv returned unexpected empty page for %r", query)
-        _cb_on_failure()
+        _breaker.record_failure()
         if raise_on_failure:
             raise RuntimeError("arXiv returned an unexpected empty page") from exc
     except Exception as exc:  # noqa: BLE001
         logger.warning("arXiv search failed: %s", exc)
-        _cb_on_failure()
+        _breaker.record_failure()
         if raise_on_failure:
             raise RuntimeError(f"arXiv search failed: {exc}") from exc
 

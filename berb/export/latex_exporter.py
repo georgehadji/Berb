@@ -23,6 +23,8 @@ from typing import Any, Literal
 
 from pydantic import BaseModel, Field
 
+from berb.utils.latex import escape_latex
+
 logger = logging.getLogger(__name__)
 
 
@@ -369,7 +371,7 @@ class LaTeXExporter:
         title = section_name.replace("_", " ").title()
 
         # Escape special LaTeX characters
-        content = self._escape_latex(content)
+        content = escape_latex(content)
 
         tex = f"""% {title}
 
@@ -380,33 +382,6 @@ class LaTeXExporter:
 """
 
         return tex
-
-    def _escape_latex(self, text: str) -> str:
-        """Escape special LaTeX characters.
-
-        Args:
-            text: Text to escape
-
-        Returns:
-            Escaped text
-        """
-        special_chars = {
-            "&": r"\&",
-            "%": r"\%",
-            "$": r"\$",
-            "#": r"\#",
-            "_": r"\_",
-            "{": r"\{",
-            "}": r"\}",
-            "~": r"\textasciitilde{}",
-            "^": r"\textasciicircum{}",
-            "\\": r"\textbackslash{}",
-        }
-
-        for char, escaped in special_chars.items():
-            text = text.replace(char, escaped)
-
-        return text
 
     def _generate_bibliography(
         self,

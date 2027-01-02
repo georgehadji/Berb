@@ -84,6 +84,18 @@ class RenderedPrompt:
 # ---------------------------------------------------------------------------
 
 
+class _PromptDumper(yaml.SafeDumper):
+    """Writes multi-line prompts as readable ``|`` blocks."""
+
+
+_PromptDumper.add_representer(
+    str,
+    lambda dumper, text: dumper.represent_scalar(
+        "tag:yaml.org,2002:str", text, style="|" if "\n" in text else None
+    ),
+)
+
+
 class PromptManager:
     """Central registry for pipeline prompts with optional YAML overrides."""
 
@@ -197,7 +209,7 @@ class PromptManager:
     def has_stage(self, stage: str) -> bool:
         return stage in self._stages
 
-    def export_yaml(self, path: Path) -> None:
+    def export_yaml(self, path: Path, header: str = "") -> None:
         """Write current prompts (defaults + overrides) to a YAML file."""
         data: dict[str, Any] = {
             "version": "1.0",
@@ -206,7 +218,10 @@ class PromptManager:
             "sub_prompts": {k: dict(v) for k, v in self._sub_prompts.items()},
         }
         path.write_text(
-            yaml.dump(data, default_flow_style=False, allow_unicode=True, width=120),
+            header
+            + yaml.dump(
+                data, Dumper=_PromptDumper, default_flow_style=False, allow_unicode=True, width=120
+            ),
             encoding="utf-8",
         )
 

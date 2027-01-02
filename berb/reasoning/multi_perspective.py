@@ -36,13 +36,13 @@ Usage:
 from __future__ import annotations
 
 import asyncio
-import inspect
 import logging
 from dataclasses import dataclass, field
 from enum import StrEnum
 from typing import Any
 
 from berb.reasoning.base import (
+    LLMClientProvider,
     MethodType,
     ReasoningContext,
     ReasoningMethod,
@@ -318,7 +318,7 @@ class MultiPerspectiveMethod(ReasoningMethod):
         """Get LLM provider for perspective."""
         if self.router is None:
             if self.llm_client is not None:
-                return _LLMClientProvider(self.llm_client)
+                return LLMClientProvider(self.llm_client)
             self._logger.warning("No router or llm_client configured, using fallback")
             return _FallbackProvider()
 
@@ -442,7 +442,7 @@ JSON format: {{"solution": "...", "key_insights": ["simplification1", "simplific
         """Get LLM provider for scoring."""
         if self.router is None:
             if self.llm_client is not None:
-                return _LLMClientProvider(self.llm_client)
+                return LLMClientProvider(self.llm_client)
             return _FallbackProvider()
 
         return self.router.get_provider_for_role("scoring")
@@ -596,34 +596,6 @@ What is the most compelling case for this perspective, even if you disagree?"""
                 duration_ms=int(duration_sec * 1000),
                 run_id=self._run_id,
             )
-
-
-class _LLMClientProvider:
-    """Adapts a raw LLM client (sync or async .chat()) to the .complete(prompt) interface.
-
-    Backward-compat path for callers that pass ``llm_client=`` instead of a
-    router. Supports both a sync ``LLMClient.chat()`` (the production client,
-    run off the event loop via a thread) and an async ``chat()`` (e.g. test
-    doubles / alternate clients).
-    """
-
-    def __init__(self, llm_client: Any) -> None:
-        self.llm_client = llm_client
-        self.model = getattr(getattr(llm_client, "config", None), "primary_model", "unknown")
-
-    async def complete(self, prompt: str) -> Any:
-        messages = [{"role": "user", "content": prompt}]
-        if asyncio.iscoroutinefunction(self.llm_client.chat):
-            return await self.llm_client.chat(messages)
-
-        from concurrent.futures import ThreadPoolExecutor
-
-        loop = asyncio.get_event_loop()
-        with ThreadPoolExecutor() as executor:
-            result = await loop.run_in_executor(executor, lambda: self.llm_client.chat(messages))
-        if inspect.isawaitable(result):
-            return await result
-        return result
 
 
 class _FallbackProvider:

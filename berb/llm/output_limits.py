@@ -15,51 +15,7 @@ Usage:
 
 # Author: Georgios-Chrysovalantis Chatzivantsidis
 
-from enum import IntEnum
-
-
-class Stage(IntEnum):
-    """Pipeline stage enumeration for token limit lookup."""
-
-    # Phase A: Scoping
-    TOPIC_INIT = 1
-    PROBLEM_DECOMPOSE = 2
-
-    # Phase B: Literature
-    SEARCH_STRATEGY = 3
-    LITERATURE_COLLECT = 4
-    LITERATURE_SCREEN = 5
-    KNOWLEDGE_EXTRACT = 6
-
-    # Phase C: Synthesis
-    SYNTHESIS = 7
-    HYPOTHESIS_GEN = 8
-
-    # Phase D: Design
-    EXPERIMENT_DESIGN = 9
-    CODE_GENERATION = 10
-    RESOURCE_PLANNING = 11
-
-    # Phase E: Execution
-    EXPERIMENT_RUN = 12
-    ITERATIVE_REFINE = 13
-
-    # Phase F: Analysis
-    RESULT_ANALYSIS = 14
-    RESEARCH_DECISION = 15
-
-    # Phase G: Writing
-    PAPER_OUTLINE = 16
-    PAPER_DRAFT = 17
-    PEER_REVIEW = 18
-    PAPER_REVISION = 19
-
-    # Phase H: Finalization
-    QUALITY_GATE = 20
-    KNOWLEDGE_ARCHIVE = 21
-    EXPORT_PUBLISH = 22
-    CITATION_VERIFY = 23
-
+from berb.pipeline.stages import Stage
 
 # Token limits per stage
 # Rationale:

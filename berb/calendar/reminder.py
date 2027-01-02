@@ -6,6 +6,7 @@ from dataclasses import dataclass
 from datetime import date
 
 from berb.calendar.deadlines import Conference
+from berb.config import CalendarConfig
 
 
 @dataclass(frozen=True)
@@ -24,7 +25,7 @@ class ReminderCalculator:
 
     def __init__(
         self,
-        reminder_days: tuple[int, ...] = (30, 14, 7, 3, 1),
+        reminder_days: tuple[int, ...] = CalendarConfig.reminder_days_before,
     ):
         self.reminder_days = sorted(reminder_days, reverse=True)
 

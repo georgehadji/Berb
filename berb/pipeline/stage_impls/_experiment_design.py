@@ -513,29 +513,11 @@ def _execute_experiment_design(
     ):
         try:
             from berb.agents.benchmark_agent import BenchmarkOrchestrator
-            from berb.agents.benchmark_agent.orchestrator import (
-                BenchmarkAgentConfig as _BACfg,
-            )
-
-            _ba_cfg_raw = config.experiment.benchmark_agent
-            _ba_cfg = _BACfg(
-                enabled=_ba_cfg_raw.enabled,
-                enable_hf_search=_ba_cfg_raw.enable_hf_search,
-                max_hf_results=_ba_cfg_raw.max_hf_results,
-                enable_web_search=_ba_cfg_raw.enable_web_search,
-                max_web_results=_ba_cfg_raw.max_web_results,
-                web_search_min_local=_ba_cfg_raw.web_search_min_local,
-                tier_limit=_ba_cfg_raw.tier_limit,
-                min_benchmarks=_ba_cfg_raw.min_benchmarks,
-                min_baselines=_ba_cfg_raw.min_baselines,
-                prefer_cached=_ba_cfg_raw.prefer_cached,
-                max_iterations=_ba_cfg_raw.max_iterations,
-            )
 
             _hw = _load_hardware_profile(run_dir)
             _ba = BenchmarkOrchestrator(
                 llm,
-                config=_ba_cfg,
+                config=config.experiment.benchmark_agent,
                 gpu_memory_mb=(
                     (_hw or {}).get("vram_mb") or (0 if _hw and not _hw.get("has_gpu") else 49000)
                 ),

@@ -11,6 +11,7 @@ from fastapi import FastAPI, WebSocket, WebSocketDisconnect
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.staticfiles import StaticFiles
 
+from berb import __version__
 from berb.config import RCConfig
 from berb.server.middleware.auth import OriginCheckMiddleware, TokenAuthMiddleware
 from berb.server.websocket.manager import ConnectionManager
@@ -37,7 +38,7 @@ def create_app(
     app = FastAPI(
         title="Berb",
         description="Autonomous Research Pipeline — Web Interface",
-        version="0.5.0",
+        version=__version__,
     )
 
     # Store config in shared state

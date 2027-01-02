@@ -43,6 +43,7 @@ from dataclasses import dataclass, field
 from typing import Any
 
 from berb.reasoning.base import (
+    LLMClientProvider,
     MethodType,
     ReasoningContext,
     ReasoningMethod,
@@ -418,7 +419,7 @@ Output the complete hardened design with clear sections."""
         """Get LLM provider for role."""
         if self.router is None:
             if self.llm_client is not None:
-                return _LLMClientProvider(self.llm_client)
+                return LLMClientProvider(self.llm_client)
             self._logger.warning("No router or llm_client configured, using fallback")
             return _FallbackProvider()
 
@@ -567,34 +568,6 @@ Severity: {signal.severity}"""
                 duration_ms=int(duration_sec * 1000),
                 run_id=self._run_id,
             )
-
-
-class _LLMClientProvider:
-    """Adapts a raw LLM client (sync or async .chat()) to the .complete(prompt) interface.
-
-    Backward-compat path for callers that pass ``llm_client=`` instead of a router.
-    """
-
-    def __init__(self, llm_client: Any) -> None:
-        self.llm_client = llm_client
-        self.model = getattr(getattr(llm_client, "config", None), "primary_model", "unknown")
-
-    async def complete(self, prompt: str) -> Any:
-        import asyncio
-        import inspect
-
-        messages = [{"role": "user", "content": prompt}]
-        if asyncio.iscoroutinefunction(self.llm_client.chat):
-            return await self.llm_client.chat(messages)
-
-        from concurrent.futures import ThreadPoolExecutor
-
-        loop = asyncio.get_event_loop()
-        with ThreadPoolExecutor() as executor:
-            result = await loop.run_in_executor(executor, lambda: self.llm_client.chat(messages))
-        if inspect.isawaitable(result):
-            return await result
-        return result
 
 
 class _FallbackProvider:

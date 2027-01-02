@@ -37,6 +37,8 @@ from dataclasses import dataclass, field
 from enum import StrEnum
 from typing import Any
 
+from berb.llm import PROVIDER_PRESETS
+
 logger = logging.getLogger(__name__)
 
 
@@ -117,7 +119,7 @@ class BatchClient:
     def __init__(
         self,
         api_key: str,
-        base_url: str = "https://api.openai.com/v1",
+        base_url: str = PROVIDER_PRESETS["openai"]["base_url"],
         priority: BatchPriority = BatchPriority.LOW,
     ):
         """Initialize batch client.

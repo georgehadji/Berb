@@ -30,6 +30,7 @@ from berb.experiment.sandbox import (
     SandboxResult,
     _scan_project_inputs,
     check_code_security,
+    inject_harness,
     parse_metrics,
 )
 
@@ -171,7 +172,7 @@ class ColabDriveSandbox:
         staging.mkdir(parents=True, exist_ok=True)
         (staging / "main.py").write_text(code, encoding="utf-8")
 
-        self._inject_harness(staging)
+        inject_harness(staging)
         self._write_setup_script(staging)
 
         return self._submit_and_wait(staging, task_id, timeout_sec)
@@ -219,7 +220,7 @@ class ColabDriveSandbox:
             shutil.rmtree(staging)
         staging.mkdir(parents=True, exist_ok=True)
 
-        self._inject_harness(staging)
+        inject_harness(staging)
 
         for src_item in project_dir.iterdir():
             dest = staging / src_item.name
@@ -279,13 +280,6 @@ class ColabDriveSandbox:
         """Write the Colab worker template to a file for the user to upload."""
         output_path.write_text(COLAB_WORKER_TEMPLATE, encoding="utf-8")
         logger.info("Colab worker template written to %s", output_path)
-
-    @staticmethod
-    def _inject_harness(target_dir: Path) -> None:
-        harness_src = Path(__file__).parent / "harness_template.py"
-        if harness_src.exists():
-            dest = target_dir / "experiment_harness.py"
-            dest.write_text(harness_src.read_text(encoding="utf-8"), encoding="utf-8")
 
     def _write_setup_script(self, staging: Path) -> None:
         """Write setup.sh if setup_script is configured."""

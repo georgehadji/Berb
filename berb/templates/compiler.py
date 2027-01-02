@@ -104,6 +104,21 @@ class CompileResult:
     attempts: int = 0
 
 
+# Invisible control characters, removed from .tex and .bib files.
+_INVISIBLE_CHARS = (
+    "\u200e",  # LEFT-TO-RIGHT MARK
+    "\u200f",  # RIGHT-TO-LEFT MARK
+    "\ufeff",  # BOM / ZERO-WIDTH NO-BREAK SPACE
+    "\u200b",  # ZERO-WIDTH SPACE
+    "\u200c",  # ZERO-WIDTH NON-JOINER
+    "\u200d",  # ZERO-WIDTH JOINER
+    "\u00ad",  # SOFT HYPHEN
+    "\u2060",  # WORD JOINER
+    "\u2028",  # LINE SEPARATOR
+    "\u2029",  # PARAGRAPH SEPARATOR
+)
+
+
 def compile_latex(
     tex_path: Path,
     *,
@@ -661,19 +676,6 @@ def _sanitize_tex_unicode(tex_path: Path) -> None:
         "\u205f",  # MEDIUM MATHEMATICAL SPACE
         "\u3000",  # IDEOGRAPHIC SPACE
     )
-    # Invisible control characters → remove
-    _INVISIBLE_CHARS = (
-        "\u200e",  # LEFT-TO-RIGHT MARK
-        "\u200f",  # RIGHT-TO-LEFT MARK
-        "\ufeff",  # BOM / ZERO-WIDTH NO-BREAK SPACE
-        "\u200b",  # ZERO-WIDTH SPACE
-        "\u200c",  # ZERO-WIDTH NON-JOINER
-        "\u200d",  # ZERO-WIDTH JOINER
-        "\u00ad",  # SOFT HYPHEN
-        "\u2060",  # WORD JOINER
-        "\u2028",  # LINE SEPARATOR
-        "\u2029",  # PARAGRAPH SEPARATOR
-    )
 
     changed = False
     for ch in _UNICODE_SPACES:
@@ -718,18 +720,6 @@ def _sanitize_bib_file(bib_path: Path) -> None:
         return
 
     # BUG-180: Strip invisible Unicode characters
-    _INVISIBLE_CHARS = (
-        "\u200e",  # LEFT-TO-RIGHT MARK
-        "\u200f",  # RIGHT-TO-LEFT MARK
-        "\ufeff",  # BOM / ZERO-WIDTH NO-BREAK SPACE
-        "\u200b",  # ZERO-WIDTH SPACE
-        "\u200c",  # ZERO-WIDTH NON-JOINER
-        "\u200d",  # ZERO-WIDTH JOINER
-        "\u00ad",  # SOFT HYPHEN
-        "\u2060",  # WORD JOINER
-        "\u2028",  # LINE SEPARATOR
-        "\u2029",  # PARAGRAPH SEPARATOR
-    )
     for ch in _INVISIBLE_CHARS:
         if ch in text:
             text = text.replace(ch, "")

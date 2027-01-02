@@ -14,6 +14,7 @@ from typing import Any
 
 import yaml
 
+from berb.config import EXPERIMENT_MODES
 from berb.presets.base import PipelinePreset
 
 logger = logging.getLogger(__name__)
@@ -203,8 +204,7 @@ class PresetRegistry:
             errors.append("Novelty score must be between 0 and 10")
 
         # Validate experiment mode
-        valid_modes = {"simulated", "sandbox", "docker", "ssh_remote", "colab_drive"}
-        if preset.experiment_mode not in valid_modes:
+        if preset.experiment_mode not in EXPERIMENT_MODES:
             errors.append(f"Invalid experiment mode: {preset.experiment_mode}")
 
         return len(errors) == 0, errors

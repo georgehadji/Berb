@@ -42,6 +42,8 @@ from dataclasses import dataclass, field
 from enum import StrEnum
 from typing import Any
 
+from berb.literature.endpoints import ARXIV_API, CROSSREF_WORKS, S2_GRAPH
+
 logger = logging.getLogger(__name__)
 
 
@@ -83,9 +85,9 @@ class VerifierConfig:
     enable_content_check: bool = True
     enable_web_check: bool = True
 
-    crossref_api_url: str = "https://api.crossref.org/works"
-    arxiv_api_url: str = "http://export.arxiv.org/api/query"
-    semantic_scholar_api_url: str = "https://api.semanticscholar.org/graph/v1/paper"
+    crossref_api_url: str = CROSSREF_WORKS
+    arxiv_api_url: str = ARXIV_API
+    semantic_scholar_api_url: str = f"{S2_GRAPH}/paper"
 
     timeout: int = 30
     """API request timeout"""

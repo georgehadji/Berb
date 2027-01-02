@@ -26,6 +26,8 @@ from berb.web._ssrf import check_url_ssrf, urlopen
 
 logger = logging.getLogger(__name__)
 
+_EXCLUDED_TAGS = ["nav", "footer", "header", "sidebar"]
+
 # 100x the default max_content_length; the rest of a larger page is not read.
 _MAX_HTML_BYTES = 5 * 1024 * 1024
 
@@ -142,7 +144,7 @@ class WebCrawler:
             browser_config = BrowserConfig(headless=True, extra_args=_BROWSER_ARGS)
             run_config = CrawlerRunConfig(
                 word_count_threshold=10,
-                excluded_tags=["nav", "footer", "header", "sidebar"],
+                excluded_tags=_EXCLUDED_TAGS,
                 remove_overlay_elements=True,
             )
 
@@ -242,7 +244,7 @@ class WebCrawler:
         browser_config = BrowserConfig(headless=True, extra_args=_BROWSER_ARGS)
         run_config = CrawlerRunConfig(
             word_count_threshold=10,
-            excluded_tags=["nav", "footer", "header", "sidebar"],
+            excluded_tags=_EXCLUDED_TAGS,
             remove_overlay_elements=True,
         )
 

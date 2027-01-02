@@ -32,6 +32,13 @@ from dataclasses import dataclass, field, replace
 from enum import StrEnum
 from pathlib import Path
 
+from berb.literature.endpoints import (
+    ARXIV_API,
+    CONTACT_EMAIL,
+    CROSSREF_WORKS,
+    OPENALEX_WORKS,
+    user_agent,
+)
 from berb.literature.models import Paper
 
 logger = logging.getLogger(__name__)
@@ -177,7 +184,6 @@ def title_similarity(a: str, b: str) -> float:
 # L1: arXiv ID verification
 # ---------------------------------------------------------------------------
 
-_ARXIV_API = "https://export.arxiv.org/api/query"
 _ARXIV_NS = {"atom": "http://www.w3.org/2005/Atom"}
 _ARXIV_TIMEOUT = 20
 
@@ -190,10 +196,10 @@ def verify_by_arxiv_id(arxiv_id: str, expected_title: str) -> CitationResult | N
     """
     # arXiv ID lookup uses id_list, not search_query
     params = urllib.parse.urlencode({"id_list": arxiv_id, "max_results": "1"})
-    url = f"{_ARXIV_API}?{params}"
+    url = f"{ARXIV_API}?{params}"
 
     try:
-        req = urllib.request.Request(url, headers={"User-Agent": "Berb/0.1"})
+        req = urllib.request.Request(url, headers={"User-Agent": user_agent()})
         with urllib.request.urlopen(req, timeout=_ARXIV_TIMEOUT) as resp:
             data = resp.read().decode("utf-8")
     except Exception as exc:
@@ -268,7 +274,6 @@ def verify_by_arxiv_id(arxiv_id: str, expected_title: str) -> CitationResult | N
 # L2: DOI verification via CrossRef
 # ---------------------------------------------------------------------------
 
-_CROSSREF_API = "https://api.crossref.org/works"
 _CROSSREF_TIMEOUT = 20
 _DATACITE_API = "https://api.datacite.org/dois"
 _DATACITE_TIMEOUT = 15
@@ -287,7 +292,7 @@ def _verify_doi_datacite(doi: str, expected_title: str) -> CitationResult | None
         req = urllib.request.Request(
             url,
             headers={
-                "User-Agent": "Berb/0.1",
+                "User-Agent": user_agent(),
                 "Accept": "application/json",
             },
         )
@@ -361,13 +366,13 @@ def verify_by_doi(doi: str, expected_title: str) -> CitationResult | None:
     Returns *None* on network failure.
     """
     encoded_doi = urllib.parse.quote(doi, safe="")
-    url = f"{_CROSSREF_API}/{encoded_doi}"
+    url = f"{CROSSREF_WORKS}/{encoded_doi}"
 
     try:
         req = urllib.request.Request(
             url,
             headers={
-                "User-Agent": "Berb/0.1 (mailto:berb@example.com)",
+                "User-Agent": user_agent(),
                 "Accept": "application/json",
             },
         )
@@ -446,9 +451,7 @@ def verify_by_doi(doi: str, expected_title: str) -> CitationResult | None:
 # L3-alt: OpenAlex title search (primary L3 source — higher rate limits)
 # ---------------------------------------------------------------------------
 
-_OPENALEX_API = "https://api.openalex.org/works"
 _OPENALEX_TIMEOUT = 15
-_OPENALEX_EMAIL = "berb@users.noreply.github.com"
 
 
 def verify_by_openalex(title: str) -> CitationResult | None:
@@ -460,16 +463,16 @@ def verify_by_openalex(title: str) -> CitationResult | None:
         {
             "filter": "title.search:" + title.replace(",", " ").replace(":", " "),
             "per_page": "5",
-            "mailto": _OPENALEX_EMAIL,
+            "mailto": CONTACT_EMAIL,
         }
     )
-    url = f"{_OPENALEX_API}?{params}"
+    url = f"{OPENALEX_WORKS}?{params}"
 
     try:
         req = urllib.request.Request(
             url,
             headers={
-                "User-Agent": f"Berb/0.1 (mailto:{_OPENALEX_EMAIL})",
+                "User-Agent": user_agent(),
                 "Accept": "application/json",
             },
         )

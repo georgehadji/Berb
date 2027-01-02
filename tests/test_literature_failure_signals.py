@@ -69,7 +69,7 @@ def test_arxiv_raises_on_failure_when_asked_and_returns_empty_otherwise() -> Non
 
 def test_arxiv_raises_when_the_circuit_breaker_is_open() -> None:
     with (
-        patch.object(arxiv_client, "_cb_should_allow", return_value=False),
+        patch.object(arxiv_client._breaker, "allows_request", return_value=False),
         patch.object(arxiv_client, "arxiv", object()),
     ):
         assert arxiv_client.search_arxiv("q") == []

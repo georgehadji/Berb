@@ -20,19 +20,20 @@ from __future__ import annotations
 import json
 import logging
 import random
-import threading
 import time
 import urllib.error
 import urllib.parse
 import urllib.request
 from typing import Any
 
+from berb.literature._circuit_breaker import RateLimitBreaker
 from berb.literature._rate_limiter import RateLimiter
+from berb.literature.endpoints import S2_GRAPH
 from berb.literature.models import Author, Paper
 
 logger = logging.getLogger(__name__)
 
-_BASE_URL = "https://api.semanticscholar.org/graph/v1/paper/search"
+_BASE_URL = f"{S2_GRAPH}/paper/search"
 _FIELDS = "paperId,title,abstract,year,venue,citationCount,authors,externalIds,url"
 _MAX_PER_REQUEST = 100
 _RATE_LIMIT_SEC = 1.5  # conservative spacing between requests
@@ -42,104 +43,7 @@ _TIMEOUT_SEC = 30
 
 _rate_limiter = RateLimiter(min_interval_sec=_RATE_LIMIT_SEC)
 
-# ---------------------------------------------------------------------------
-# Three-state circuit breaker
-# ---------------------------------------------------------------------------
-
-_CB_THRESHOLD = 3  # consecutive 429s to trip
-_CB_INITIAL_COOLDOWN = 120  # seconds before first HALF_OPEN probe
-_CB_MAX_COOLDOWN = 600  # cap cooldown at 10 minutes
-
-# States
-_CB_CLOSED = "closed"
-_CB_OPEN = "open"
-_CB_HALF_OPEN = "half_open"
-
-_cb_state: str = _CB_CLOSED
-_cb_consecutive_429s: int = 0
-_cb_cooldown_sec: float = _CB_INITIAL_COOLDOWN
-_cb_open_since: float = 0.0  # monotonic timestamp when breaker opened
-_cb_trip_count: int = 0  # total number of trips in this process
-_cb_lock = threading.Lock()
-
-
-def _reset_circuit_breaker() -> None:
-    """Reset circuit breaker state (for tests)."""
-    global _cb_state, _cb_consecutive_429s, _cb_cooldown_sec  # noqa: PLW0603
-    global _cb_open_since, _cb_trip_count  # noqa: PLW0603
-    with _cb_lock:
-        _cb_state = _CB_CLOSED
-        _cb_consecutive_429s = 0
-        _cb_cooldown_sec = _CB_INITIAL_COOLDOWN
-        _cb_open_since = 0.0
-        _cb_trip_count = 0
-
-
-def _cb_should_allow() -> bool:
-    """Check if circuit breaker allows a request."""
-    global _cb_state  # noqa: PLW0603
-    with _cb_lock:
-        if _cb_state == _CB_CLOSED:
-            return True
-        if _cb_state == _CB_OPEN:
-            elapsed = time.monotonic() - _cb_open_since
-            if elapsed >= _cb_cooldown_sec:
-                _cb_state = _CB_HALF_OPEN
-                logger.info(
-                    "S2 circuit breaker → HALF_OPEN after %.0fs cooldown. "
-                    "Trying one probe request...",
-                    elapsed,
-                )
-                return True
-            return False
-        # HALF_OPEN: allow the probe
-        return True
-
-
-def _cb_on_success() -> None:
-    """Record a successful request."""
-    global _cb_state, _cb_consecutive_429s, _cb_cooldown_sec  # noqa: PLW0603
-    with _cb_lock:
-        _cb_consecutive_429s = 0
-        if _cb_state != _CB_CLOSED:
-            logger.info("S2 circuit breaker → CLOSED (request succeeded)")
-            _cb_state = _CB_CLOSED
-            _cb_cooldown_sec = _CB_INITIAL_COOLDOWN  # reset cooldown
-
-
-def _cb_on_429() -> bool:
-    """Record a 429 response. Returns True if breaker is now OPEN."""
-    global _cb_state, _cb_consecutive_429s, _cb_cooldown_sec  # noqa: PLW0603
-    global _cb_open_since, _cb_trip_count  # noqa: PLW0603
-    with _cb_lock:
-        _cb_consecutive_429s += 1
-
-        if _cb_state == _CB_HALF_OPEN:
-            # Probe failed — back to OPEN with doubled cooldown
-            _cb_cooldown_sec = min(_cb_cooldown_sec * 2, _CB_MAX_COOLDOWN)
-            _cb_state = _CB_OPEN
-            _cb_open_since = time.monotonic()
-            _cb_trip_count += 1
-            logger.warning(
-                "S2 circuit breaker → OPEN (probe failed). Next cooldown: %.0fs (trip #%d)",
-                _cb_cooldown_sec,
-                _cb_trip_count,
-            )
-            return True
-
-        if _cb_consecutive_429s >= _CB_THRESHOLD:
-            _cb_state = _CB_OPEN
-            _cb_open_since = time.monotonic()
-            _cb_trip_count += 1
-            logger.warning(
-                "S2 circuit breaker TRIPPED after %d consecutive 429s. "
-                "Cooldown: %.0fs (trip #%d). arXiv still active.",
-                _cb_consecutive_429s,
-                _cb_cooldown_sec,
-                _cb_trip_count,
-            )
-            return True
-        return False
+_breaker = RateLimitBreaker("Semantic Scholar")
 
 
 # Removed: _last_request_time / _rate_lock — replaced by _rate_limiter above.
@@ -221,7 +125,7 @@ def _request_with_retry(
     headers: dict[str, str],
 ) -> dict[str, Any] | None:
     """GET *url* with exponential back-off retries."""
-    if not _cb_should_allow():
+    if not _breaker.allows_request():
         return None
 
     for attempt in range(_MAX_RETRIES):
@@ -229,11 +133,11 @@ def _request_with_retry(
             req = urllib.request.Request(url, headers=headers)
             with urllib.request.urlopen(req, timeout=_TIMEOUT_SEC) as resp:
                 body = resp.read().decode("utf-8")
-                _cb_on_success()
+                _breaker.record_success()
                 return json.loads(body)
         except urllib.error.HTTPError as exc:
             if exc.code == 429:
-                if _cb_on_429():
+                if _breaker.record_failure():
                     return None  # breaker tripped
                 delay = min(2 ** (attempt + 1), _MAX_WAIT_SEC)
                 jitter = random.uniform(0, delay * 0.3)
@@ -263,7 +167,7 @@ def _request_with_retry(
     return None
 
 
-_BATCH_URL = "https://api.semanticscholar.org/graph/v1/paper/batch"
+_BATCH_URL = f"{S2_GRAPH}/paper/batch"
 _BATCH_MAX = 500  # S2 batch endpoint max
 
 
@@ -281,7 +185,7 @@ def batch_fetch_papers(
     if not paper_ids:
         return []
 
-    if not _cb_should_allow():
+    if not _breaker.allows_request():
         return []
 
     _rate_limiter.wait_sync()
@@ -327,7 +231,7 @@ def _post_with_retry(
     body: bytes,
 ) -> list[dict[str, Any]] | None:
     """POST *url* with exponential back-off retries."""
-    if not _cb_should_allow():
+    if not _breaker.allows_request():
         return None
 
     for attempt in range(_MAX_RETRIES):
@@ -335,11 +239,11 @@ def _post_with_retry(
             req = urllib.request.Request(url, data=body, headers=headers, method="POST")
             with urllib.request.urlopen(req, timeout=_TIMEOUT_SEC) as resp:
                 data = json.loads(resp.read().decode("utf-8"))
-                _cb_on_success()
+                _breaker.record_success()
                 return data if isinstance(data, list) else None
         except urllib.error.HTTPError as exc:
             if exc.code == 429:
-                if _cb_on_429():
+                if _breaker.record_failure():
                     return None
                 delay = min(2 ** (attempt + 1), _MAX_WAIT_SEC)
                 jitter = random.uniform(0, delay * 0.3)

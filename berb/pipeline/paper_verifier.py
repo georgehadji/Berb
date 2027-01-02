@@ -20,7 +20,7 @@ from berb.pipeline.verified_registry import VerifiedRegistry, is_settings_table,
 logger = logging.getLogger(__name__)
 
 # Numbers that are always allowed (years, common constants, etc.)
-_ALWAYS_ALLOWED: set[float] = {
+ALWAYS_ALLOWED_NUMBERS: set[float] = {
     0.0,
     1.0,
     2.0,
@@ -295,7 +295,7 @@ def verify_paper(
             result.total_numbers_checked += 1
 
             # Always-allowed numbers
-            if value in _ALWAYS_ALLOWED or _CONFIDENCE_LEVEL_RE.match(line, m.end()):
+            if value in ALWAYS_ALLOWED_NUMBERS or _CONFIDENCE_LEVEL_RE.match(line, m.end()):
                 result.total_numbers_verified += 1
                 continue
 

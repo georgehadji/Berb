@@ -63,6 +63,24 @@ from berb.writing.anti_ai import AntiAIEncoder
 
 logger = logging.getLogger(__name__)
 
+# Words that mark a sentence with a number as a comparison.
+_COMPARATIVE_WORDS = (
+    "outperform",
+    "improve",
+    "better",
+    "worse",
+    "higher",
+    "lower",
+    "faster",
+    "vs.",
+    "versus",
+    "compared",
+    "gain",
+    "superior",
+    "advantage",
+    "outperformed",
+)
+
 
 @register_stage(
     stage=Stage.PAPER_OUTLINE,
@@ -764,14 +782,8 @@ def _write_part(llm: LLMClient, system: str, user: str, max_tokens: int) -> str:
     raise RuntimeError("Stage 17: the model did not return a complete part of the paper")
 
 
-# What each of the three drafting calls is asked for.
-_PART_SECTIONS = (
-    ("title", "abstract", "introduction", "related work"),
-    ("method", "experiments"),
-    ("results", "discussion", "limitations", "conclusion"),
-)
 _RE_MAIN_HEADING = re.compile(
-    rf"^(#{{1,2}})[ \t*\d.]*({'|'.join(n for names in _PART_SECTIONS for n in names)})"
+    rf"^(#{{1,2}})[ \t*\d.]*({'|'.join(n for names in _pp.CALL_SECTIONS for n in names)})"
     r"[ \t*]*(?::.*)?$",
     re.IGNORECASE | re.MULTILINE,
 )
@@ -791,7 +803,7 @@ def _drop_repeated_sections(parts: Sequence[str]) -> list[str]:
         split.append([(m[2].lower() if m else "", c) for m, c in zip(heads, chunks, strict=True)])
     written = [
         {name for name, _ in chunks} & set(own)
-        for own, chunks in zip(_PART_SECTIONS, split, strict=True)
+        for own, chunks in zip(_pp.CALL_SECTIONS, split, strict=True)
     ]
     return [
         "".join(
@@ -3091,25 +3103,7 @@ def _extract_numeric_claims(
             continue
         # If the ONLY numbers are <= 5, skip unless comparative language is present
         has_small_only = all(float(n) <= 5.0 for n in meaningful)
-        is_comparative = any(
-            w in stripped.lower()
-            for w in (
-                "outperform",
-                "improve",
-                "better",
-                "worse",
-                "higher",
-                "lower",
-                "faster",
-                "vs.",
-                "versus",
-                "compared",
-                "gain",
-                "superior",
-                "advantage",
-                "outperformed",
-            )
-        )
+        is_comparative = any(w in stripped.lower() for w in _COMPARATIVE_WORDS)
         if has_small_only and not is_comparative:
             continue
 
@@ -3164,25 +3158,7 @@ def _classify_numeric_claim(text: str, section: str) -> ClaimType:
     section_lower = section.lower()
 
     # Comparative language
-    if any(
-        w in text_lower
-        for w in (
-            "outperform",
-            "improve",
-            "better",
-            "worse",
-            "higher",
-            "lower",
-            "faster",
-            "vs.",
-            "versus",
-            "compared",
-            "gain",
-            "superior",
-            "advantage",
-            "outperformed",
-        )
-    ):
+    if any(w in text_lower for w in _COMPARATIVE_WORDS):
         return ClaimType.COMPARATIVE
 
     # Dataset claims

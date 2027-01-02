@@ -49,7 +49,7 @@ class TestProviderPresetShape:
                 assert preset["base_url"].startswith("https://")
 
     def test_preset_keys_limited_to_known_fields(self):
-        allowed = {"base_url", "default_model"}
+        allowed = {"base_url", "default_model", "api_key_env"}
         for name, preset in PROVIDER_PRESETS.items():
             extra = set(preset) - allowed
             assert not extra, f"{name} has unexpected keys: {extra}"

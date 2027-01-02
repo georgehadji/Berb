@@ -34,6 +34,8 @@ from datetime import UTC, datetime
 from enum import StrEnum
 from pathlib import Path
 
+from berb.pipeline.stages import STAGE_NAMES
+
 logger = logging.getLogger(__name__)
 
 
@@ -148,33 +150,6 @@ def _classify_error(stage_name: str, error_text: str) -> str:
 # Lesson extraction from pipeline results
 # ---------------------------------------------------------------------------
 
-# Stage name mapping (import-free to avoid circular deps)
-_STAGE_NAMES: dict[int, str] = {
-    1: "topic_init",
-    2: "problem_decompose",
-    3: "search_strategy",
-    4: "literature_collect",
-    5: "literature_screen",
-    6: "knowledge_extract",
-    7: "synthesis",
-    8: "hypothesis_gen",
-    9: "experiment_design",
-    10: "code_generation",
-    11: "resource_planning",
-    12: "experiment_run",
-    13: "iterative_refine",
-    14: "result_analysis",
-    15: "research_decision",
-    16: "paper_outline",
-    17: "paper_draft",
-    18: "peer_review",
-    19: "paper_revision",
-    20: "quality_gate",
-    21: "knowledge_archive",
-    22: "export_publish",
-    23: "citation_verify",
-}
-
 
 def extract_lessons(
     results: list[object],
@@ -195,7 +170,7 @@ def extract_lessons(
 
     for result in results:
         stage_num = int(getattr(result, "stage", 0))
-        stage_name = _STAGE_NAMES.get(stage_num, f"stage_{stage_num}")
+        stage_name = STAGE_NAMES.get(stage_num, f"stage_{stage_num}")
         status = str(getattr(result, "status", ""))
         error = getattr(result, "error", None)
         decision = str(getattr(result, "decision", "proceed"))

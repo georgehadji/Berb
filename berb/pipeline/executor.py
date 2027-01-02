@@ -311,8 +311,7 @@ def execute_stage(
         if mc_bridge and getattr(mc_bridge, "enabled", False) and result.status == StageStatus.DONE:
             mc_prm = getattr(mc_bridge, "prm", None)
             if mc_prm and getattr(mc_prm, "enabled", False):
-                prm_stages = getattr(mc_prm, "gate_stages", (5, 9, 15, 20))
-                if int(stage) in prm_stages:
+                if int(stage) in mc_prm.gate_stages:
                     from berb.metaclaw_bridge.prm_gate import ResearchPRMGate
 
                     prm_gate = ResearchPRMGate.from_bridge_config(mc_prm)

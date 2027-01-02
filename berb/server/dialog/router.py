@@ -5,6 +5,7 @@ from __future__ import annotations
 import json
 import logging
 
+from berb.pipeline.stages import STAGE_COUNT
 from berb.server.dialog.intents import Intent, classify_intent
 from berb.server.dialog.session import ChatSession, SessionManager
 
@@ -61,7 +62,7 @@ async def _handle_status(text: str, session: ChatSession) -> str:
         r = active[0]
         return (
             f"**Active run**: {r.run_id}\n"
-            f"- Stage: {r.current_stage}/23 ({r.current_stage_name})\n"
+            f"- Stage: {r.current_stage}/{STAGE_COUNT} ({r.current_stage_name})\n"
             f"- Status: {r.status}\n"
             f"- Topic: {r.topic or '(not set)'}"
         )
@@ -69,7 +70,7 @@ async def _handle_status(text: str, session: ChatSession) -> str:
     latest = runs[0]
     return (
         f"**Latest run**: {latest.run_id}\n"
-        f"- Stage: {latest.current_stage}/23\n"
+        f"- Stage: {latest.current_stage}/{STAGE_COUNT}\n"
         f"- Status: {latest.status}\n"
         f"- Stages completed: {len(latest.stages_completed)}"
     )
@@ -117,7 +118,9 @@ async def _handle_results(text: str, session: ChatSession) -> str:
 
     latest = runs[0]
     if not latest.metrics:
-        return f"Run {latest.run_id} has no metrics yet (stage {latest.current_stage}/23)."
+        return (
+            f"Run {latest.run_id} has no metrics yet (stage {latest.current_stage}/{STAGE_COUNT})."
+        )
 
     lines = [f"**Results for {latest.run_id}**:\n"]
     for key, value in latest.metrics.items():

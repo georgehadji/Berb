@@ -43,6 +43,24 @@ from berb.utils.keywords import mentions
 
 logger = logging.getLogger(__name__)
 
+# deep_validate_files warnings that trigger a repair cycle.
+_CRITICAL_DEEP_ISSUES = (
+    "UnboundLocalError",
+    "unregistered",
+    "does not exist",
+    "empty or trivial subclass",
+    "does NOT override",
+    "Import-usage mismatch",
+    "NameError",
+    "was removed",
+    "ptp()",
+    "copy-paste",
+    "identical method signatures",
+    "identical AST",
+    "NOT a real ablation",
+    "shadows stdlib/pip",
+)
+
 # Packages pre-installed in the experiment image, with the module each provides.
 _DOCKER_IMAGE_PACKAGES = {
     "torchvision": "torchvision",
@@ -1081,29 +1099,7 @@ def _execute_code_generation(
     complexity_warnings.extend(deep_warnings)
 
     # --- P1.2: If critical deep issues found, attempt one repair cycle ---
-    critical_deep = [
-        w
-        for w in deep_warnings
-        if any(
-            kw in w
-            for kw in (
-                "UnboundLocalError",
-                "unregistered",
-                "does not exist",
-                "empty or trivial subclass",
-                "does NOT override",
-                "Import-usage mismatch",
-                "NameError",
-                "was removed",
-                "ptp()",
-                "copy-paste",
-                "identical method signatures",
-                "identical AST",
-                "NOT a real ablation",
-                "shadows stdlib/pip",
-            )
-        )
-    ]
+    critical_deep = [w for w in deep_warnings if any(kw in w for kw in _CRITICAL_DEEP_ISSUES)]
     if critical_deep and llm is not None:
         logger.info(
             "Stage 10: %d critical code issues found — triggering repair cycle",
@@ -1154,29 +1150,7 @@ def _execute_code_generation(
                 # Re-check after repair
                 deep_warnings_after = deep_validate_files(files)
                 fixed = len(critical_deep) - len(
-                    [
-                        w
-                        for w in deep_warnings_after
-                        if any(
-                            kw in w
-                            for kw in (
-                                "UnboundLocalError",
-                                "unregistered",
-                                "does not exist",
-                                "empty or trivial subclass",
-                                "does NOT override",
-                                "Import-usage mismatch",
-                                "NameError",
-                                "was removed",
-                                "ptp()",
-                                "copy-paste",
-                                "identical method signatures",
-                                "identical AST",
-                                "NOT a real ablation",
-                                "shadows stdlib/pip",
-                            )
-                        )
-                    ]
+                    [w for w in deep_warnings_after if any(kw in w for kw in _CRITICAL_DEEP_ISSUES)]
                 )
                 logger.info(
                     "Stage 10: Deep repair fixed %d/%d critical issues",

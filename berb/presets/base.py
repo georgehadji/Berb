@@ -14,6 +14,8 @@ from typing import Literal
 
 from pydantic import BaseModel, Field
 
+from berb.config import ExperimentMode
+
 
 class PipelinePreset(BaseModel):
     """Complete configuration preset for a research domain."""
@@ -68,9 +70,7 @@ class PipelinePreset(BaseModel):
     # ------------------------------------------------------------------
     # Experiment execution
     # ------------------------------------------------------------------
-    experiment_mode: Literal["simulated", "sandbox", "docker", "ssh_remote", "colab_drive"] = (
-        "docker"
-    )
+    experiment_mode: ExperimentMode = "docker"
     experiment_frameworks: list[str] = Field(default_factory=list)
     validation_methods: list[str] = Field(default_factory=list)
 

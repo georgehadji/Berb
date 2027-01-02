@@ -42,6 +42,8 @@ from datetime import datetime
 from pathlib import Path
 from typing import Any
 
+from berb.pipeline.stages import STAGE_COUNT
+
 logger = logging.getLogger(__name__)
 
 
@@ -388,7 +390,7 @@ class SessionEndHook(BaseHook):
 
         # Check for pending stages
         completed = context.get("completed_stages", [])
-        total_stages = 23
+        total_stages = STAGE_COUNT
         if len(completed) < total_stages:
             reminders.append(f"Continue pipeline: {len(completed)}/{total_stages} stages complete")
 

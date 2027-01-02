@@ -296,13 +296,13 @@ class TestMiniMaxCLI:
     def test_minimax_in_provider_choices(self):
         from berb.cli import _PROVIDER_CHOICES
 
-        found = any(v[0] == "minimax" for v in _PROVIDER_CHOICES.values())
+        found = any(v == "minimax" for v in _PROVIDER_CHOICES.values())
         assert found, "minimax not found in _PROVIDER_CHOICES"
 
     def test_minimax_in_provider_urls(self):
-        from berb.cli import _PROVIDER_URLS
+        from berb.llm import PROVIDER_PRESETS
 
-        assert _PROVIDER_URLS["minimax"] == "https://api.minimax.io/v1"
+        assert PROVIDER_PRESETS["minimax"]["base_url"] == "https://api.minimax.io/v1"
 
     def test_minimax_in_provider_models(self):
         from berb.cli import _PROVIDER_MODELS

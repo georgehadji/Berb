@@ -27,6 +27,9 @@ from datetime import datetime
 from enum import StrEnum
 from typing import Any
 
+from berb.llm.catalogue import find_model
+from berb.pipeline.stages import STAGE_COUNT
+
 logger = logging.getLogger(__name__)
 
 
@@ -114,45 +117,6 @@ class CostQualityOptimizer:
         self._min_quality = min_quality_threshold
         self._cost_records: list[StageCostRecord] = []
         self._stage_history: dict[str, list[StageCostRecord]] = {}
-        self._model_costs = self._load_model_costs()
-
-    def _load_model_costs(self) -> dict[str, dict[str, Any]]:
-        """Load model cost information."""
-        return {
-            # Budget tier
-            "gpt-4o-mini": {
-                "tier": ModelTier.BUDGET,
-                "input_per_1m": 0.15,
-                "output_per_1m": 0.60,
-            },
-            "claude-3-haiku": {
-                "tier": ModelTier.BUDGET,
-                "input_per_1m": 0.25,
-                "output_per_1m": 1.25,
-            },
-            # Mid tier
-            "gpt-4o": {
-                "tier": ModelTier.MID,
-                "input_per_1m": 2.50,
-                "output_per_1m": 10.0,
-            },
-            "claude-3-sonnet": {
-                "tier": ModelTier.MID,
-                "input_per_1m": 3.00,
-                "output_per_1m": 15.0,
-            },
-            # Premium tier
-            "o1": {
-                "tier": ModelTier.PREMIUM,
-                "input_per_1m": 15.0,
-                "output_per_1m": 60.0,
-            },
-            "claude-3-opus": {
-                "tier": ModelTier.PREMIUM,
-                "input_per_1m": 15.0,
-                "output_per_1m": 75.0,
-            },
-        }
 
     def track_stage(
         self,
@@ -180,8 +144,8 @@ class CostQualityOptimizer:
             run_id: Run identifier
         """
         # Determine model tier
-        model_info = self._model_costs.get(model_used, {})
-        model_tier = model_info.get("tier", ModelTier.MID)
+        entry = find_model(model_used)
+        model_tier = ModelTier(entry.tier) if entry else ModelTier.MID
 
         record = StageCostRecord(
             stage_name=stage_name,
@@ -216,12 +180,12 @@ class CostQualityOptimizer:
         # Estimate total based on current average
         if stages_completed > 0:
             avg_cost = spent / stages_completed
-            projected_total = avg_cost * 23  # 23 stages total
-            stages_remaining = 23 - stages_completed
+            projected_total = avg_cost * STAGE_COUNT
+            stages_remaining = STAGE_COUNT - stages_completed
         else:
             avg_cost = 0
             projected_total = 0
-            stages_remaining = 23
+            stages_remaining = STAGE_COUNT
 
         return BudgetStatus(
             total_budget_usd=self._budget,

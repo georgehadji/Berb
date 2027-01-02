@@ -10,7 +10,6 @@ Searching with short queries and grading papers per core criterion follow the
 
 from __future__ import annotations
 
-import json
 import logging
 import os
 import re
@@ -23,6 +22,7 @@ from typing import Any
 from berb.integrity.anchors import normalize_text
 from berb.literature.models import Paper
 from berb.literature.search import _deduplicate
+from berb.utils.json_parse import parse_json_object
 from berb.utils.sanitize import wrap_untrusted
 
 logger = logging.getLogger(__name__)
@@ -330,25 +330,10 @@ Rules:
 - Return an empty list if you found none."""
 
 
-def _extract_json_object(text: str) -> dict[str, Any] | None:
-    """Parse a JSON object out of LLM output, tolerating markdown fences."""
-    cleaned = text.strip()
-    if cleaned.startswith("```"):
-        cleaned = cleaned.strip("`")
-        if cleaned.lower().startswith("json"):
-            cleaned = cleaned[4:]
-        cleaned = cleaned.strip()
-    try:
-        result = json.loads(cleaned)
-    except (json.JSONDecodeError, ValueError):
-        return None
-    return result if isinstance(result, dict) else None
-
-
 def _ask_json(ask: Callable[[str], str], prompt: str) -> dict[str, Any]:
     """The model's JSON object, or an empty one if the call or the reply failed."""
     try:
-        payload = _extract_json_object(ask(prompt))
+        payload = parse_json_object(ask(prompt))
     except Exception as exc:  # noqa: BLE001
         logger.warning("Novelty check: model call failed: %s", exc)
         return {}

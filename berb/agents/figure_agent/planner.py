@@ -16,6 +16,7 @@ import logging
 from typing import Any
 
 from berb.agents.base import AgentStepResult, BaseAgent
+from berb.agents.figure_agent.style_config import is_result_metric
 from berb.utils.keywords import mentions
 from berb.utils.sanitize import sanitize_figure_id
 
@@ -420,8 +421,7 @@ class PlannerAgent(BaseAgent):
             metrics_to_show = [
                 m
                 for m in data_analysis.get("metric_names", [])
-                if m != metric_key
-                and not any(t in m.lower() for t in ["time", "elapsed", "seed", "runtime"])
+                if m != metric_key and is_result_metric(m)
             ][:5]
             if metrics_to_show:
                 figures.append(

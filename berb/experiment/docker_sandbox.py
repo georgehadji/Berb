@@ -28,6 +28,7 @@ from berb.experiment.sandbox import (
     SandboxResult,
     _scan_project_inputs,
     check_code_security,
+    inject_harness,
     parse_metrics,
     validate_entry_point,
     validate_entry_point_resolved,
@@ -232,7 +233,7 @@ class DockerSandbox:
             script_path.write_text(code, encoding="utf-8")
 
             # Inject experiment harness
-            self._inject_harness(staging)
+            inject_harness(staging)
 
             return self._execute(staging, entry_point="main.py", timeout_sec=timeout_sec)
         finally:
@@ -281,7 +282,7 @@ class DockerSandbox:
                 )
 
             # Inject harness first (immutable)
-            self._inject_harness(staging)
+            inject_harness(staging)
 
             # Copy project files and subdirectories (skip harness overwrite)
             import shutil as _shutil
@@ -374,16 +375,6 @@ class DockerSandbox:
             return cp.returncode == 0
         except (FileNotFoundError, subprocess.TimeoutExpired):
             return False
-
-    @staticmethod
-    def _inject_harness(target_dir: Path) -> None:
-        harness_src = Path(__file__).parent / "harness_template.py"
-        if harness_src.exists():
-            dest = target_dir / "experiment_harness.py"
-            dest.write_text(harness_src.read_text(encoding="utf-8"), encoding="utf-8")
-            logger.debug("Injected experiment harness into %s", target_dir)
-        else:
-            logger.warning("Harness template not found at %s", harness_src)
 
     # ------------------------------------------------------------------
     # Internals

@@ -33,6 +33,7 @@ from typing import Any
 
 from berb.integrity.findings import CheckId, Finding, Severity
 from berb.literature import cache as _cache
+from berb.literature.endpoints import CONTACT_EMAIL, CROSSREF_WORKS, OPENALEX_WORKS, user_agent
 
 logger = logging.getLogger(__name__)
 
@@ -50,10 +51,7 @@ _CACHE_SOURCE = "retraction_status_v2"
 # string (from LLM-extracted BibTeX) cannot redirect the request or inject
 # path segments. This matches the B310 bandit-skip rationale in
 # pyproject.toml: fixed API base, no caller-supplied host.
-_CROSSREF_WORKS_URL = "https://api.crossref.org/works"
-_OPENALEX_WORKS_URL = "https://api.openalex.org/works"
 _FETCH_TIMEOUT_SEC = 20
-_POLITE_EMAIL = "berb@users.noreply.github.com"
 
 # Defensive caps on external-API list fields (R6: untrusted input) — a
 # malformed or hostile payload should not let this module iterate or
@@ -269,12 +267,12 @@ def _fetch_crossref_message(doi: str) -> dict[str, Any] | None:
     parses), None on an outage or malformed JSON, or ``_NOT_FOUND`` on a 404
     (the work is not in that index). Never raises."""
     encoded = urllib.parse.quote(doi, safe="")
-    url = f"{_CROSSREF_WORKS_URL}/{encoded}"
+    url = f"{CROSSREF_WORKS}/{encoded}"
     try:
         req = urllib.request.Request(
             url,
             headers={
-                "User-Agent": "Berb/0.1 (mailto:berb@example.com)",
+                "User-Agent": user_agent(),
                 "Accept": "application/json",
             },
         )
@@ -292,13 +290,13 @@ def _fetch_crossref_message(doi: str) -> dict[str, Any] | None:
     return message if isinstance(message, dict) else None
 
 
-def _fetch_openalex_work(doi: str, *, email: str = _POLITE_EMAIL) -> dict[str, Any] | None:
+def _fetch_openalex_work(doi: str, *, email: str = CONTACT_EMAIL) -> dict[str, Any] | None:
     """GET the OpenAlex work record for *doi* via its ``doi:`` shorthand
     path. Returns the raw work dict, None on an outage, or ``_NOT_FOUND`` on a
     404. Never raises."""
     encoded = urllib.parse.quote(doi, safe="")
     params = urllib.parse.urlencode({"mailto": email})
-    url = f"{_OPENALEX_WORKS_URL}/doi:{encoded}?{params}"
+    url = f"{OPENALEX_WORKS}/doi:{encoded}?{params}"
     try:
         req = urllib.request.Request(url, headers={"Accept": "application/json"})
         with urllib.request.urlopen(req, timeout=_FETCH_TIMEOUT_SEC) as resp:  # noqa: S310
@@ -319,7 +317,7 @@ def resolve_retraction(
     doi: str,
     *,
     cache_base: Path | None = None,
-    email: str = _POLITE_EMAIL,
+    email: str = CONTACT_EMAIL,
 ) -> RetractionRecord:
     """Cache-first retraction lookup: the only impure entry point stages
     should call. An empty/missing DOI short-circuits to UNKNOWN with no
