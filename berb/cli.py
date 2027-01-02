@@ -975,6 +975,7 @@ def _suggest_topics(config: RCConfig, domains: list[str], args: argparse.Namespa
         draft=(
             (lambda papers: write_drafts(llm_config, papers, drafts, year=year)) if drafts else None
         ),
+        by_analogy=cast(bool, args.analogies),
     )
     checked = None
     if report.topics and not args.no_check:
@@ -1493,6 +1494,11 @@ def main(argv: list[str] | None = None) -> int:
         type=int,
         default=0,
         help="Abstracts a base model invents as extra ideas; 200 cost about $0.30 (0 = off)",
+    )
+    _ = trends_p.add_argument(
+        "--analogies",
+        action="store_true",
+        help="Also carry over solved problems of distant fields; one more call to the model",
     )
     _ = trends_p.add_argument(
         "--no-check", action="store_true", help="Skip the novelty and journal checks"

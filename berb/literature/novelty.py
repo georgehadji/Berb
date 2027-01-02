@@ -38,6 +38,9 @@ JUDGED_PAPERS = 40
 _ABSTRACT_CHARS = 2000
 # Papers passed on per hypothesis. A criterion that many papers meet matches up to 10.
 CLOSEST_PAPERS = 5
+# Searches per claim when the search is repeated, the first included.
+MAX_ROUNDS = 3
+_QUERIES_PER_ROUND = 4
 
 
 class Overlap(StrEnum):
@@ -89,6 +92,8 @@ class NoveltyVerdict:
     """The claim of the first version, if that was covered and has been revised."""
     closest: tuple[Match, ...] = ()
     """The nearest papers that meet no criterion, with how each differs."""
+    searches: int = 1
+    """How many searches the verdict rests on."""
 
 
 def _cite(paper: Paper) -> str:
@@ -118,6 +123,7 @@ class NoveltyReport:
                     "criteria": list(v.claim.criteria),
                     "overlap": v.overlap.value,
                     "replaces": v.replaces,
+                    "searches": v.searches,
                     "matches": [
                         {
                             "paper": m.paper.to_dict(),
@@ -335,6 +341,24 @@ Rules:
   first, even if they are far from it. "differs": one sentence on what the claim adds
   to that paper. Never leave this list empty."""
 
+_FOLLOW_PROMPT = """We check whether someone has already published this claim:
+
+{claim}
+
+These are the closest papers found so far:
+
+{papers}
+
+They were found with these searches:
+{queries}
+
+Write up to {count} new literature searches of 2 to 4 words each that could find closer work. Use
+the terms of the papers above: their names for the system, the effect and the method, and the words
+of the field they come from. A search finds only papers that contain all its words.
+
+Return ONLY this JSON object:
+{{"queries": ["...", "..."]}}"""
+
 _WEB_PROMPT = """Research topic: {topic}
 
 Proposed claims:
@@ -438,6 +462,93 @@ def _judge(
     return tuple(sorted(matches, key=lambda m: -len(m.quotes))), tuple(closest[:CLOSEST_PAPERS])
 
 
+def _by_keyword(claim: Claim, papers: Sequence[Paper]) -> list[Paper]:
+    keywords = _extract_keywords(claim.text)
+    return sorted(papers, key=lambda p: _keyword_coverage(keywords, p), reverse=True)
+
+
+@dataclass(frozen=True)
+class _Judged:
+    """What is known about one claim after some searches."""
+
+    matches: tuple[Match, ...]
+    closest: tuple[Match, ...]
+    searches: int = 1
+    queries: tuple[str, ...] = ()
+    """Of the later searches."""
+    found: int = 0
+
+
+def _search_again(
+    claim: Claim,
+    first: _Judged,
+    pool: Sequence[Paper],
+    *,
+    ask: Callable[[str], str],
+    search: Callable[[list[str]], list[Paper]],
+    shortlist: Callable[[Claim, list[Paper]], list[Paper]],
+    rounds: int,
+) -> _Judged:
+    """Search in the words of the closest papers until no new paper covers a part of the claim.
+
+    The closest papers so far are judged again with the new ones, so the final list is chosen
+    among all of them.
+    """
+    now, known = first, list(pool)
+    while now.searches < rounds and not any(
+        len(m.quotes) == len(claim.criteria) for m in now.matches
+    ):
+        near = [m.paper for m in (*now.matches[:CLOSEST_PAPERS], *now.closest)]
+        tried = [*claim.queries, *now.queries]
+        payload = ask_json(
+            ask,
+            _FOLLOW_PROMPT.format(
+                claim=claim.text,
+                papers=wrap_untrusted(
+                    "\n\n".join(f"{p.title}\n{p.abstract[:_ABSTRACT_CHARS]}" for p in near),
+                    "paper titles and abstracts",
+                ),
+                queries="\n".join(f"- {q}" for q in tried),
+                count=_QUERIES_PER_ROUND,
+            ),
+        )
+        old = {normalize_text(q) for q in tried}
+        wanted = [q for q in read_strings(payload.get("queries")) if normalize_text(q) not in old]
+        if not wanted:
+            break
+        queries = wanted[:_QUERIES_PER_ROUND]
+        try:
+            found = search(queries)
+        except Exception:  # noqa: BLE001 - the verdict of the searches so far stands
+            logger.warning("Novelty check: a further literature search failed", exc_info=True)
+            break
+        seen = {normalize_text(p.title) for p in known}
+        known_too = _pool([*known, *found])
+        new = [p for p in known_too if normalize_text(p.title) not in seen]
+        now = replace(
+            now,
+            searches=now.searches + 1,
+            queries=(*now.queries, *queries),
+            found=now.found + len(found),
+        )
+        if not new:
+            break
+        closest = [m.paper for m in now.closest]
+        answer = _judge(claim, [*shortlist(claim, _by_keyword(claim, new)), *closest], ask)
+        if answer is None:
+            break
+        matches = (*now.matches, *answer[0])
+        now = replace(
+            now,
+            matches=tuple(sorted(matches, key=lambda m: -len(m.quotes))),
+            closest=answer[1] or now.closest,
+        )
+        known = known_too
+        if not answer[0]:
+            break
+    return now
+
+
 def find_web_overlaps(
     topic: str, claims: Sequence[Claim], *, api_key: str = ""
 ) -> dict[int, tuple[Match, ...]]:
@@ -511,6 +622,7 @@ def check_novelty(
     search: Callable[[list[str]], list[Paper]],
     shortlist: Callable[[Claim, list[Paper]], list[Paper]] = first_papers,
     web_check: Callable[[Sequence[Claim]], Mapping[int, tuple[Match, ...]]] | None = None,
+    rounds: int = 1,
 ) -> NoveltyReport:
     """Check each hypothesis against published work.
 
@@ -522,6 +634,7 @@ def check_novelty(
         search: Finds papers for a list of queries.
         shortlist: Chooses the papers to judge for a claim. It gets all in keyword order.
         web_check: Finds overlaps by web search, by claim index.
+        rounds: Most searches per claim. Each after the first starts from the closest papers.
 
     Returns:
         One verdict per hypothesis. A failed call gives ``unknown``.
@@ -533,8 +646,8 @@ def check_novelty(
 
     claims = _extract_claims(topic, hypotheses, ask)
     # One query per claim before any claim gets its second.
-    rounds = range(_QUERIES_PER_CLAIM)
-    queries = [c.queries[i] for i in rounds for c in claims if i < len(c.queries)][:_MAX_QUERIES]
+    turns = range(_QUERIES_PER_CLAIM)
+    queries = [c.queries[i] for i in turns for c in claims if i < len(c.queries)][:_MAX_QUERIES]
     found: list[Paper] = []
     if queries:
         try:
@@ -544,26 +657,38 @@ def check_novelty(
     pool = _pool([*seen, *found])
     web = web_check(claims) if web_check else {}
 
+    total = len(found)
     verdicts: list[NoveltyVerdict] = []
     for index, claim in enumerate(claims):
-        judged: tuple[Match, ...] | None = None
-        closest: tuple[Match, ...] = ()
+        judged: _Judged | None = None
         # One criterion is too little to call a claim covered.
         if len(claim.criteria) > 1 and pool:
-            keywords = _extract_keywords(claim.text)
-            by_keyword = sorted(
-                pool,
-                key=lambda p, kw=keywords: _keyword_coverage(kw, p),
-                reverse=True,
-            )
-            if answer := _judge(claim, shortlist(claim, by_keyword), ask):
-                judged, closest = answer
+            if answer := _judge(claim, shortlist(claim, _by_keyword(claim, pool)), ask):
+                judged = _search_again(
+                    claim,
+                    _Judged(*answer),
+                    pool,
+                    ask=ask,
+                    search=search,
+                    shortlist=shortlist,
+                    rounds=min(rounds, MAX_ROUNDS),
+                )
         from_web = web.get(index, ())
-        overlap = _overlap(claim, judged, from_web, searched=bool(found))
+        searched = bool(found) or bool(judged and judged.found)
+        overlap = _overlap(claim, judged.matches if judged else None, from_web, searched=searched)
         verdicts.append(
-            NoveltyVerdict(claim, overlap, (*(judged or ()), *from_web), closest=closest)
+            NoveltyVerdict(
+                claim,
+                overlap,
+                (*(judged.matches if judged else ()), *from_web),
+                closest=judged.closest if judged else (),
+                searches=judged.searches if judged else 1,
+            )
         )
-    return NoveltyReport(topic, tuple(verdicts), tuple(queries), len(found))
+        if judged:
+            queries += judged.queries
+            total += judged.found
+    return NoveltyReport(topic, tuple(verdicts), tuple(queries), total)
 
 
 def revise_covered(

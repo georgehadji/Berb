@@ -138,6 +138,78 @@ def _overlap(report: NoveltyReport) -> Overlap:
     return verdict.overlap
 
 
+class TestRepeatedSearch:
+    """Later searches start from the closest papers and end when they bring nothing closer."""
+
+    @staticmethod
+    def _run(batches: list[list[Paper]], rounds: int, follow: Any = None) -> tuple[Any, list[Any]]:
+        """Each search gives the next batch. A paper whose abstract has SMOOTHING meets part 1."""
+        searches: list[list[str]] = []
+
+        def search(queries: list[str]) -> list[Paper]:
+            searches.append(queries)
+            return batches[len(searches) - 1]
+
+        def judge(prompt: str) -> Any:
+            blocks = prompt.split("\n[")[1:]
+            return [
+                {"paper": n, "quotes": {"1": SMOOTHING}}
+                for n, block in enumerate(blocks, 1)
+                if SMOOTHING in block
+            ]
+
+        model = _model(judge)
+
+        def ask(prompt: str) -> str:
+            if "closest papers found so far" in prompt:
+                new = [f"again {len(searches)}"] if follow is None else follow
+                return json.dumps({"queries": new})
+            return model(prompt)
+
+        return (
+            check_novelty("topic", ["Hypothesis text"], (), ask=ask, search=search, rounds=rounds),
+            searches,
+        )
+
+    @staticmethod
+    def _paper(n: int, text: str = SMOOTHING) -> Paper:
+        return Paper(f"x{n}", f"Smoothing number {n}", year=2020, abstract=f"{text} Case {n}.")
+
+    def test_one_search_is_the_default(self) -> None:
+        report, searches = self._run([[OTHER]], rounds=1)
+        assert len(searches) == 1 and _overlap(report) is Overlap.NONE
+        assert report.to_dict()["hypotheses"][0]["searches"] == 1
+
+    def test_a_closer_paper_of_a_later_search_changes_the_verdict(self) -> None:
+        report, searches = self._run([[OTHER], [self._paper(1)], [OTHER]], rounds=3)
+        (verdict,) = report.verdicts
+        assert verdict.overlap is Overlap.PARTIAL and verdict.searches == len(searches) == 3
+        assert report.queries[-2:] == ("again 1", "again 2") and report.papers_found == 3
+
+    def test_it_ends_when_new_papers_cover_nothing(self) -> None:
+        far = self._paper(1, "Something else entirely is studied here.")
+        report, searches = self._run([[OTHER], [far]], rounds=3)
+        assert len(searches) == 2 and _overlap(report) is Overlap.NONE
+
+    def test_it_never_exceeds_the_bound(self) -> None:
+        batches = [[self._paper(n)] for n in range(9)]
+        report, searches = self._run(batches, rounds=9)
+        assert len(searches) == 3 and len(report.verdicts[0].matches) == 3
+
+    @pytest.mark.parametrize("follow", [[], ["a1"]], ids=["none", "already tried"])
+    def test_without_a_new_query_it_ends(self, follow: list[str]) -> None:
+        assert len(self._run([[OTHER]], rounds=3, follow=follow)[1]) == 1
+
+    def test_a_covered_claim_is_not_searched_again(self) -> None:
+        quotes = {"1": SMOOTHING, "2": SCALING}
+        ask = _model([{"paper": 1, "quotes": quotes}])
+        assert _check(ask, rounds=3).verdicts[0].searches == 1
+
+    def test_a_failed_later_search_keeps_the_verdict(self) -> None:
+        report, _ = self._run([[OTHER]], rounds=2)  # the second search raises
+        assert _overlap(report) is Overlap.NONE and report.verdicts[0].searches == 1
+
+
 class TestCheckNovelty:
     def test_one_paper_with_every_criterion_is_full(self) -> None:
         # Case and spacing may differ from the abstract.
@@ -470,7 +542,7 @@ def test_stage_8_judges_the_collected_and_the_found_papers(
         config=SimpleNamespace(base_url="https://openrouter.ai/api/v1"),
     )
     config = SimpleNamespace(
-        research=SimpleNamespace(topic="t"),
+        research=SimpleNamespace(topic="t", novelty_rounds=1),
         perplexity=SimpleNamespace(enabled=False),
         llm=SimpleNamespace(s2_api_key=""),
     )

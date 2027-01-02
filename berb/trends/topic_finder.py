@@ -12,6 +12,9 @@ the topics from gaps (3.6, 5 topics), so they come first.
 On request, a base model also invents abstracts (:mod:`berb.trends.topic_drafts`), and a
 third call turns the best ideas among them into topics.
 
+On request, the model also carries a solved problem of a distant field over to ours
+(:func:`analogous_topics`).
+
 These topics are candidates: nothing here shows that they are new. That is the
 job of :func:`berb.literature.novelty.check_novelty`.
 """
@@ -21,7 +24,7 @@ from __future__ import annotations
 import logging
 import math
 from collections.abc import Callable, Mapping, Sequence
-from dataclasses import asdict, dataclass, replace
+from dataclasses import asdict, dataclass, field, replace
 from itertools import chain, zip_longest
 from typing import Any
 
@@ -38,6 +41,7 @@ __all__ = [
     "Prediction",
     "Topic",
     "TopicReport",
+    "analogous_topics",
     "draft_topics",
     "find_topics",
     "free_topics",
@@ -154,6 +158,31 @@ Reply with JSON only:
 )
 
 
+_ANALOGY_PROMPT = (
+    """\
+You are a senior researcher in: {fields}.
+
+Propose {count} research topics by analogy. For each, take a question that a distant field of
+science has solved and that has the same structure as an open question in ours. Say which object
+there corresponds to which object here, and what the solution there then predicts here. Look for a
+shared structure, such as the same equation, conservation law, hierarchy or scaling, not for shared
+words. Say also where the analogy breaks, and test the prediction where it could break. Use a
+different distant field for each topic. Each topic must:
+"""
+    + _RULES
+    + """
+Propose fewer topics rather than weak ones.
+
+Reply with JSON only:
+{{"topics": [{{"""
+    + _FIELDS
+    + """,
+"analogy": {{"field": "the distant field", "solved": "what is known there",
+"mapping": "what corresponds to what", "breaks": "where the analogy could fail"}}}}]}}
+"""
+)
+
+
 def cite(paper: Paper) -> str:
     """The paper's title with its year, venue and link."""
     source = ", ".join(str(x) for x in (paper.year, paper.venue, paper.url) if x)
@@ -196,6 +225,8 @@ class Topic:
     gaps: tuple[Gap, ...]
     drafts: tuple[str, ...] = ()
     """Titles of the invented abstracts it comes from."""
+    analogy: Mapping[str, str] = field(default_factory=dict)
+    """The solved problem of another field it was carried over from, by the model's own account."""
 
     @property
     def prediction(self) -> str:
@@ -223,6 +254,7 @@ class Topic:
                 for g in self.gaps
             ],
             "drafts": list(self.drafts),
+            "analogy": dict(self.analogy),
         }
 
     def to_lines(self) -> list[str]:
@@ -248,6 +280,9 @@ class Topic:
             else "\nFrom abstracts that a base model invented, not from published work: "
             + "; ".join(self.drafts)
             if self.drafts
+            else "\nBy analogy, in the model's own account that nothing checked: in "
+            + "{field}, {solved} Mapping: {mapping} It could fail: {breaks}".format(**self.analogy)
+            if self.analogy
             else "\nThe model's own idea: no published sentence states this gap.",
         ]
         for gap in self.gaps:
@@ -421,6 +456,27 @@ def draft_topics(
     return topics[:count]
 
 
+def analogous_topics(
+    fields: Sequence[str], propose: Callable[[str], str], *, count: int = 8, max_hours: float = 24
+) -> list[Topic]:
+    """Topics carried over from solved problems of distant fields.
+
+    One is dropped if it does not say what corresponds to what, or if its source is one of *fields*.
+    """
+    prompt = _ANALOGY_PROMPT.format(fields=", ".join(fields), count=count, max_hours=max_hours)
+    own = {name.strip().lower() for name in fields}
+    topics: list[Topic] = []
+    for entry in read_entries(ask_json(propose, prompt), "topics"):
+        raw = entry.get("analogy")
+        raw = raw if isinstance(raw, dict) else {}
+        analogy = {key: _text(raw, key) for key in ("field", "solved", "mapping", "breaks")}
+        if not all(analogy.values()) or analogy["field"].lower() in own:
+            continue
+        if topic := _topic(entry, (), max_hours):
+            topics.append(replace(topic, analogy=analogy))
+    return topics[:count]
+
+
 def find_topics(
     fields: Sequence[str],
     *,
@@ -432,6 +488,7 @@ def find_topics(
     year_max: int = 0,
     free: bool = True,
     draft: Callable[[Sequence[Paper]], list[Draft]] | None = None,
+    by_analogy: bool = False,
 ) -> TopicReport:
     """Propose research topics: the model's own, and answers to what recent papers leave open.
 
@@ -447,6 +504,7 @@ def find_topics(
             topics from gaps, and fill the places that those leave empty.
         draft: Writes invented abstracts in the style of the papers found. Topics from
             them take turns with the others.
+        by_analogy: Also carry over solved problems of distant fields. They take turns too.
 
     Returns:
         The report.
@@ -481,5 +539,8 @@ def find_topics(
     drafted = draft_topics(
         fields, draft(papers) if draft else [], propose, count=count, max_hours=max_hours
     )
-    topics = [t for turn in zip_longest(own, drafted, topics) for t in turn if t]
+    carried = (
+        analogous_topics(fields, propose, count=count, max_hours=max_hours) if by_analogy else []
+    )
+    topics = [t for turn in zip_longest(own, drafted, carried, topics) for t in turn if t]
     return TopicReport(tuple(fields), tuple(topics[:count]), tuple(gaps), len(papers))

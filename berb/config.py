@@ -205,6 +205,10 @@ class ResearchConfig:
     by two vendors and decided by a third (berb/reasoning/debate.py). Needs OpenRouter and
     ``models.by_stage``."""
 
+    novelty_rounds: int = 1
+    """Stage 8: most literature searches per hypothesis, at most three. Each after the first uses
+    the words of the closest papers found so far (berb/literature/novelty.py)."""
+
     discovery: DiscoveryConfig = field(default_factory=DiscoveryConfig)
 
 
@@ -1196,6 +1200,9 @@ class RCConfig:
                 uploaded_file_paths=tuple(research.get("uploaded_file_paths") or ()),
                 challenge_decision=bool(
                     research.get("challenge_decision", ResearchConfig.challenge_decision)
+                ),
+                novelty_rounds=max(
+                    1, _safe_int(research.get("novelty_rounds"), ResearchConfig.novelty_rounds)
                 ),
                 discovery=_parse_discovery_config(research.get("discovery") or {}),
             ),

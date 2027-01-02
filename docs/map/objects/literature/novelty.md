@@ -26,7 +26,8 @@ This card was checked with uncommitted edits to `berb/literature/novelty.py`, `b
 2. At most 18 queries go through [[search-cascade]] (`RESULTS_PER_QUERY` results from each source). arXiv needs every word of a query of up to 4 words, and gets the plain query if that finds nothing. On 9 known papers (2027-01-02), two queries of 4 to 6 words found 2 in OpenAlex and none in arXiv; short ones found 8 in each, but they were written by someone who knew the papers. The papers join those already in `candidates.jsonl`.
 3. Per claim, `berb/literature/closest.py`, `closest_papers` chooses what one model call judges: the 40 papers that the decision model (`berb/llm/decisions.py`) scores highest on the criteria, and the first 20 of `berb/llm/rerank.py`, `try_rerank`. Without the decision model (`models.decisions: false`, too little money, or a failed call) it is the first 40 of the reranker, and without that the first 40 by keywords.
 4. The judge also names the 5 nearest papers that meet no criterion, with how each differs (`NoveltyVerdict.closest`). They never change the verdict.
-5. The judge is the `review` model when `models.by_stage` is on, else the model of stage 8. If the review model fails, the stage's model is asked once.
+5. With `research.novelty_rounds: 2` or `3` (default 1) a claim that is not `full` is searched again (`_search_again`): the model writes up to 4 queries in the words of the closest papers, and only new papers are judged, next to the closest ones. It ends when no paper of the round meets a criterion, when there is no new query or paper, or at `MAX_ROUNDS`. `searches` in the report says how many there were. Each round is one call for queries and one for the judge, for each hypothesis.
+6. The judge is the `review` model when `models.by_stage` is on, else the model of stage 8. If the review model fails, the stage's model is asked once.
 
 | Verdict | Meaning |
 |---|---|
