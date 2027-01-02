@@ -247,13 +247,15 @@ def _propose(config: RCConfig, models: Models, args: argparse.Namespace, out: Pa
         raise SystemExit("No usable draft.")
     ask = models.asker("reasoning")
     new = topics_from_drafts(args.fields, drafts, ask, args.count, args.max_hours)
+    if not new:
+        raise SystemExit("No topic from the drafts, so the second paid call was not made.")
     own = [
         t.to_dict()
         for t in free_topics(args.fields, ask, count=args.count, max_hours=args.max_hours)
     ]
     print(f"{len(new)} topics from drafts, {len(own)} from the reasoning model alone")
-    if not new or not own:
-        raise SystemExit("One source gave no topic, so there is nothing to compare.")
+    if not own:
+        raise SystemExit("No topic from the reasoning model alone: nothing to compare.")
     rows = [
         [{"origin": origin, "topic": t} for t in topics]
         for origin, topics in (("drafts", new), ("own", own))
