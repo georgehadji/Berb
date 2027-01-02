@@ -115,6 +115,9 @@ JULIA RULES (they override anything above that says otherwise):
   Without that argument, main.jl runs the experiment and prints no validation_error line.
 - Print every result on a line of its own, without @info, and flush(stdout) after it:
   println("condition=$name seed=$seed {metric}: $value")
+- Print as results also what the paper will quote about them: derived constants (frequencies,
+  strengths, time limits), the number of orbits, and each interval and ratio. The paper may not
+  state a number that no line contains.
 - After the results print one line for each hypothesis, println("verdict: ..."), with the numbers
   compared, the limit and supported, refuted or undecided, computed by the rule of the plan. Print
   println("note: ...") for what a reader must know to judge the results, such as cases left out.
