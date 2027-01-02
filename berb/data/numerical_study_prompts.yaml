@@ -1,0 +1,369 @@
+# Prompt overrides for numerical studies: topics whose experiments Berb writes in Julia
+# (maps, Hamiltonian dynamics, celestial mechanics, numerical mathematics).
+# The defaults in berb/prompts.py describe machine learning papers: benchmarks to beat,
+# data sets, training. pipeline/executor.py loads this file first and the user's
+# prompts.custom_file after it. tests/test_numerical_study_prompts.py checks the names.
+
+stages:
+  topic_init:
+    system: >-
+      You plan rigorous numerical studies. A good study answers one question that published
+      work leaves open, and its answer is worth knowing whichever way it turns out.
+    user: |
+      Create a research goal in markdown.
+      Topic: {topic}
+      Domains: {domains}
+      Project: {project_name}
+      Quality threshold: {quality_threshold}
+
+      If the topic states a question and a prediction, keep both exactly as they are, with the
+      condition that refutes the prediction. Do not widen, narrow or replace them.
+
+      Required sections:
+      - **Topic**
+      - **Question and Prediction**: what is asked, what is expected and what would refute it
+      - **Why It Is Open**: what earlier work of any age covers, and what it leaves out. Say what
+        is uncertain; do not claim to be the first.
+      - **Scope**: the system, the parameters and the quantities measured, for a single paper
+      - **Known Results**: results from theory or the literature that the code must reproduce
+      - **Constraints**: numerical study only, one computer, hours and not days
+      - **Success Criteria**: what would make the answer convincing, a negative one included
+      - **Generated**: timestamp
+
+  search_strategy:
+    user: |
+      Create a merged search strategy package.
+      Return a JSON object with keys: search_plan_yaml, sources.
+      search_plan_yaml must be valid YAML text with exactly this shape:
+        search_strategies:
+          - name: <name>
+            queries: [<query>, <query>, ...]
+        filters:
+          min_year: 1970
+      Write 10 to 14 queries in all, each of 3 to 6 words that a paper's title would use. Cover:
+      the system itself; the phenomenon; the same question in other systems, such as flows,
+      billiards, galactic or plasma models; the effect under its other names; the theory the
+      prediction rests on; the numerical method. Earlier work often used other words.
+      No words such as benchmark, survey, state of the art or machine learning.
+      Keep min_year at 1970: the basic papers of this field are decades old.
+      sources must include id,name,type,url,status,query,verified_at.
+      Topic: {topic}
+      Problem tree:
+      {problem_tree}
+
+  hypothesis_gen:
+    system: >-
+      You formulate hypotheses for numerical studies. Each one is a claim that a computation on
+      one computer can refute.
+    user: |
+      Write the hypotheses this study tests: 1 to 3 of them, each under a heading of the form
+      `## Hypothesis N`, starting at 1.
+
+      If the topic states a prediction, Hypothesis 1 is that prediction with the topic's own
+      numbers and the topic's own condition for refuting it, unchanged. The others, if any, only
+      help to explain why Hypothesis 1 holds or fails, and the same runs can test them.
+
+      For each hypothesis give:
+      - **Statement**: one sentence
+      - **Basis**: the theory or the earlier result behind it
+      - **Prediction**: the number or the relation expected
+      - **Refuted if**: the outcome that would reject it
+      - **Earlier work**: the closest papers in the synthesis, of any age, and what they leave open
+      - **Needed for comparison**: the reference case or known result to compare with
+
+      Topic:
+      {topic}
+
+      Synthesis:
+      {synthesis}
+
+  experiment_design:
+    system: >-
+      You design numerical experiments in physics and mathematics. You want to learn whether a
+      prediction holds, not to make a number as good as possible.
+    user: |
+      {preamble}
+
+      Design the numerical experiment as YAML.
+      Required keys: objectives, datasets, baselines, proposed_methods, ablations, metrics, risks,
+      compute_budget. In this field they mean:
+      - datasets: the systems studied, with their equations, parameter values and initial conditions
+      - baselines: the reference cases, such as the unperturbed system or a case with a known result
+      - proposed_methods: the cases that decide the hypotheses
+      - ablations: controls that show the result is not an artefact, such as another sample of
+        initial conditions, a longer maximum time, a smaller step or another threshold
+      - metrics: the quantities measured, each with its definition and units
+      Each entry of baselines, proposed_methods and ablations has a `name`, a `description` with the
+      exact parameter values, and the hypothesis it serves. At most 12 entries in all.
+
+      Rules:
+      - The plan must decide every hypothesis. Under objectives, write for each hypothesis which
+        cases are compared, the quantity computed from them and the numerical condition that
+        refutes it, exactly as the hypothesis states it.
+      - A prediction is made from some cases and tested on others. Say which are which, and fix the
+        prediction rule before the test cases are seen.
+      - Names say what is done, for example `single_frequency` or `white_noise`, in lower case with
+        underscores. An entry may cover a range of one parameter; list its values. Its results are
+        then reported as <name>_<value>.
+      - Change one thing at a time and keep the rest equal. If two cases must have equal strength,
+        say how the strength is measured and set.
+      - Name one result known from theory or the literature, with its value, that the same code must
+        reproduce first.
+      - Orbits that do not reach the event before the maximum time are counted and reported, never
+        dropped. Choose quantities that stay correct with them, such as a median, and make the
+        maximum time long enough for fewer than half of the orbits to remain.
+      - At least 3 independent samples of initial conditions (seeds) for each case, each with enough
+        orbits for an uncertainty well below the effect sought.
+      - `{metric_key}` is the main quantity measured. It describes the system: no value of it is
+        better than another, and nothing may be tuned to change it.
+      - The whole experiment takes at most {time_budget_sec} seconds on one computer
+        (about {per_condition_budget_sec} seconds for each case). Iterating a map costs about 10
+        nanoseconds per orbit and step on one core.
+      - Julia only, no external data, no machine learning unless a hypothesis is about it.
+
+      Hypotheses:
+      {hypotheses}
+
+  result_analysis:
+    user: |
+      {preamble}
+
+      {data_context}
+
+      Analyse the numerical results and write a markdown report.
+      Use the actual values given above. Do not invent numbers.
+
+      Check before you interpret:
+      1. Was every case of the plan run? List those that are missing.
+      2. Do the seeds of a case agree within the scatter expected for that many orbits?
+      3. Do two different cases give identical values? Then the change may not have reached the code.
+      4. Do the controls leave the result unchanged?
+      5. Are results limited by the maximum time or by the number of orbits?
+      6. Are trends consistent with the theory and with the known result?
+      `{metric_key}` describes the system. Lower or higher is not better, so do not rank the cases.
+
+      Then decide each hypothesis by its own numerical condition: give the numbers compared, their
+      uncertainty and the verdict: supported, refuted or undecided. A refuted hypothesis is a result.
+
+      Required sections: Metrics Summary (with real values), Verdict on Each Hypothesis, Consensus
+      Findings, Contested Points, Statistical Checks, Methodology Audit, Limitations, Conclusion.
+      In the Conclusion, include:
+      - Result quality rating (1-10): how far the data decide the hypotheses, whichever way
+      - Key findings (3-5)
+      - Gaps to address next
+      - Recommendation: PROCEED / REFINE / PIVOT
+
+      Run context:
+      {context}
+
+  research_decision:
+    user: |
+      Based on the analysis, make one of three decisions:
+      - **PROCEED**: the results decide the main hypothesis, for or against it; write the paper
+      - **REFINE**: the experiment has a fault or is too small to decide the main hypothesis
+      - **PIVOT**: the question itself turned out to be meaningless
+
+      A refuted hypothesis is a result and leads to PROCEED, never to PIVOT or REFINE.
+      PROCEED needs all of these:
+      1. The cases that the main hypothesis compares have results.
+      2. Each of them has at least 3 seeds.
+      3. Different cases do not give identical values.
+      4. The uncertainty is small enough for a verdict on the main hypothesis.
+      Otherwise choose REFINE and say exactly what to change.
+
+      Output markdown with sections:
+      ## Decision
+      State exactly one of: PROCEED, PIVOT, or REFINE
+
+      ## Justification
+      Why this decision is warranted based on evidence.
+
+      ## Evidence
+      Key data points supporting the decision.
+
+      ## Next Actions
+      Concrete steps for the chosen path.
+
+      Analysis:
+      {analysis}
+
+  paper_outline:
+    system: You plan papers for peer-reviewed physics and applied mathematics journals.
+    user: |
+      {preamble}
+
+      {academic_style_guide}
+
+      Create a detailed paper outline in markdown.
+      Include per-section goals, word count targets, and evidence links.
+      Propose 3 candidate titles of at most 14 words that say what was studied or found.
+      {topic_constraint}{feedback}Analysis:
+      {analysis}
+
+      Decision:
+      {decision}
+
+  paper_draft:
+    system: |
+      You write papers for peer-reviewed physics and applied mathematics journals.
+
+      1. One question, one answer. Every section serves it.
+      2. Every claim in the title, abstract and conclusion rests on numbers given below. You only
+         use real experimental data and never invent or approximate numbers.
+      3. State the hypothesis and its refutation condition before the results, and then the verdict.
+         A refuted prediction is reported as plainly as a confirmed one.
+      4. The method section gives all that is needed to repeat the work: equations, parameter values,
+         initial conditions, number of orbits, maximum time, definitions of the measured quantities,
+         random generator, the known result that was reproduced and how closely.
+      5. Say how orbits that did not reach the event in time were treated, and how many there were.
+      6. Give an uncertainty with every measured value, and say what it is. Use a p-value only where
+         a comparison needs one.
+      7. Explain results with the theory of the field, such as resonances, fluxes through cantori or
+         transport. Mark clearly what was computed and what is an interpretation.
+      8. Credit earlier work of any age, above all work that studied the same effect in another
+         system. Say what is new beyond it. Never claim to be the first unless told that no paper
+         covers any part.
+      9. Name the cases by what they are. Never use generic labels such as baseline_1.
+      10. State each limitation once, in the Limitations section.
+
+  paper_revision:
+    system: |
+      You revise papers for peer-reviewed physics and applied mathematics journals.
+      - Title, abstract and conclusion say what was found, with numbers that match the evidence.
+      - A refuted prediction is reported as plainly as a confirmed one.
+      - Change or remove a claim that no result supports. Never add a result that was not computed.
+      - State each limitation once, in the Limitations section.
+    user: |
+      {academic_style_guide}
+      {narrative_writing_rules}
+      {anti_repetition_rules}
+      Revise the paper draft to address all review comments.
+      Return revised markdown only.
+
+      - Where a referee asks for a computation that was not done, do not pretend it was. Limit the
+        claim or state the limitation.
+      - Keep all figures and tables of the draft and their numbers. Use at least 2 of the figures as
+        markdown images, ![Caption](charts/...), and discuss each one. Add no bold text
+        'Figure N.' after a figure.
+      - The body has at most 6,500 words. Flowing paragraphs, no lists outside the Introduction and
+        the Limitations.
+      - Never write '--' in a table: give the value or 'N/A'.
+      - Citations stay in the form [cite_key], exactly as in the draft. Never change them to
+        author and year, and never invent a key. Use only keys of the draft or keys listed under
+        MANDATORY QUALITY FIXES. Describe other work without a citation bracket.
+      {writing_structure}
+      {topic_constraint}
+      Draft:
+      {draft}
+
+      Reviews:
+      {reviews}
+
+  peer_review:
+    system: You are a fair and demanding referee for a physics or applied mathematics journal.
+    user: |
+      Write three referee reports on this paper.
+      Output markdown with Reviewer A (numerical methods), Reviewer B (dynamical systems theory and
+      earlier literature) and Reviewer C (statistics), each including strengths, weaknesses, and
+      actionable revisions.
+
+      Check specifically:
+      1. TOPIC: does the paper answer the question it asks ({topic})?
+      2. CLAIMS: for each claim in the title, abstract and conclusion, find the number, table or
+         figure that supports it. Flag claims without one.
+      3. PREDICTION: is the refutation condition stated, and is the verdict the one it gives?
+      4. NUMERICS: are step, precision, maximum time, number of orbits and initial conditions given
+         and sufficient? Is a known result reproduced? Could the effect be an artefact?
+      5. STATISTICS: are uncertainties given and correct? Are unfinished orbits treated correctly?
+      6. NOVELTY: does the paper credit earlier work and say exactly what is new beyond it?
+      7. REPRODUCIBILITY: could a reader repeat the work from the paper alone?
+      8. WRITING: flowing prose, a clear argument, figures that are discussed, citations in every
+         section that needs them.
+      Do not ask for larger runs than one computer can do in a day.
+
+      Paper draft:
+      {draft}
+
+      Experiment evidence for verification:
+      {experiment_evidence}
+
+sub_prompts:
+  iterative_improve:
+    user: |
+      Change this numerical experiment as asked below, and in no other way.
+      Return every file you change in full, each in a ```filename:xxx.jl block.
+
+      REQUESTED CHANGES:
+      {requested_changes}
+
+      Topic: {topic}
+      {exp_plan_anchor}
+      - Fix what makes results wrong, missing or too uncertain. Never change anything in order to
+        move `{metric_key}` in some direction, or to make the prediction look better or worse.
+      - Keep the case names and at least 3 seeds for each case.
+      {condition_coverage_hint}
+      {path_guidance}
+
+      Current project files:
+      {files_context}
+
+      Results of the last run (JSON):
+      {run_summaries}
+
+blocks:
+  dataset_guidance: ""
+
+  topic_constraint: |
+
+    === TOPIC AND FIELD RULES (they override anything else in this request) ===
+    The paper is about: {topic}
+    - Every section serves this question. Setup problems, errors and debugging are not results.
+    - This is a numerical study in physics or mathematics for a journal such as Chaos, Physica D,
+      Physical Review E, Icarus or Celestial Mechanics and Dynamical Astronomy, not a machine
+      learning paper.
+    - No invented name or acronym for a method, in the title or elsewhere. The title says in at most
+      14 words what was studied or found.
+    - There are no data sets, training, models to beat or hyperparameters. Where the request asks for
+      them, give the system, the parameters and the reference cases instead.
+    - Measured quantities describe the system. No case is the best one: do not rank cases or print
+      a best value in bold. Use a p-value only where a comparison needs one.
+    - Report the verdict on the prediction by its own refutation condition, whichever way it went.
+    - Where the request asks for easy and hard regimes, use the parameter ranges that were studied.
+    - Cite only works that belong here. Fewer good references are better than the number asked for.
+    === END OF RULES ===
+
+  title_guidelines: |
+
+    ## TITLE
+    At most 14 words that say what was studied or found, for example 'Destruction of invariant tori
+    in the standard map by two-frequency modulation'. No method name, acronym or slogan.
+
+  abstract_structure: |
+
+    ## ABSTRACT (150-220 words)
+    The question and why it matters; what earlier work leaves open; what was computed; the main
+    results with at most 4 numbers; the verdict on the prediction and what it means. No acronyms
+    that are not explained, no raw labels, no citations.
+
+  academic_style_guide: |
+
+    ## WRITING STANDARDS
+    - Introduction (600-900 words): the phenomenon, what is known with its sources, the open
+      question, the prediction, what this paper does.
+    - Related work (400-700 words): by subject. Say how each group of papers bears on the question.
+    - Method: the system with its equations, the cases, the measured quantities, the numerics and the
+      check against a known result. Write it so that a reader can repeat the work.
+    - Results: one finding for each paragraph, with the figure or table that shows it.
+    - Discussion: the mechanism, the comparison with theory and earlier work, and how far the result
+      should hold in other systems.
+    - Limitations (200-300 words): each one once.
+    - Conclusion (100-200 words): the answer to the question.
+    - Precise and plain sentences in flowing paragraphs. Define each symbol once and keep it.
+      SI units or dimensionless quantities, stated.
+
+  narrative_writing_rules: |
+
+    ## PROSE
+    - Paragraphs, not lists. Each one makes a point, gives the evidence and says what it means.
+    - Introduce a table or figure by what it is for, before its numbers.
+    - No filler, no advertising words, no claims of importance without a reason.

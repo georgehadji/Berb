@@ -55,10 +55,14 @@ REQUIREMENTS:
   conditions. Conditions must really differ in method or parameters.
 - Choose the known result for `main.jl validate` so that it tests the equations and the method the
   experiment depends on.
+- A condition that covers a range of a parameter prints one result for each value, as
+  condition=<name>_<value>. Results derived from others, such as the ratio of a predicted to a
+  measured value, go on lines of the same form with their own metric name.
 - Use at least 3 seeds (or 3 independent samples of initial conditions) per condition.
 - The whole run has {budget} seconds on one computer, Julia's compilation included. Time a small case
   first, choose sizes from that, and stop cleanly at 80% of the time with what is done.
-- `{metric}` is the primary metric: define it in a comment in main.jl. It is {direction}d.
+- `{metric}` is the primary metric: define it in a comment in main.jl. It describes the system, so
+  never tune anything to make it smaller or larger.
 """
 
 _ONE_FILE = """
@@ -174,7 +178,6 @@ def generate_julia_project(
         ),
         budget=experiment.time_budget_sec,
         metric=experiment.metric_key,
-        direction=experiment.metric_direction,
     )
     files: dict[str, str] = {}
     problems = ""

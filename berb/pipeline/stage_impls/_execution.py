@@ -21,6 +21,7 @@ from berb.experiment.validator import (
 )
 from berb.llm.client import LLMClient
 from berb.llm.registry import resolve, routes_by_stage
+from berb.pipeline._domain import is_numerical_study
 from berb.pipeline._helpers import (
     StageResult,
     _chat_with_prompt,
@@ -35,7 +36,7 @@ from berb.pipeline._helpers import (
     _safe_json_loads,
     _utcnow_iso,
 )
-from berb.pipeline._io_helpers import _is_from_dropped_hypothesis, _run_crashed
+from berb.pipeline._io_helpers import _is_from_dropped_hypothesis, _run_crashed, _stage_rank
 from berb.pipeline.contracts import StageContract
 from berb.pipeline.registry import register_stage
 from berb.pipeline.stages import Stage, StageStatus
@@ -686,6 +687,12 @@ def _runs_at_import(code: str) -> bool:
     return "main" in called if "main" in own else bool(called & (own | {"print"}))
 
 
+def _requested_changes(run_dir: Path) -> str:
+    """What the latest REFINE decision asks for, empty if this is the first round."""
+    decisions = sorted(run_dir.glob("stage-15_v*/decision.md"), key=_stage_rank)
+    return decisions[-1].read_text(encoding="utf-8")[:6000] if decisions else ""
+
+
 @register_stage(
     stage=Stage.ITERATIVE_REFINE,
     depends_on=frozenset({Stage.EXPERIMENT_RUN}),
@@ -802,10 +809,12 @@ def _execute_iterative_refine(
 
     maximize = metric_direction == "maximize"
 
+    numerical = is_numerical_study(config.research.topic)
+
     def _is_better(candidate: float | None, current: float | None) -> bool:
         if candidate is None:
             return False
-        if current is None:
+        if current is None or numerical:  # there, the latest run that worked counts
             return True
         return candidate > current if maximize else candidate < current
 
@@ -925,6 +934,8 @@ def _execute_iterative_refine(
             if isinstance(_prd_metric, (int, float)) and _is_better(_prd_metric, _best_prev_metric):
                 _best_prev_metric = _prd_metric
                 _best_prev_dir = _prd
+                if numerical:
+                    break
         elif _best_prev_dir is None:
             # No log but directory exists — use as fallback
             _best_prev_dir = _prd
@@ -1009,8 +1020,11 @@ def _execute_iterative_refine(
             (target_dir / fname).write_text(code, encoding="utf-8")
 
     # --- Helper: format all files for LLM context ---
-    if llm is None:
-        logger.info("Stage 13: LLM unavailable, saving original experiment as final")
+    requested_changes = _requested_changes(run_dir) if numerical else ""
+    nothing_to_do = numerical and baseline_metric is not None and not requested_changes
+    if llm is None or nothing_to_do:
+        stop_reason = "nothing_to_optimise" if nothing_to_do else "llm_unavailable"
+        logger.info("Stage 13: %s, saving original experiment as final", stop_reason)
         final_dir = stage_dir / "experiment_final"
         _write_project(final_dir, best_files)
         # Backward compat
@@ -1019,7 +1033,7 @@ def _execute_iterative_refine(
         log.update(
             {
                 "converged": True,
-                "stop_reason": "llm_unavailable",
+                "stop_reason": stop_reason,
                 "best_metric": best_metric,
                 "best_version": "experiment_final/",
                 "iterations": [
@@ -1158,6 +1172,7 @@ def _execute_iterative_refine(
             condition_coverage_hint=_condition_coverage_hint,
             topic=config.research.topic,
             exp_plan_anchor=_exp_plan_anchor,
+            requested_changes=requested_changes or "(none: make it run and report its results)",
             path_guidance=_pm.block(
                 "docker_mount_topology"
                 if config.experiment.mode == "docker"
@@ -1412,6 +1427,10 @@ def _execute_iterative_refine(
                     best_version = f"experiment_v{iteration}/"
                     iter_record["improved"] = True
                     no_improve_streak = 0
+                    if numerical:
+                        log["iterations"].append(iter_record)
+                        log["stop_reason"] = "experiment_ran"
+                        break
                 else:
                     no_improve_streak += 1
             else:

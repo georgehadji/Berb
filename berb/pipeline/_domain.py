@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+from pathlib import Path
+
 from berb.utils.keywords import DYNAMICS_KEYWORDS, DYNAMICS_SUBJECTS, mentions
 
 _DOMAIN_KEYWORDS: dict[str, tuple[list[str], str, str]] = {
@@ -195,6 +197,24 @@ _DOMAIN_KEYWORDS: dict[str, tuple[list[str], str, str]] = {
         "Nature, Science, Cell, PNAS",
     ),
 }
+
+
+# Replaces the prompts that assume a machine learning paper.
+NUMERICAL_STUDY_PROMPTS = (
+    Path(__file__).resolve().parents[1] / "data" / "numerical_study_prompts.yaml"
+)
+
+
+def is_numerical_study(topic: str) -> bool:
+    """Whether the experiments on *topic* are numerical ones, which Berb writes in Julia.
+
+    Such a study asks what a system does. Its metric has no better or worse value, so
+    nothing in the pipeline may optimise it or choose between results by it.
+    """
+    from berb.domains.detector import detect_domain
+    from berb.experiment.julia import JULIA_MAIN
+
+    return detect_domain(topic=topic).entry_point == JULIA_MAIN
 
 
 def _detect_domain(topic: str, domains: tuple[str, ...] = ()) -> tuple[str, str, str]:

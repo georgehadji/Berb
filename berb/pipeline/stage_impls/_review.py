@@ -20,7 +20,10 @@ from berb.integrity.revision_guard import (
     strength_advisory,
 )
 from berb.llm.client import LLMClient
-from berb.pipeline._domain import _detect_domain  # noqa: F401
+from berb.pipeline._domain import (
+    _detect_domain,  # noqa: F401
+    is_numerical_study,
+)
 from berb.pipeline._helpers import (
     StageResult,
     _chat_with_prompt,
@@ -204,7 +207,7 @@ def _execute_peer_review(
         # so it would bias stage 19's re-reviews of revisions that fixed those
         # issues. Stage 19 hands the same issues to the reviser via _quality_prefix.
         try:
-            _ens = _ref.build_ensemble(llm, config.writing.refinement)
+            _ens = _ref.build_ensemble(llm, config.writing.refinement, config.research.topic)
             _card, _revs, _meta = _ref.review_text(
                 _ens, draft + experiment_evidence, run_dir / "stage-17" / "paper_draft.md"
             )
@@ -963,9 +966,18 @@ def _execute_quality_gate(
         try:
             import asyncio
 
-            from berb.review.ensemble import AutomatedReviewerEnsemble, Decision
+            from berb.review.ensemble import (
+                AutomatedReviewerEnsemble,
+                Decision,
+                numerical_study_personas,
+            )
 
-            _ensemble = AutomatedReviewerEnsemble(llm_client=llm)
+            _ensemble = AutomatedReviewerEnsemble(
+                llm_client=llm,
+                personas=numerical_study_personas()
+                if is_numerical_study(config.research.topic)
+                else None,
+            )
             # P1-01: prepend the claim manifest + exp plan so every persona
             # shares the structured signal via the existing cached_prefix
             # mechanism (ensemble.py builds cached_prefix from paper_text) —
