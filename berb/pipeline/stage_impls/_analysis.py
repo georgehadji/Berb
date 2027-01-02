@@ -20,7 +20,7 @@ from berb.experiment.checks import evaluate, planned_checks, read_values
 from berb.experiment.sandbox import extract_statements, statements_block
 from berb.integrity import check_hypothesis_lock
 from berb.llm.client import LLMClient
-from berb.llm.registry import figure_vision_model
+from berb.llm.registry import figure_vision_model, routes_by_stage
 from berb.pipeline._domain import is_numerical_study
 from berb.pipeline._helpers import (
     StageResult,
@@ -38,8 +38,10 @@ from berb.pipeline._helpers import (
 from berb.pipeline._io_helpers import _run_crashed
 from berb.pipeline.contracts import StageContract
 from berb.pipeline.registry import register_stage
+from berb.pipeline.stage_impls._objections import Asker
 from berb.pipeline.stages import Stage, StageStatus
 from berb.prompts import PromptManager
+from berb.reasoning.debate import challenge, find_doubt
 
 logger = logging.getLogger(__name__)
 
@@ -998,6 +1000,59 @@ def _parse_decision(text: str) -> str:
     return "proceed"
 
 
+# What stages 16 to 23 cost in the first full run ($3.41), with some room.
+_KEEP_FOR_THE_PAPER_USD = 4.0
+_ARGUMENT_TOKENS = 8_192
+
+
+def _challenge_decision(
+    decision_md: str,
+    stage_dir: Path,
+    run_dir: Path,
+    analysis: str,
+    config: RCConfig,
+    llm: LLMClient,
+) -> str:
+    """*decision_md*, with a new decision on top if a doubtful one did not survive its challenge.
+
+    The exchange is kept in ``decision_challenge.json``. A clear decision costs nothing.
+    """
+    if not config.research.challenge_decision:
+        return decision_md
+    if not routes_by_stage(config):
+        logger.warning("Stage 15: a challenge needs models.by_stage on OpenRouter")
+        return decision_md
+    decision = _parse_decision(decision_md)
+    hypotheses = _read_prior_artifact(run_dir, "hypotheses.md") or ""
+    summary = _safe_json_loads(_read_prior_artifact(run_dir, "experiment_summary.json") or "", {})
+    doubt = find_doubt(decision, hypotheses, summary)
+    if doubt is None:
+        return decision_md
+    asker = Asker(llm, config, _KEEP_FOR_THE_PAPER_USD)
+    result = challenge(
+        decision,
+        doubt,
+        f"## Hypotheses\n{hypotheses}\n\n## Analysis\n{analysis}{statements_block(summary)}",
+        challenger=asker.ask("review_second", _ARGUMENT_TOKENS),
+        defender=asker.ask("reasoning", _ARGUMENT_TOKENS),
+        judge=asker.ask("review", _ARGUMENT_TOKENS),
+    )
+    logger.info("Stage 15: %s was challenged: %s", decision, result.outcome)
+    (stage_dir / "decision_challenge.json").write_text(
+        json.dumps(result.to_dict(), indent=2, ensure_ascii=False), encoding="utf-8"
+    )
+    if result.after == decision:
+        return decision_md
+    earlier = re.sub(r"^(#+ )", r"#\1", decision_md, flags=re.MULTILINE)
+    return (
+        f"# Research Decision\n\n## Decision\n{result.after.upper()}\n\n"
+        f"## Justification\n{result.challenge}\n\n> {' '.join(result.quote.split())}\n\n"
+        f"The first decision was {decision.upper()}. It was challenged because "
+        f"{doubt.reason}, and a third model decided.\n\n"
+        f"## The First Decision, No Longer Valid\n{earlier}\n"
+    )
+
+
 @register_stage(
     stage=Stage.RESEARCH_DECISION,
     depends_on=frozenset({Stage.RESULT_ANALYSIS}),
@@ -1118,7 +1173,7 @@ def _execute_research_decision(
             _safe_json_loads(_read_prior_artifact(run_dir, "experiment_summary.json") or "", {})
         )
         resp = _chat_with_prompt(llm, sp.system, _user)
-        decision_md = resp.content
+        decision_md = _challenge_decision(resp.content, stage_dir, run_dir, analysis, config, llm)
     else:
         decision_md = f"""# Research Decision
 
@@ -1165,7 +1220,11 @@ Generated: {_utcnow_iso()}
     return StageResult(
         stage=Stage.RESEARCH_DECISION,
         status=StageStatus.DONE,
-        artifacts=("decision.md", "decision_structured.json"),
+        artifacts=(
+            "decision.md",
+            "decision_structured.json",
+            *(p.name for p in stage_dir.glob("decision_challenge.json")),
+        ),
         evidence_refs=("stage-15/decision.md",),
         decision=decision,
     )

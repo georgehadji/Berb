@@ -15,7 +15,7 @@ Usage:
 
     # Or use the factory function
     from berb.reasoning.registry import create_reasoner
-    reasoner = create_reasoner("debate", llm_client, num_arguments=5)
+    reasoner = create_reasoner("jury", llm_client, jury_size=5)
 
 # Author: Georgios-Chrysovalantis Chatzivantsidis
 """
@@ -49,7 +49,7 @@ class ReasonerRegistry:
         reasoner = ReasonerRegistry.get("multi_perspective", llm_client)
 
         # Or create new instance
-        reasoner = ReasonerRegistry.create("debate", llm_client, num_arguments=5)
+        reasoner = ReasonerRegistry.create("jury", llm_client, jury_size=5)
     """
 
     # Registry storage: method_type -> (class, factory_func)
@@ -317,7 +317,7 @@ def get_reasoner(
     For async contexts, consider using await ReasonerRegistry.get_async() instead.
 
     Args:
-        method_type: Type of reasoner (e.g., "debate", "bayesian")
+        method_type: Type of reasoner (e.g., "jury", "bayesian")
         llm_client: LLM client for the reasoner
         **kwargs: Additional initialization arguments
 
@@ -342,7 +342,7 @@ def create_reasoner(
     Always creates a new instance (not singleton).
 
     Args:
-        method_type: Type of reasoner (e.g., "debate", "bayesian")
+        method_type: Type of reasoner (e.g., "jury", "bayesian")
         llm_client: LLM client for the reasoner
         **kwargs: Additional initialization arguments
 
@@ -351,8 +351,8 @@ def create_reasoner(
 
     Example:
         >>> from berb.reasoning.registry import create_reasoner
-        >>> debate1 = create_reasoner("debate", llm_client, num_arguments=3)
-        >>> debate2 = create_reasoner("debate", llm_client, num_arguments=5)
+        >>> jury1 = create_reasoner("jury", llm_client, jury_size=3)
+        >>> jury2 = create_reasoner("jury", llm_client, jury_size=5)
     """
     return ReasonerRegistry.create(method_type, llm_client=llm_client, **kwargs)
 
@@ -395,7 +395,6 @@ def auto_register_all() -> None:
     modules = [
         ("multi_perspective", MethodType.MULTI_PERSPECTIVE),
         ("bayesian", MethodType.BAYESIAN),
-        ("debate", MethodType.DEBATE),
         ("dialectical", MethodType.DIALECTICAL),
         ("research", MethodType.RESEARCH),
         ("socratic", MethodType.SOCRATIC),

@@ -22,7 +22,6 @@ class TestMethodType:
         """Test all method type values are defined."""
         assert MethodType.MULTI_PERSPECTIVE.value == "multi_perspective"
         assert MethodType.BAYESIAN.value == "bayesian"
-        assert MethodType.DEBATE.value == "debate"
         assert MethodType.DIALECTICAL.value == "dialectical"
         assert MethodType.RESEARCH.value == "research"
         assert MethodType.SOCRATIC.value == "socratic"
@@ -159,7 +158,7 @@ class TestReasoningResult:
     def test_error_result_classmethod(self):
         """Test error_result classmethod."""
         result = ReasoningResult.error_result(
-            method_type=MethodType.DEBATE,
+            method_type=MethodType.JURY,
             error="Connection timeout",
             retry_count=3,
         )

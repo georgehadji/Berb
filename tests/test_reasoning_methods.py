@@ -1,9 +1,8 @@
 """Tests for reasoning methods.
 
-This module tests all 8 reasoning methods:
+This module tests all 7 reasoning methods:
 - Multi-Perspective
 - Bayesian
-- Debate
 - Dialectical
 - Research
 - Socratic
@@ -24,7 +23,6 @@ from berb.reasoning.base import (
     create_context,
 )
 from berb.reasoning.bayesian import BayesianMethod
-from berb.reasoning.debate import DebateMethod
 from berb.reasoning.dialectical import DialecticalMethod
 from berb.reasoning.jury import JuryMethod
 from berb.reasoning.multi_perspective import MultiPerspectiveMethod
@@ -209,27 +207,6 @@ class TestBayesianMethod:
         assert posterior == pytest.approx(0.667, rel=0.01)
 
 
-class TestDebateMethod:
-    """Test Debate reasoning method."""
-
-    @pytest.mark.asyncio
-    async def test_execute_with_mock(self, mock_llm_client, sample_context):
-        """Test debate execution with mock LLM."""
-        method = DebateMethod(llm_client=mock_llm_client, num_arguments=2)
-        result = await method.execute(sample_context)
-        assert isinstance(result, ReasoningResult)
-        assert result.method_type == MethodType.DEBATE
-
-    @pytest.mark.asyncio
-    async def test_execute_fallback(self, sample_context):
-        """Test debate execution without LLM."""
-        method = DebateMethod(num_arguments=2)
-        result = await method.execute(sample_context)
-        assert isinstance(result, ReasoningResult)
-        # Should have fallback arguments
-        assert result.success is True
-
-
 class TestDialecticalMethod:
     """Test Dialectical reasoning method."""
 
@@ -388,7 +365,6 @@ class TestReasoningIntegration:
         methods = [
             MultiPerspectiveMethod(),
             BayesianMethod(),
-            DebateMethod(),
             DialecticalMethod(),
             ResearchMethod(),
             SocraticMethod(),
@@ -407,7 +383,6 @@ class TestReasoningIntegration:
         implemented_types = {
             MethodType.MULTI_PERSPECTIVE,
             MethodType.BAYESIAN,
-            MethodType.DEBATE,
             MethodType.DIALECTICAL,
             MethodType.RESEARCH,
             MethodType.SOCRATIC,
@@ -434,7 +409,7 @@ class TestErrorHandling:
             input_data={},  # No topic/hypothesis/question
         )
 
-        method = DebateMethod()
+        method = JuryMethod()
         result = await method.execute(ctx)
         assert result.success is False
         assert "missing" in result.error.lower()

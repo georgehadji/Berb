@@ -145,7 +145,7 @@ def collect_evidence(run_dir: Path, paper: str) -> Evidence:
 
 
 @dataclass
-class _Asker:
+class Asker:
     """Model calls by registry task, which never touch the money kept for later stages."""
 
     llm: LLMClient
@@ -231,7 +231,7 @@ def review(
     evidence: Evidence, config: RCConfig, llm: LLMClient, *, keep_usd: float
 ) -> ReviewReport:
     """Comments of every critic and of the citation check, each serious one decided if possible."""
-    asker = _Asker(llm, config, keep_usd)
+    asker = Asker(llm, config, keep_usd)
     seats = [Seat(task, asker.ask(task, _CRITIC_TOKENS)) for task in CRITICS]
     panel = convene(evidence.paper, evidence.for_critics(), seats)
     on_sources = check_citations(
