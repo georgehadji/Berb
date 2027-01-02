@@ -685,6 +685,6 @@ def test_every_result_reaches_the_paper_once(run_dir: Path) -> None:
 
     block, real = rc_executor._collect_raw_experiment_metrics(run_dir)
     assert real
-    assert block.count("case299") == 2  # the heading and its value
+    assert block.count("case299") == 1
     assert "pooled/time: 299.5" in block
     assert "total: 7" in block
