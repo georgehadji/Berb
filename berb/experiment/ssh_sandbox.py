@@ -21,6 +21,7 @@ from berb.experiment.sandbox import (
     SandboxResult,
     _scan_project_inputs,
     check_code_security,
+    inject_harness,
     parse_metrics,
     validate_entry_point,
     validate_entry_point_resolved,
@@ -91,7 +92,7 @@ class SshRemoteSandbox:
         script_path = staging / "main.py"
         script_path.write_text(code, encoding="utf-8")
 
-        self._inject_harness(staging)
+        inject_harness(staging)
 
         return self._execute(staging, entry_point="main.py", timeout_sec=timeout_sec)
 
@@ -135,7 +136,7 @@ class SshRemoteSandbox:
                 rejected_reason=rejection,
             )
 
-        self._inject_harness(staging)
+        inject_harness(staging)
 
         for src_item in project_dir.iterdir():
             dest = staging / src_item.name
@@ -197,13 +198,6 @@ class SshRemoteSandbox:
             return False, f"SSH connection to {config.host} timed out"
         except FileNotFoundError:
             return False, "ssh command not found on PATH"
-
-    @staticmethod
-    def _inject_harness(target_dir: Path) -> None:
-        harness_src = Path(__file__).parent / "harness_template.py"
-        if harness_src.exists():
-            dest = target_dir / "experiment_harness.py"
-            dest.write_text(harness_src.read_text(encoding="utf-8"), encoding="utf-8")
 
     # ------------------------------------------------------------------
     # Internals

@@ -93,41 +93,43 @@ def _get_evolution_overlay(run_dir: Path | None, stage_name: str) -> str:
     return ""
 
 
+_SANDBOX_SAFE_PACKAGES = {
+    "numpy",
+    "scipy",
+    "torch",
+    "sklearn",
+    "pandas",
+    "matplotlib",
+    "seaborn",
+    "tqdm",
+    "gymnasium",
+    "networkx",
+    "torchdiffeq",
+    "PIL",
+    "Pillow",
+    "timm",
+    "einops",
+    "torchmetrics",
+    "transformers",
+    "datasets",
+    "accelerate",
+    "peft",
+    "trl",
+    "sentencepiece",
+    "tokenizers",
+    "safetensors",
+}
+
+
 def _ensure_sandbox_deps(code: str, python_path: str) -> list[str]:
     """Extract required packages from import statements in code."""
     import re as _re
 
     imports = _re.findall(r"^(?:from|import)\s+(\S+)", code, _re.MULTILINE)
-    safe_packages = {
-        "numpy",
-        "scipy",
-        "torch",
-        "sklearn",
-        "pandas",
-        "matplotlib",
-        "seaborn",
-        "tqdm",
-        "gymnasium",
-        "networkx",
-        "torchdiffeq",
-        "PIL",
-        "Pillow",
-        "timm",
-        "einops",
-        "torchmetrics",
-        "transformers",
-        "datasets",
-        "accelerate",
-        "peft",
-        "trl",
-        "sentencepiece",
-        "tokenizers",
-        "safetensors",
-    }
     needed: set[str] = set()
     for imp in imports:
         top_level = imp.split(".")[0]
-        if top_level in safe_packages:
+        if top_level in _SANDBOX_SAFE_PACKAGES:
             needed.add(top_level)
     return sorted(needed)
 

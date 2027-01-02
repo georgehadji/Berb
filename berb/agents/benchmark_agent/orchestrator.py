@@ -8,7 +8,6 @@ generation stages.
 
 from __future__ import annotations
 
-import json
 import logging
 import time
 from dataclasses import dataclass, field
@@ -20,6 +19,7 @@ from berb.agents.benchmark_agent.acquirer import AcquirerAgent
 from berb.agents.benchmark_agent.selector import SelectorAgent
 from berb.agents.benchmark_agent.surveyor import SurveyorAgent
 from berb.agents.benchmark_agent.validator import ValidatorAgent
+from berb.config import BenchmarkAgentConfig
 
 logger = logging.getLogger(__name__)
 
@@ -27,26 +27,6 @@ logger = logging.getLogger(__name__)
 # ---------------------------------------------------------------------------
 # Configuration
 # ---------------------------------------------------------------------------
-
-
-@dataclass(frozen=True)
-class BenchmarkAgentConfig:
-    """Configuration for the BenchmarkAgent system."""
-
-    enabled: bool = True
-    # Surveyor
-    enable_hf_search: bool = True
-    max_hf_results: int = 10
-    enable_web_search: bool = False
-    max_web_results: int = 5
-    web_search_min_local: int = 3
-    # Selector
-    tier_limit: int = 2
-    min_benchmarks: int = 1
-    min_baselines: int = 2
-    prefer_cached: bool = True
-    # Orchestrator
-    max_iterations: int = 2  # max Acquirer→Validator retry loops
 
 
 # ---------------------------------------------------------------------------
@@ -195,20 +175,6 @@ class BenchmarkOrchestrator(AgentOrchestrator):
         )
         self._acquirer = AcquirerAgent(llm)
         self._validator = ValidatorAgent(llm)
-
-    def _save_artifact(self, name: str, data: Any) -> None:
-        """Save intermediate artifact to stage directory."""
-        if self._stage_dir is None:
-            return
-        self._stage_dir.mkdir(parents=True, exist_ok=True)
-        path = self._stage_dir / name
-        if isinstance(data, str):
-            path.write_text(data, encoding="utf-8")
-        else:
-            path.write_text(
-                json.dumps(data, indent=2, ensure_ascii=False, default=str),
-                encoding="utf-8",
-            )
 
     def orchestrate(self, context: dict[str, Any]) -> BenchmarkPlan:
         """Run the full benchmark selection pipeline.

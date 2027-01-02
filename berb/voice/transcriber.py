@@ -6,6 +6,8 @@ import logging
 from collections.abc import AsyncIterator
 from typing import Any
 
+from berb.llm import PROVIDER_PRESETS
+
 logger = logging.getLogger(__name__)
 
 
@@ -32,7 +34,7 @@ class VoiceTranscriber:
                 "httpx is required for voice transcription. Install with: pip install httpx"
             ) from e
 
-        url = self._api_url or "https://api.openai.com/v1/audio/transcriptions"
+        url = self._api_url or f"{PROVIDER_PRESETS['openai']['base_url']}/audio/transcriptions"
 
         import os
 

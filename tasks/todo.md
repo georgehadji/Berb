@@ -514,3 +514,22 @@ Detailed plans, deviations and verification:
 - [x] Review fixes: rounds 2, 3 (PR4) and 4 (PR5)
 - [ ] Real-LLM run with the features on, then `berb eval` SxS before any default flip
 - [x] PR6 targeted citation resolution (consumes PR5 `citation_hints`) — plan: `tasks/paper_orchestra_pr6_plan.md`
+
+---
+
+# Single source of truth (2027-01-02)
+
+Requested by George: "Make sure the SSOT principle applies to the whole project".
+
+- [x] Config parsers read their defaults from the dataclasses
+- [x] One stage list, one price catalogue, one provider table, one list of scholarly APIs
+- [x] `prompts.default.yaml` generated from `berb/prompts.py`
+- [x] Copied functions, classes and constants merged
+- [x] `tests/test_single_source_of_truth.py` guards all of it; owners listed in CLAUDE.md
+
+Review: two settings changed value because their two copies disagreed.
+A config file without `experiment.mode` now means `docker` (it meant
+`simulated`, which invents results), and one without
+`experiment.docker.fallback_to_sandbox` now means `false`.
+Not done: the dated plans and audits in the root, `docs/` and `tasks/` are
+records of their time and still hold old figures.

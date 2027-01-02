@@ -9,19 +9,16 @@ Data sources (in priority order):
 from __future__ import annotations
 
 import logging
-from pathlib import Path
 from typing import Any
 
 import yaml
 
 from berb.agents.base import AgentStepResult, BaseAgent
+from berb.agents.benchmark_agent.selector import _KNOWLEDGE_PATH
 from berb.utils.keywords import mentions
 
 logger = logging.getLogger(__name__)
 
-_KNOWLEDGE_PATH = (
-    Path(__file__).resolve().parent.parent.parent / "data" / "benchmark_knowledge.yaml"
-)
 
 # ---------------------------------------------------------------------------
 # HuggingFace Hub helpers (optional dependency)

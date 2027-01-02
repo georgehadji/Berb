@@ -91,8 +91,7 @@ provider-neutral part list that `LLMClient` encodes per wire format —
 base64 `source` block for the Anthropic adapter. Only inline base64 is
 supported; remote image URLs are deliberately out of scope.
 `model_supports_vision()` is the first and only reader of the
-`supports_vision` flag that `openrouter_models_data.py` declares on 173 of its
-335 models, and `LLMClient.chat` refuses an image for any model the catalogue
+`supports_vision` flag that `openrouter_models_data.py` declares per model, and `LLMClient.chat` refuses an image for any model the catalogue
 marks text-only (uncatalogued models fail open). This unblocked
 `experiment/plot_verdict.VLMPlotCritic`, which is selected over the pixel-only
 critic when `experiment.figure_agent.vision_model` is set. Refresh the
@@ -154,6 +153,24 @@ respectively `pipeline/experiment_repair.py`, `wizard/quickstart.py`,
 it produces the `is_buggy_plots` verdict that `experiment/search/scoring.py`
 gates on, which nothing had been setting.
 
+### Single Source of Truth
+
+Every fact has one owner; everything else imports it or is generated from it.
+`tests/test_single_source_of_truth.py` fails when a second copy appears. Before
+adding a constant, table or default, look for its owner here.
+
+| Fact | Owner |
+|------|-------|
+| Config defaults | the dataclasses in `berb/config.py` (parsers read `Cls.field`; components import these classes) |
+| Stage names, numbers, count | `Stage` in `berb/pipeline/stages.py` |
+| Model prices, context sizes, vision support | `berb/llm/openrouter_models_data.py`, read through `berb/llm/catalogue.py` |
+| Model per task and per stage | `TASK_PROFILES`, `STAGE_TASKS` in `berb/llm/registry.py` |
+| LLM provider URLs, key variables, default models | `PROVIDER_PRESETS` in `berb/llm/__init__.py` |
+| Scholarly API addresses, contact address | `berb/literature/endpoints.py` |
+| Prompts | `berb/prompts.py` (`prompts.default.yaml` is generated) |
+| Rules for generated Julia | `_RULES` in `berb/experiment/julia.py` |
+| Version | `__version__` in `berb/__init__.py` |
+
 ### Bridges (External Integrations)
 
 - `berb/metaclaw_bridge/` — MetaClaw skill injection (wired)
@@ -168,7 +185,7 @@ Run `berb setup` (or `berb init`) to generate `config.arc.yaml` from the example
 - `experiment.mode` — `sandbox | docker | ssh_remote | colab_drive`
 - `metaclaw_bridge.enabled` — Enable/disable MetaClaw integration
 
-LLM prompts are centralized in `prompts.default.yaml` (~150 KB).
+LLM prompts live in `berb/prompts.py`. `prompts.default.yaml` is the template users copy; regenerate it with `python scripts/export_prompts.py` after any prompt change.
 
 ### LLM Routing
 

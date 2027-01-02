@@ -6,33 +6,6 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
-# Maps pipeline stage names to stage numbers.
-STAGE_NAME_TO_NUMBER: dict[str, int] = {
-    "topic_init": 1,
-    "problem_decompose": 2,
-    "search_strategy": 3,
-    "literature_collect": 4,
-    "literature_screen": 5,
-    "knowledge_extract": 6,
-    "synthesis": 7,
-    "hypothesis_gen": 8,
-    "experiment_design": 9,
-    "code_generation": 10,
-    "resource_planning": 11,
-    "experiment_run": 12,
-    "iterative_refine": 13,
-    "result_analysis": 14,
-    "research_decision": 15,
-    "paper_outline": 16,
-    "paper_draft": 17,
-    "peer_review": 18,
-    "paper_revision": 19,
-    "quality_gate": 20,
-    "knowledge_archive": 21,
-    "export_publish": 22,
-    "citation_verify": 23,
-}
-
 # Valid categories in the new taxonomy.
 VALID_CATEGORIES = ("writing", "domain", "experiment", "tooling")
 

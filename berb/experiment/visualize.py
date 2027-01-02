@@ -18,6 +18,8 @@ import logging
 from pathlib import Path
 from typing import Any
 
+from berb.agents.figure_agent.style_config import COLORS_BRIGHT
+
 logger = logging.getLogger(__name__)
 
 try:
@@ -32,15 +34,7 @@ except ImportError:
     HAS_MATPLOTLIB = False
 
 # Paul Tol "bright" palette — colorblind-safe, publication-ready
-_PAUL_TOL_BRIGHT = [
-    "#4477AA",  # blue
-    "#EE6677",  # red/pink
-    "#228833",  # green
-    "#CCBB44",  # yellow
-    "#66CCEE",  # cyan
-    "#AA3377",  # purple
-    "#BBBBBB",  # grey
-]
+_PAUL_TOL_BRIGHT = COLORS_BRIGHT
 
 # Extended palette for many conditions (Tol muted + bright merged)
 _PAUL_TOL_EXTENDED = [

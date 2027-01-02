@@ -22,6 +22,7 @@ from pathlib import Path
 from typing import Any
 
 from berb.agents.base import AgentStepResult, BaseAgent
+from berb.experiment.docker_sandbox import DockerSandbox
 from berb.experiment.sandbox import safe_subprocess_env
 from berb.utils.sanitize import sanitize_figure_id
 
@@ -43,20 +44,6 @@ _MIN_FILE_SIZE = 1024  # 1 KB
 # Docker image for sandboxed visualization rendering.
 # The experiment image already has matplotlib, numpy, seaborn pre-installed.
 _VIZ_DOCKER_IMAGE = "berb/experiment:latest"
-
-
-def _docker_available() -> bool:
-    """Return True if Docker daemon is reachable."""
-    try:
-        cp = subprocess.run(
-            ["docker", "info"],
-            capture_output=True,
-            timeout=10,
-            check=False,
-        )
-        return cp.returncode == 0
-    except (FileNotFoundError, subprocess.TimeoutExpired):
-        return False
 
 
 class RendererAgent(BaseAgent):
@@ -90,7 +77,7 @@ class RendererAgent(BaseAgent):
 
         # Auto-detect Docker availability if not explicitly set
         if use_docker is None:
-            self._use_docker = _docker_available()
+            self._use_docker = DockerSandbox.check_docker_available()
         else:
             self._use_docker = use_docker
 

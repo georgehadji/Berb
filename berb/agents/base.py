@@ -13,6 +13,7 @@ import logging
 import re
 import threading
 from dataclasses import dataclass, field
+from pathlib import Path
 from typing import Any, Protocol
 
 logger = logging.getLogger(__name__)
@@ -216,6 +217,21 @@ class AgentOrchestrator:
         self.logger = logging.getLogger(f"{__name__}.orchestrator")
         self.total_llm_calls = 0
         self.total_tokens = 0
+        self._stage_dir: Path | None = None
+
+    def _save_artifact(self, name: str, data: Any) -> None:
+        """Save intermediate artifact to stage directory."""
+        if self._stage_dir is None:
+            return
+        self._stage_dir.mkdir(parents=True, exist_ok=True)
+        path = self._stage_dir / name
+        if isinstance(data, str):
+            path.write_text(data, encoding="utf-8")
+        else:
+            path.write_text(
+                json.dumps(data, indent=2, ensure_ascii=False, default=str),
+                encoding="utf-8",
+            )
 
     def _accumulate(self, result: AgentStepResult) -> None:
         """Track cumulative LLM usage."""

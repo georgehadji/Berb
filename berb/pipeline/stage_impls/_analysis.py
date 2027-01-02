@@ -812,26 +812,8 @@ Generated: {_utcnow_iso()}
     if config.experiment.figure_agent.enabled and llm is not None:
         try:
             from berb.agents.figure_agent import FigureOrchestrator
-            from berb.agents.figure_agent.orchestrator import (
-                FigureAgentConfig as _FACfg,
-            )
 
-            _fa_cfg = _FACfg(
-                enabled=True,
-                min_figures=config.experiment.figure_agent.min_figures,
-                max_figures=config.experiment.figure_agent.max_figures,
-                max_iterations=config.experiment.figure_agent.max_iterations,
-                render_timeout_sec=config.experiment.figure_agent.render_timeout_sec,
-                use_docker=config.experiment.figure_agent.use_docker,
-                docker_image=config.experiment.figure_agent.docker_image,
-                output_format=config.experiment.figure_agent.output_format,
-                gemini_api_key=config.experiment.figure_agent.gemini_api_key,
-                gemini_model=config.experiment.figure_agent.gemini_model,
-                nano_banana_enabled=config.experiment.figure_agent.nano_banana_enabled,
-                strict_mode=config.experiment.figure_agent.strict_mode,
-                dpi=config.experiment.figure_agent.dpi,
-            )
-            _fa = FigureOrchestrator(llm, _fa_cfg, stage_dir=stage_dir)
+            _fa = FigureOrchestrator(llm, config.experiment.figure_agent, stage_dir=stage_dir)
 
             # Build conditions list from condition_summaries
             _fa_conditions = list(_condition_summaries.keys()) if _condition_summaries else []

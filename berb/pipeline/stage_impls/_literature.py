@@ -13,6 +13,7 @@ import yaml
 
 from berb.adapters import AdapterBundle
 from berb.config import RCConfig
+from berb.literature.endpoints import ARXIV_API, S2_GRAPH
 from berb.literature.paper_mill import load_corpus as _load_tortured_phrase_corpus
 from berb.literature.paper_mill import screen_text as _screen_tortured_phrases
 from berb.literature.retraction import (
@@ -211,7 +212,7 @@ def _execute_search_strategy(
                 "id": "arxiv",
                 "name": "arXiv",
                 "type": "api",
-                "url": "https://export.arxiv.org/api/query",
+                "url": ARXIV_API,
                 "status": "available",
                 "query": topic,
                 "verified_at": _utcnow_iso(),
@@ -220,7 +221,7 @@ def _execute_search_strategy(
                 "id": "semantic_scholar",
                 "name": "Semantic Scholar",
                 "type": "api",
-                "url": "https://api.semanticscholar.org/graph/v1/paper/search",
+                "url": f"{S2_GRAPH}/paper/search",
                 "status": "available",
                 "query": topic,
                 "verified_at": _utcnow_iso(),

@@ -21,9 +21,10 @@ import urllib.request
 from dataclasses import dataclass, field
 from typing import Any
 
+from berb.literature.endpoints import S2_GRAPH
+
 logger = logging.getLogger(__name__)
 
-_S2_BASE = "https://api.semanticscholar.org/graph/v1"
 _S2_FIELDS = "title,authors,year,abstract,citationCount,externalIds,venue,url"
 _DEFAULT_TIMEOUT = 15  # seconds
 
@@ -119,7 +120,7 @@ class GoogleScholarClient:
                 "fields": _S2_FIELDS,
             }
         )
-        url = f"{_S2_BASE}/paper/search?{params}"
+        url = f"{S2_GRAPH}/paper/search?{params}"
         data = self._get(url)
         papers: list[ScholarPaper] = []
         for item in (data.get("data") or [])[:limit]:
@@ -135,7 +136,7 @@ class GoogleScholarClient:
                 "fields": _S2_FIELDS,
             }
         )
-        url = f"{_S2_BASE}/paper/{urllib.parse.quote(scholar_id)}/citations?{params}"
+        url = f"{S2_GRAPH}/paper/{urllib.parse.quote(scholar_id)}/citations?{params}"
         data = self._get(url)
         papers: list[ScholarPaper] = []
         for item in (data.get("data") or [])[:limit]:
@@ -153,7 +154,7 @@ class GoogleScholarClient:
                 "fields": "name,affiliations,citationCount,paperCount,hIndex",
             }
         )
-        url = f"{_S2_BASE}/author/search?{params}"
+        url = f"{S2_GRAPH}/author/search?{params}"
         data = self._get(url)
         results = []
         for item in (data.get("data") or [])[:5]:

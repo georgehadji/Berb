@@ -17,6 +17,7 @@ from pathlib import Path
 
 import pytest
 
+from berb.pipeline.stages import STAGE_NAME_TO_NUMBER
 from berb.skills.loader import (
     load_skill_file,
     load_skill_from_skillmd,
@@ -30,7 +31,7 @@ from berb.skills.matcher import (
     match_skills,
 )
 from berb.skills.registry import SkillRegistry
-from berb.skills.schema import STAGE_NAME_TO_NUMBER, Skill
+from berb.skills.schema import Skill
 
 # ── Fixtures ─────────────────────────────────────────────────────────
 

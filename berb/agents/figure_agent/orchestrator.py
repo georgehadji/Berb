@@ -11,7 +11,6 @@ Produces a ``FigurePlan`` consumed by paper draft and export stages.
 
 from __future__ import annotations
 
-import json
 import logging
 import time
 from dataclasses import dataclass, field
@@ -23,10 +22,10 @@ from berb.agents.figure_agent.codegen import CodeGenAgent
 from berb.agents.figure_agent.critic import CriticAgent
 from berb.agents.figure_agent.decision import FigureDecisionAgent
 from berb.agents.figure_agent.integrator import IntegratorAgent
-from berb.agents.figure_agent.nano_banana import _DEFAULT_MODEL as _DEFAULT_IMAGE_MODEL
 from berb.agents.figure_agent.nano_banana import NanoBananaAgent
 from berb.agents.figure_agent.planner import PlannerAgent
 from berb.agents.figure_agent.renderer import RendererAgent
+from berb.config import FigureAgentConfig
 
 logger = logging.getLogger(__name__)
 
@@ -34,33 +33,6 @@ logger = logging.getLogger(__name__)
 # ---------------------------------------------------------------------------
 # Configuration
 # ---------------------------------------------------------------------------
-
-
-@dataclass(frozen=True)
-class FigureAgentConfig:
-    """Configuration for the FigureAgent system."""
-
-    enabled: bool = True
-    # Planner
-    min_figures: int = 3
-    max_figures: int = 8
-    # Orchestrator
-    max_iterations: int = 3  # max CodeGen→Renderer→Critic retry loops
-    # Renderer security
-    render_timeout_sec: int = 30
-    use_docker: bool | None = None  # None = auto-detect
-    docker_image: str = "berb/experiment:latest"
-    # Code generation
-    output_format: str = "python"  # "python" or "latex"
-    # Nano Banana (Gemini image generation)
-    gemini_api_key: str = ""  # or set GEMINI_API_KEY env var
-    # Bare (unprefixed) id: Nano Banana calls Google's GenAI API directly.
-    gemini_model: str = _DEFAULT_IMAGE_MODEL
-    nano_banana_enabled: bool = True  # enable/disable image generation
-    # Critic
-    strict_mode: bool = False  # if True, any issue = fail
-    # Output
-    dpi: int = 300
 
 
 # ---------------------------------------------------------------------------
@@ -177,20 +149,6 @@ class FigureOrchestrator(AgentOrchestrator):
             )
 
         self._integrator = IntegratorAgent(llm)
-
-    def _save_artifact(self, name: str, data: Any) -> None:
-        """Save intermediate artifact to stage directory."""
-        if self._stage_dir is None:
-            return
-        self._stage_dir.mkdir(parents=True, exist_ok=True)
-        path = self._stage_dir / name
-        if isinstance(data, str):
-            path.write_text(data, encoding="utf-8")
-        else:
-            path.write_text(
-                json.dumps(data, indent=2, ensure_ascii=False, default=str),
-                encoding="utf-8",
-            )
 
     def orchestrate(self, context: dict[str, Any]) -> FigurePlan:
         """Run the full figure generation pipeline.

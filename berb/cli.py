@@ -32,6 +32,7 @@ from berb.config import (
     validate_server_bind,
 )
 from berb.health import print_doctor_report, run_doctor, write_doctor_report
+from berb.llm import PROVIDER_PRESETS
 
 if TYPE_CHECKING:
     from berb.literature.models import Paper
@@ -692,37 +693,27 @@ def cmd_wizard(args: argparse.Namespace) -> int:
     return 0
 
 
+# The `berb init` menu. Addresses and key names come from PROVIDER_PRESETS.
 _PROVIDER_CHOICES = {
-    "1": ("openai", "OPENAI_API_KEY"),
-    "2": ("openrouter", "OPENROUTER_API_KEY"),
-    "3": ("deepseek", "DEEPSEEK_API_KEY"),
-    "4": ("minimax", "MINIMAX_API_KEY"),
-    "5": ("acp", ""),
+    "1": "openai",
+    "2": "openrouter",
+    "3": "deepseek",
+    "4": "minimax",
+    "5": "acp",
 }
 
-_PROVIDER_URLS = {
-    "openai": "https://api.openai.com/v1",
-    "openrouter": "https://openrouter.ai/api/v1",
-    "deepseek": "https://api.deepseek.com/v1",
-    "minimax": "https://api.minimax.io/v1",
-}
-
+# (primary, fallbacks) written into a new config. OpenRouter is absent: the
+# example config is already an OpenRouter one, so its models stay as they are.
 _PROVIDER_MODELS = {
     "openai": ("gpt-4o", ["gpt-4.1", "gpt-4o-mini"]),
-    "openrouter": (
-        "openai/gpt-4o",
-        [
-            "openai/gpt-4.1",
-            "anthropic/claude-sonnet-5.6",
-            "openai/gpt-4o-mini",
-        ],
-    ),
     "deepseek": ("deepseek-v4-flash", ["deepseek-v4-pro"]),
     "minimax": ("MiniMax-M2.5", ["MiniMax-M2.5-highspeed"]),
 }
 
 
 def cmd_init(args: argparse.Namespace) -> int:
+    import yaml
+
     force = cast(bool, args.force)
     dest = Path("config.arc.yaml")
 
@@ -749,11 +740,10 @@ def cmd_init(args: argparse.Namespace) -> int:
     choice = "2"
     if sys.stdin.isatty():
         print("Select LLM provider:")
-        print("  1) openai       (requires OPENAI_API_KEY)")
-        print("  2) openrouter   (requires OPENROUTER_API_KEY)  [default]")
-        print("  3) deepseek     (requires DEEPSEEK_API_KEY)")
-        print("  4) minimax      (requires MINIMAX_API_KEY)")
-        print("  5) acp          (local AI agent — no API key needed)")
+        for number, name in _PROVIDER_CHOICES.items():
+            env = PROVIDER_PRESETS.get(name, {}).get("api_key_env", "")
+            note = f"(requires {env})" if env else "(local AI agent — no API key needed)"
+            print(f"  {number}) {name:<12} {note}{'  [default]' if number == choice else ''}")
         try:
             raw = input("Choice [2]: ").strip()
         except (EOFError, KeyboardInterrupt):
@@ -761,44 +751,25 @@ def cmd_init(args: argparse.Namespace) -> int:
         if raw in _PROVIDER_CHOICES:
             choice = raw
 
-    provider, api_key_env = _PROVIDER_CHOICES[choice]
+    provider = _PROVIDER_CHOICES[choice]
+    preset = PROVIDER_PRESETS.get(provider, {})
+    api_key_env = preset.get("api_key_env", "")
 
     content = example.read_text(encoding="utf-8")
 
-    # String-based replacement to preserve YAML comments.
-    # NOTE: these placeholders must match configs/config.arc.example.yaml's
-    # actual defaults (provider: "openrouter", not "openai-compatible") —
-    # a prior mismatch here silently no-op'd the entire customization step.
-    content = content.replace('provider: "openrouter"', f'provider: "{provider}"')
-
-    if provider == "acp":
-        # ACP doesn't need base_url or api_key
-        content = content.replace('base_url: "https://openrouter.ai/api/v1"', 'base_url: ""')
-        content = content.replace('api_key_env: "OPENROUTER_API_KEY"', 'api_key_env: ""')
-    else:
-        base_url = _PROVIDER_URLS.get(provider, "https://openrouter.ai/api/v1")
-        content = content.replace(
-            'base_url: "https://openrouter.ai/api/v1"', f'base_url: "{base_url}"'
-        )
-        if api_key_env:
-            content = content.replace(
-                'api_key_env: "OPENROUTER_API_KEY"', f'api_key_env: "{api_key_env}"'
-            )
-
+    # Replace the example's own values as text, to preserve its comments. They
+    # are read from the file, so the example can change without a change here.
+    old = (yaml.safe_load(content) or {}).get("llm") or {}
+    new = {"provider": provider, "base_url": preset.get("base_url", ""), "api_key_env": api_key_env}
     if provider in _PROVIDER_MODELS:
-        primary, fallbacks = _PROVIDER_MODELS[provider]
-        content = content.replace('primary_model: "openai/gpt-4o"', f'primary_model: "{primary}"')
-        # Replace fallback models block
-        # NOTE: must match configs/config.arc.example.yaml's actual fallback
-        # block, otherwise this replace() silently no-ops.
-        old_fallbacks = (
-            "  fallback_models:\n"
-            '    - "openai/gpt-4.1"\n'
-            '    - "anthropic/claude-sonnet-5.6"\n'
-            '    - "openai/gpt-4o-mini"'
+        new["primary_model"], fallbacks = _PROVIDER_MODELS[provider]
+        block = "  fallback_models:\n{}"
+        content = content.replace(
+            block.format("".join(f'    - "{m}"\n' for m in old.get("fallback_models") or ())),
+            block.format("".join(f'    - "{m}"\n' for m in fallbacks)),
         )
-        new_fallbacks = "  fallback_models:\n" + "".join(f'    - "{m}"\n' for m in fallbacks)
-        content = content.replace(old_fallbacks, new_fallbacks.rstrip("\n"))
+    for key, value in new.items():
+        content = content.replace(f'{key}: "{old.get(key)}"', f'{key}: "{value}"', 1)
 
     dest.write_text(content, encoding="utf-8")
     print(f"Created {dest} (provider: {provider})")

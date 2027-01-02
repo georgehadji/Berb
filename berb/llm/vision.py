@@ -32,6 +32,8 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
+from berb.llm.catalogue import find_model
+
 logger = logging.getLogger(__name__)
 
 __all__ = [
@@ -202,18 +204,8 @@ def model_supports_vision(model: str) -> bool | None:
         not catalogued at all — an absent entry is not evidence of absent
         vision support.
     """
-    from berb.llm.openrouter_models_data import OPENROUTER_MODELS
-
-    for key in _lookup_keys(model):
-        entry = OPENROUTER_MODELS.get(key)
-        if entry is not None:
-            return bool(entry.supports_vision)
-
-    bare = _bare_name(model)
-    for entry in OPENROUTER_MODELS.values():
-        if _bare_name(entry.id) == bare:
-            return bool(entry.supports_vision)
-    return None
+    entry = find_model(model)
+    return None if entry is None else bool(entry.supports_vision)
 
 
 def ensure_vision_capable(model: str) -> None:
@@ -325,16 +317,3 @@ def _to_anthropic_part(part: Any) -> dict[str, Any]:
     if isinstance(part, dict):
         return part
     return {"type": "text", "text": str(part)}
-
-
-def _lookup_keys(model: str) -> tuple[str, ...]:
-    """Candidate catalogue keys for `model`: as given, then variant-stripped."""
-    if ":" in model:
-        return (model, model.rsplit(":", 1)[0])
-    return (model,)
-
-
-def _bare_name(model: str) -> str:
-    """Drop the vendor prefix and any ``:variant`` suffix."""
-    name = model.rsplit(":", 1)[0] if ":" in model else model
-    return name.rsplit("/", 1)[-1]

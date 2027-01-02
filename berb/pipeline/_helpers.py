@@ -84,38 +84,6 @@ class StageResult:
 
 
 # ---------------------------------------------------------------------------
-# Constants
-# ---------------------------------------------------------------------------
-
-_SANDBOX_SAFE_PACKAGES = {
-    "numpy",
-    "scipy",
-    "torch",
-    "sklearn",
-    "pandas",
-    "matplotlib",
-    "seaborn",
-    "tqdm",
-    "gymnasium",
-    "networkx",
-    "torchdiffeq",
-    "PIL",
-    "Pillow",
-    "timm",
-    "einops",
-    "torchmetrics",
-    "transformers",
-    "datasets",
-    "accelerate",
-    "peft",
-    "trl",
-    "sentencepiece",
-    "tokenizers",
-    "safetensors",
-}
-
-
-# ---------------------------------------------------------------------------
 # Utility functions kept in core (used by multiple sub-modules)
 # ---------------------------------------------------------------------------
 

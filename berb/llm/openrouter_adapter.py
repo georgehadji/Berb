@@ -67,6 +67,7 @@ from typing import Any
 import httpx
 
 # Use existing LLMResponse from client module
+from berb.llm import PROVIDER_PRESETS
 from berb.llm.client import LLMResponse
 from berb.llm.openrouter_models_data import OPENROUTER_MODELS, OpenRouterModel
 
@@ -196,7 +197,7 @@ class OpenRouterProvider:
         self,
         api_key: str | None = None,
         model: str = "anthropic/claude-sonnet-4.6",
-        base_url: str = "https://openrouter.ai/api/v1",
+        base_url: str = PROVIDER_PRESETS["openrouter"]["base_url"],
         timeout: int = 120,
         max_retries: int = 3,
     ):

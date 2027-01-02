@@ -110,30 +110,37 @@ if TYPE_CHECKING:
     )
     from berb.llm.smart_client import SmartLLMClient
 
-# Provider presets for common LLM services.
+# Provider presets for common LLM services: the one place for a provider's
+# address and the name of its key.
 # Explicitly annotated: without it mypy widens `.get(provider, {})` at the
 # call sites to `object`, which then has no .get of its own.
 PROVIDER_PRESETS: dict[str, dict[str, str]] = {
     "openai": {
         "base_url": "https://api.openai.com/v1",
+        "api_key_env": "OPENAI_API_KEY",
     },
     "openrouter": {
         "base_url": "https://openrouter.ai/api/v1",
+        "api_key_env": "OPENROUTER_API_KEY",
     },
     "deepseek": {
         "base_url": "https://api.deepseek.com/v1",
+        "api_key_env": "DEEPSEEK_API_KEY",
         "default_model": "deepseek-v4-flash",
     },
     "xai": {
         "base_url": "https://api.x.ai/v1",
+        "api_key_env": "XAI_API_KEY",
         "default_model": "grok-4.5",
     },
     "perplexity": {
         "base_url": "https://api.perplexity.ai",
+        "api_key_env": "PERPLEXITY_API_KEY",
         "default_model": "sonar-pro",
     },
     "anthropic": {
         "base_url": "https://api.anthropic.com",
+        "api_key_env": "ANTHROPIC_API_KEY",
     },
     "kimi-anthropic": {
         "base_url": "https://api.kimi.com/coding/",
@@ -143,6 +150,7 @@ PROVIDER_PRESETS: dict[str, dict[str, str]] = {
     },
     "minimax": {
         "base_url": "https://api.minimax.io/v1",
+        "api_key_env": "MINIMAX_API_KEY",
     },
     "openai-compatible": {
         "base_url": None,  # Use user-provided base_url

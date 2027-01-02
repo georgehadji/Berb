@@ -5,7 +5,8 @@ from __future__ import annotations
 import logging
 import re
 
-from berb.skills.schema import STAGE_NAME_TO_NUMBER, Skill
+from berb.pipeline.stages import STAGE_NAME_TO_NUMBER
+from berb.skills.schema import Skill
 
 logger = logging.getLogger(__name__)
 

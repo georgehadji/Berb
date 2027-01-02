@@ -2,7 +2,7 @@
 
 This module provides comprehensive cost tracking for reasoning method
 executions across all 11 LLM providers, with support for:
-- Per-model pricing (100+ models)
+- Prices from the model catalogue
 - Provider diversity tracking
 - Cost budget enforcement
 - Quality-adjusted cost metrics
@@ -41,6 +41,8 @@ from datetime import UTC, datetime
 from enum import StrEnum
 from pathlib import Path
 from typing import Any
+
+from berb.llm.pricing import PricingTable
 
 logger = logging.getLogger(__name__)
 
@@ -113,7 +115,7 @@ class ExtendedReasoningCostTracker:
     """Track and analyze reasoning method costs across all 11 providers.
 
     Features:
-    - Complete pricing for 100+ models
+    - Prices from the model catalogue (``berb/llm/pricing.py``)
     - Provider diversity tracking (target: no provider >40%)
     - Cost budget enforcement
     - Quality-adjusted cost metrics
@@ -125,155 +127,6 @@ class ExtendedReasoningCostTracker:
         - macOS: ~/Library/Application Support/berb/cost_tracking.db
         - Linux: ~/.local/share/berb/cost_tracking.db
     """
-
-    # Complete pricing for all recommended models (per 1M tokens)
-    # Source: OpenRouter API /models endpoint (June 2026)
-    MODEL_PRICING: dict[str, tuple[float, float]] = {
-        # =====================================================================
-        # ANTHROPIC
-        # =====================================================================
-        "anthropic/claude-sonnet-4.6": (3.00, 15.00),
-        "anthropic/claude-sonnet-4.5": (3.00, 15.00),
-        "anthropic/claude-opus-4.6": (5.00, 25.00),
-        "anthropic/claude-opus-4.7": (5.00, 25.00),
-        "anthropic/claude-opus-4.7-fast": (30.00, 150.00),
-        "anthropic/claude-opus-4.8": (5.00, 25.00),
-        "anthropic/claude-opus-4.8-fast": (10.00, 50.00),
-        "anthropic/claude-opus-4.5": (5.00, 25.00),
-        "anthropic/claude-opus-4.1": (15.00, 75.00),
-        "anthropic/claude-haiku-4.5": (1.00, 5.00),
-        "anthropic/claude-fable-5": (0.01, 0.05),
-        # =====================================================================
-        # OPENAI
-        # =====================================================================
-        "openai/gpt-5.5": (5.00, 30.00),
-        "openai/gpt-5.5-pro": (30.00, 180.00),
-        "openai/gpt-5.4": (2.50, 15.00),
-        "openai/gpt-5.4-pro": (30.00, 180.00),
-        "openai/gpt-5.4-mini": (0.75, 4.50),
-        "openai/gpt-5.4-nano": (0.20, 1.25),
-        "openai/gpt-5.2": (1.75, 14.00),
-        "openai/gpt-5.2-codex": (1.75, 14.00),
-        "openai/gpt-5.1": (1.25, 10.00),
-        "openai/gpt-5": (1.25, 10.00),
-        "openai/gpt-5-mini": (0.25, 2.00),
-        "openai/gpt-5-nano": (0.05, 0.40),
-        "openai/gpt-4o": (2.50, 10.00),
-        "openai/gpt-4o-mini": (0.15, 0.60),
-        "openai/gpt-4.1": (2.00, 8.00),
-        "openai/gpt-4.1-mini": (0.40, 1.60),
-        "openai/gpt-4.1-nano": (0.10, 0.40),
-        "openai/o3-pro": (20.00, 80.00),
-        "openai/o3": (2.00, 8.00),
-        "openai/o3-mini": (1.10, 4.40),
-        "openai/o4-mini": (1.10, 4.40),
-        "openai/o1": (15.00, 60.00),
-        # =====================================================================
-        # GOOGLE
-        # =====================================================================
-        "google/gemini-2.5-pro": (1.25, 10.00),
-        "google/gemini-2.5-flash": (0.30, 2.50),
-        "google/gemini-2.5-flash-lite": (0.10, 0.40),
-        "google/gemini-3-flash-preview": (0.50, 3.00),
-        "google/gemini-3.5-flash": (1.50, 9.00),
-        "google/gemini-3.1-flash-lite": (0.25, 1.50),
-        "google/gemma-4-26b-a4b-it": (0.06, 0.33),
-        "google/gemma-4-31b-it": (0.12, 0.35),
-        # =====================================================================
-        # DEEPSEEK
-        # =====================================================================
-        "deepseek/deepseek-v3.2": (0.23, 0.34),
-        "deepseek/deepseek-chat-v3.1": (0.21, 0.79),
-        "deepseek/deepseek-v4-pro": (0.44, 0.87),
-        "deepseek/deepseek-v4-flash": (0.09, 0.18),
-        "deepseek/deepseek-r1": (0.70, 2.50),
-        # =====================================================================
-        # QWEN
-        # =====================================================================
-        "qwen/qwen3-max": (0.78, 3.90),
-        "qwen/qwen3-max-thinking": (0.78, 3.90),
-        "qwen/qwen3.5-plus-20260420": (0.30, 1.80),
-        "qwen/qwen3.5-flash-02-23": (0.065, 0.26),
-        "qwen/qwen3.5-9b": (0.10, 0.15),
-        "qwen/qwen3.5-27b": (0.20, 1.56),
-        "qwen/qwen3.5-35b-a3b": (0.14, 1.00),
-        "qwen/qwen3.5-122b-a10b": (0.26, 2.08),
-        "qwen/qwen3.5-397b-a17b": (0.39, 2.45),
-        "qwen/qwen3.6-plus": (0.33, 1.95),
-        "qwen/qwen3.6-flash": (0.19, 1.13),
-        "qwen/qwen3.7-plus": (0.32, 1.28),
-        "qwen/qwen3.7-max": (1.25, 3.75),
-        "qwen/qwen3.7-flash": (0.03, 0.13),
-        "qwen/qwen3-coder": (0.22, 1.80),
-        "qwen/qwen3-coder-plus": (0.65, 3.25),
-        "qwen/qwen3-coder-flash": (0.20, 0.98),
-        # =====================================================================
-        # XAI (Grok)
-        # =====================================================================
-        "x-ai/grok-4.5": (2.00, 4.00),
-        "x-ai/grok-4.3": (1.25, 2.50),
-        # =====================================================================
-        # XIAOMI (MIMO)
-        # =====================================================================
-        "xiaomi/mimo-v2.5": (0.14, 0.28),
-        "xiaomi/mimo-v2.5-pro": (0.44, 0.87),
-        # =====================================================================
-        # MOONSHOTAI (KIMI)
-        # =====================================================================
-        "moonshotai/kimi-k2": (0.57, 2.30),
-        "moonshotai/kimi-k2.5": (0.38, 2.03),
-        "moonshotai/kimi-k2.6": (0.66, 3.41),
-        "moonshotai/kimi-k2.7-code": (0.61, 3.07),
-        # =====================================================================
-        # MINIMAX
-        # =====================================================================
-        "minimax/minimax-m2.5": (0.15, 0.90),
-        "minimax/minimax-m2.7": (0.25, 1.00),
-        "minimax/minimax-m3": (0.30, 1.20),
-        "minimax/minimax-m1": (0.20, 1.10),
-        # =====================================================================
-        # Z-AI (GLM)
-        # =====================================================================
-        "z-ai/glm-4.5": (0.60, 2.20),
-        "z-ai/glm-4.5-air": (0.13, 0.85),
-        "z-ai/glm-4.7": (0.40, 1.75),
-        "z-ai/glm-4.7-flash": (0.06, 0.40),
-        "z-ai/glm-5": (0.60, 1.92),
-        "z-ai/glm-5.1": (0.98, 3.08),
-        "z-ai/glm-5.2": (0.98, 3.08),
-        # =====================================================================
-        # PERPLEXITY (Sonar; per-search cost added separately)
-        # =====================================================================
-        "perplexity/sonar": (1.00, 1.00),
-        "perplexity/sonar-pro": (3.00, 15.00),
-        "perplexity/sonar-pro-search": (3.00, 15.00),  # +$0.018 per search
-        "perplexity/sonar-reasoning-pro": (2.00, 8.00),
-        "perplexity/sonar-deep-research": (2.00, 8.00),
-        # =====================================================================
-        # META (Llama)
-        # =====================================================================
-        "meta-llama/llama-4-maverick": (0.15, 0.60),
-        "meta-llama/llama-4-scout": (0.10, 0.30),
-        # =====================================================================
-        # AMAZON (Nova)
-        # =====================================================================
-        "amazon/nova-2-lite-v1": (0.30, 2.50),
-        "amazon/nova-pro-v1": (0.80, 3.20),
-        "amazon/nova-premier-v1": (2.50, 12.50),
-        # =====================================================================
-        # MISTRAL
-        # =====================================================================
-        "mistralai/mistral-large": (2.00, 6.00),
-        "mistralai/mistral-medium-3-5": (1.50, 7.50),
-        "mistralai/mistral-small-3.2-24b-instruct": (0.08, 0.20),
-        # =====================================================================
-        # OTHER NOTABLE PROVIDERS
-        # =====================================================================
-        "nvidia/nemotron-3-super-120b-a12b": (0.09, 0.45),
-        "microsoft/phi-4-mini-instruct": (0.08, 0.35),
-        "cohere/command-a": (2.50, 10.00),
-        "bytedance-seed/seed-2.0-mini": (0.10, 0.40),
-    }
 
     # Perplexity search cost (per search)
     PERPLEXITY_SEARCH_COST = 0.018  # $18 per 1000 searches
@@ -460,10 +313,7 @@ class ExtendedReasoningCostTracker:
         Returns:
             Cost in USD
         """
-        input_price, output_price = self.MODEL_PRICING.get(model, (0, 0))
-
-        # Calculate token cost
-        cost_usd = (input_tokens * input_price + output_tokens * output_price) / 1_000_000
+        cost_usd = PricingTable().compute_cost(model, input_tokens, output_tokens) or 0.0
 
         # Add search cost for Perplexity
         if "perplexity" in model.lower() and search_count > 0:

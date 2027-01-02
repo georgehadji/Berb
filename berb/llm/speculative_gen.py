@@ -33,6 +33,8 @@ from dataclasses import dataclass
 from enum import StrEnum
 from typing import Any
 
+from berb.llm.pricing import PricingTable
+
 logger = logging.getLogger(__name__)
 
 
@@ -79,16 +81,6 @@ class SpeculativeResult:
 
 class SpeculativeClient:
     """LLM client with speculative generation support."""
-
-    # Approximate costs per 1M output tokens
-    MODEL_COSTS = {
-        "gpt-4o-mini": 0.0006,
-        "gpt-4o": 0.0025,
-        "claude-haiku": 0.0008,
-        "claude-sonnet": 0.003,
-        "claude-opus": 0.015,
-        "deepseek": 0.00028,
-    }
 
     def __init__(
         self,
@@ -325,14 +317,12 @@ class SpeculativeClient:
         """Estimate cost saved by using cheap model."""
         output_tokens = getattr(response, "completion_tokens", 500)
 
-        cheap_cost = self.MODEL_COSTS.get(self._config.cheap_model, 0.0006)
-        premium_cost = self.MODEL_COSTS.get(model, 0.003)
-
-        # Cost difference per token
-        diff = premium_cost - cheap_cost
-
-        # Total saved
-        return (output_tokens / 1_000_000) * diff
+        prices = PricingTable()
+        cheap = prices.compute_cost(self._config.cheap_model, 0, output_tokens)
+        premium = prices.compute_cost(model, 0, output_tokens)
+        if cheap is None or premium is None:
+            return 0.0
+        return premium - cheap
 
     def get_stats(self) -> dict[str, Any]:
         """Get speculative generation statistics.

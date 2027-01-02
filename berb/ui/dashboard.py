@@ -15,6 +15,8 @@ from typing import Any
 from pydantic import BaseModel, Field
 from rich.panel import Panel
 
+from berb.pipeline.stages import STAGE_COUNT, Stage
+
 logger = logging.getLogger(__name__)
 
 
@@ -94,31 +96,7 @@ class PipelineDashboard:
         self.eta_minutes: float | None = None
 
         # Stage names
-        self.stage_names = {
-            1: "TOPIC_INIT",
-            2: "PROBLEM_DECOMPOSE",
-            3: "SEARCH_STRATEGY",
-            4: "LITERATURE_COLLECT",
-            5: "LITERATURE_SCREEN",
-            6: "KNOWLEDGE_EXTRACT",
-            7: "SYNTHESIS",
-            8: "HYPOTHESIS_GEN",
-            9: "EXPERIMENT_DESIGN",
-            10: "CODE_GENERATION",
-            11: "RESOURCE_PLANNING",
-            12: "EXPERIMENT_RUN",
-            13: "ITERATIVE_REFINE",
-            14: "RESULT_ANALYSIS",
-            15: "RESEARCH_DECISION",
-            16: "PAPER_OUTLINE",
-            17: "PAPER_DRAFT",
-            18: "PEER_REVIEW",
-            19: "PAPER_REVISION",
-            20: "QUALITY_GATE",
-            21: "KNOWLEDGE_ARCHIVE",
-            22: "EXPORT_PUBLISH",
-            23: "CITATION_VERIFY",
-        }
+        self.stage_names = {int(stage): stage.name for stage in Stage}
 
     def start(self) -> None:
         """Start the dashboard."""
@@ -380,11 +358,11 @@ class PipelineDashboard:
 
         # Count completed stages
         completed = sum(1 for s in self.stages.values() if s.status == "completed")
-        total = 23
+        total = STAGE_COUNT
 
         # Stage status summary
         status_lines = []
-        for i in range(1, 24):
+        for i in range(1, STAGE_COUNT + 1):
             if i in self.stages:
                 stage = self.stages[i]
                 icon = self._status_icon(stage.status)

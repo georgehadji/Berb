@@ -39,7 +39,7 @@ berb/
 ├── config.py                  ← Load config.arc.yaml → RCConfig (1526 lines)
 ├── hardware.py                ← GPU/hardware detection
 ├── health.py                  ← System health checks (berb doctor)
-├── prompts.py                 ← Prompt management (loads prompts.default.yaml)
+├── prompts.py                 ← Prompt management (the prompts themselves; prompts.default.yaml is generated from it)
 ├── quality.py                 ← Quality metric computation
 ├── evolution.py               ← Self-evolution tracking
 ├── writing_guide.py           ← Writing guidelines
@@ -77,7 +77,6 @@ berb/
 │   ├── model_router.py        ← Route by cost/latency
 │   ├── model_cascade.py       ← Cascade: try cheap → escalate
 │   ├── nadirclaw_router.py    ← NadirClaw 3-tier routing
-│   ├── speculative_router.py  ← Speculative decoding routing
 │   ├── openrouter_adapter.py  ← OpenRouter adapter
 │   ├── anthropic_adapter.py   ← Anthropic adapter
 │   ├── acp_client.py          ← Anthropic API client
@@ -317,7 +316,6 @@ berb/
 │   ├── app.py                 ← FastAPI application
 │   ├── api.py                 ← API endpoints
 │   ├── web_api.py             ← Web API
-│   ├── pipeline_stages.py     ← Pipeline stage APIs
 │   ├── routes/
 │   │   ├── chat.py            ← Chat endpoint
 │   │   ├── pipeline.py        ← Pipeline control

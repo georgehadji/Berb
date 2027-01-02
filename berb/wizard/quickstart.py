@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from typing import Any
 
+from berb.llm import PROVIDER_PRESETS
 from berb.wizard.templates import TEMPLATES
 
 
@@ -64,7 +65,7 @@ class QuickStartWizard:
         config["llm"] = {"provider": provider}
 
         if provider == "openai-compatible":
-            base_url = self._ask("API base URL", default="https://api.openai.com/v1")
+            base_url = self._ask("API base URL", default=PROVIDER_PRESETS["openai"]["base_url"])
             api_key_env = self._ask("API key env var", default="OPENAI_API_KEY")
             model = self._ask("Model name", default="gpt-4o")
             config["llm"].update(

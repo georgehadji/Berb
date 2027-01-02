@@ -183,3 +183,12 @@ def get_style_preamble(
         font_legend=fonts["legend"],
         dpi=dpi,
     )
+
+
+# Metric names containing one of these describe the run, not its result.
+TIMING_TERMS = ("time", "elapsed", "runtime")
+
+
+def is_result_metric(name: str) -> bool:
+    """False for timings and seeds, which say nothing about the result."""
+    return not any(term in name.lower() for term in (*TIMING_TERMS, "seed"))

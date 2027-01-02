@@ -20,6 +20,7 @@ from pathlib import Path
 from typing import Any
 from urllib.request import Request
 
+from berb import __version__
 from berb.web._ssrf import check_url_ssrf, urlopen
 
 try:
@@ -142,7 +143,9 @@ class PDFExtractor:
 
         tmp_path = None
         try:
-            req = Request(url, headers={"User-Agent": "Berb/0.5 (Academic Research Bot)"})
+            req = Request(
+                url, headers={"User-Agent": f"Berb/{__version__} (Academic Research Bot)"}
+            )
             resp = urlopen(req, timeout=30)  # noqa: S310
             data = resp.read(_MAX_PDF_BYTES + 1)
             if len(data) > _MAX_PDF_BYTES:

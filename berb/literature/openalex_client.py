@@ -30,12 +30,11 @@ from collections.abc import Sequence
 from typing import Any
 
 from berb.literature._rate_limiter import RateLimiter
+from berb.literature.endpoints import CONTACT_EMAIL, OPENALEX_WORKS, user_agent
 from berb.literature.models import Author, Paper
 
 logger = logging.getLogger(__name__)
 
-_BASE_URL = "https://api.openalex.org/works"
-_POLITE_EMAIL = "berb@users.noreply.github.com"
 _MAX_PER_REQUEST = 50
 _MAX_RETRIES = 3
 _MAX_WAIT_SEC = 60
@@ -52,7 +51,7 @@ def search_openalex(
     year_min: int = 0,
     year_max: int = 0,
     issns: Sequence[str] = (),
-    email: str = _POLITE_EMAIL,
+    email: str = CONTACT_EMAIL,
     raise_on_failure: bool = False,
 ) -> list[Paper]:
     """Search OpenAlex for papers matching *query*.
@@ -106,7 +105,7 @@ def search_openalex(
     if filters:
         params["filter"] = ",".join(filters)
 
-    url = f"{_BASE_URL}?{urllib.parse.urlencode(params)}"
+    url = f"{OPENALEX_WORKS}?{urllib.parse.urlencode(params)}"
     data = _request_with_retry(url, email)
     if data is None:
         if raise_on_failure:
@@ -136,7 +135,7 @@ def _request_with_retry(
     email: str,
 ) -> dict[str, Any] | None:
     """GET *url* with exponential back-off retries."""
-    headers = {"Accept": "application/json", "User-Agent": f"Berb/1.0 (mailto:{email})"}
+    headers = {"Accept": "application/json", "User-Agent": user_agent(email)}
     # Free at openalex.org. Without it about 100 searches a day work, shared by the network.
     key = os.environ.get("OPENALEX_API_KEY", "").strip()
     if key:

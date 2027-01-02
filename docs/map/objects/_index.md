@@ -19,7 +19,7 @@ One line per noun: name, owner, universe, status. The clusters `pipeline-core`, 
 - [vision](llm/vision.md): image input and capability gate. `berb/llm/vision.py`. live, verified
 - [cost-tracker](llm/cost-tracker.md): real spend accounting. `berb/llm/cost_tracker.py`. live, verified
 - [public-api](llm/public-api.md): the `berb.llm.__all__` contract. `berb/llm/__init__.py`. live by contract, verified
-- parked in `.reachability-allowlist` (revisit 2026-12-01, strike 1): `batch_api`, `speculative_gen`, `speculative_router`, `adaptive_temp`, `structured_outputs`, `eval_dataset`, `deepmind_client` in `berb/llm/`. leftover, stub
+- parked in `.reachability-allowlist` (revisit 2026-12-01, strike 1): `batch_api`, `speculative_gen`, `adaptive_temp`, `structured_outputs`, `eval_dataset`, `deepmind_client` in `berb/llm/`. leftover, stub
 - `extended_router`: deleted 2026-09-02. ghost, stub
 - not carded, in `berb/llm/`: `acp_client`, `deep_query_client`, `anthropic_adapter`, `openrouter_adapter`, `openrouter_models_data`, `presets`, `registry`, `pricing`, `output_limits`, `prompt_cache`, `cross_model`. stub
 
@@ -57,7 +57,7 @@ One line per noun: name, owner, universe, status. The clusters `pipeline-core`, 
 
 ## config-prompts
 - `load_config` and the config schema: `berb/config.py`. live, stub
-- prompt catalogue: `prompts.default.yaml`. live, stub
+- prompt catalogue: `berb/prompts.py` (`prompts.default.yaml` is generated from it). live, stub
 - config examples: `configs/`, `config.berb.yaml`. live, stub
 
 ## surfaces

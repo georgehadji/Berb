@@ -25,6 +25,16 @@ from pydantic import BaseModel, Field
 
 logger = logging.getLogger(__name__)
 
+# Body sections in reading order: key in the paper dict, heading.
+_BODY_SECTIONS = [
+    ("introduction", "Introduction"),
+    ("related_work", "Related Work"),
+    ("methods", "Methods"),
+    ("results", "Results"),
+    ("discussion", "Discussion"),
+    ("conclusion", "Conclusion"),
+]
+
 
 class ExportFormat(StrEnum):
     """Supported export formats.
@@ -275,16 +285,7 @@ class MultiFormatExporter:
         lines.append(f"\n## Abstract\n\n{abstract}\n")
 
         # Sections
-        section_order = [
-            ("introduction", "Introduction"),
-            ("related_work", "Related Work"),
-            ("methods", "Methods"),
-            ("results", "Results"),
-            ("discussion", "Discussion"),
-            ("conclusion", "Conclusion"),
-        ]
-
-        for key, title in section_order:
+        for key, title in _BODY_SECTIONS:
             content = paper.get(key, "")
             if content:
                 lines.append(f"\n## {title}\n\n{content}\n")
@@ -380,15 +381,7 @@ class MultiFormatExporter:
 """
 
         # Add sections
-        sections = [
-            ("introduction", "Introduction"),
-            ("methods", "Methods"),
-            ("results", "Results"),
-            ("discussion", "Discussion"),
-            ("conclusion", "Conclusion"),
-        ]
-
-        for key, section_title in sections:
+        for key, section_title in _BODY_SECTIONS:
             content = paper.get(key, "")
             if content:
                 html += f"    <h2>{section_title}</h2>\n    {content}\n"
@@ -459,16 +452,7 @@ class MultiFormatExporter:
         doc.add_paragraph(abstract)
 
         # Sections
-        sections = [
-            ("introduction", "Introduction"),
-            ("related_work", "Related Work"),
-            ("methods", "Methods"),
-            ("results", "Results"),
-            ("discussion", "Discussion"),
-            ("conclusion", "Conclusion"),
-        ]
-
-        for key, section_title in sections:
+        for key, section_title in _BODY_SECTIONS:
             content = paper.get(key, "")
             if content:
                 doc.add_heading(section_title, level=1)

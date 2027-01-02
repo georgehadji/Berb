@@ -19,7 +19,7 @@ from pathlib import Path
 from typing import Any
 
 from berb.agents.base import AgentStepResult, BaseAgent
-from berb.agents.figure_agent.style_config import get_style_preamble
+from berb.agents.figure_agent.style_config import TIMING_TERMS, get_style_preamble, is_result_metric
 from berb.utils.sanitize import sanitize_figure_id
 from berb.utils.thinking_tags import strip_thinking_tags
 
@@ -791,11 +791,7 @@ class CodeGenAgent(BaseAgent):
         """Fill heatmap template — rows=conditions, cols=metrics."""
         conditions = list(condition_summaries.keys())
         # Select non-timing metrics
-        metric_names = [
-            m
-            for m in metrics_summary
-            if not any(t in m.lower() for t in ["time", "elapsed", "seed", "runtime"])
-        ][:8]
+        metric_names = [m for m in metrics_summary if is_result_metric(m)][:8]
 
         if not conditions or not metric_names:
             return ""
@@ -908,7 +904,7 @@ class CodeGenAgent(BaseAgent):
                     "metrics": {
                         k: v
                         for k, v in (cdata.get("metrics") or {}).items()
-                        if not any(t in k.lower() for t in ["time", "elapsed", "runtime"])
+                        if not any(t in k.lower() for t in TIMING_TERMS)
                     },
                     "ci95_low": cdata.get("ci95_low"),
                     "ci95_high": cdata.get("ci95_high"),
@@ -987,7 +983,7 @@ class CodeGenAgent(BaseAgent):
                     "metrics": {
                         k: v
                         for k, v in (cdata.get("metrics") or {}).items()
-                        if not any(t in k.lower() for t in ["time", "elapsed", "runtime"])
+                        if not any(t in k.lower() for t in TIMING_TERMS)
                     },
                 }
 

@@ -57,7 +57,7 @@ pytest --cov=berb tests/             # with coverage
 - **Test files** named `test_<module_name>.py`, colocated under `tests/`.
 - **`e2e_*.py`** test files require real LLM API keys.
 - **Stage enum** defined in `berb/pipeline/stages.py` as `IntEnum` (Stage 1–23).
-- **LLM prompts** centralized in `prompts.default.yaml` (~150 KB), not scattered in code.
+- **LLM prompts** centralized in `berb/prompts.py`; `prompts.default.yaml` is generated from it by `scripts/export_prompts.py`.
 - **Config** in YAML; auto-detects `config.arc.yaml` or `config.yaml`.
 
 ## Watch out for
@@ -65,4 +65,4 @@ pytest --cov=berb tests/             # with coverage
 - **`config.yaml` and `config.arc.yaml` are gitignored** — use one of the example files in `configs/` as a template.
 - **`.berb_cache/` and `.researchclaw_cache/` are auto-generated literature caches** — delete them to force re-fetch.
 - **Docker sandbox** requires the images from `berb/docker/Dockerfile.*`.
-- **`prompts.default.yaml` is ~150 KB** — avoid reading it whole unless needed; search for specific prompt keys instead.
+- **`prompts.default.yaml` is large and generated** — avoid reading it whole unless needed; search for specific prompt keys instead.

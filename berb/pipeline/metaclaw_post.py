@@ -16,6 +16,7 @@ from pathlib import Path
 
 from berb.config import RCConfig
 from berb.pipeline.executor import StageResult
+from berb.pipeline.stages import STAGE_NAMES
 
 logger = logging.getLogger(__name__)
 
@@ -76,31 +77,7 @@ def metaclaw_post_pipeline(
         feedback_store = SkillFeedbackStore(run_dir / "evolution" / "skill_effectiveness.jsonl")
         for result in results:
             stage_num = int(getattr(result, "stage", 0))
-            stage_name = {
-                1: "topic_init",
-                2: "problem_decompose",
-                3: "search_strategy",
-                4: "literature_collect",
-                5: "literature_screen",
-                6: "knowledge_extract",
-                7: "synthesis",
-                8: "hypothesis_gen",
-                9: "experiment_design",
-                10: "code_generation",
-                11: "resource_planning",
-                12: "experiment_run",
-                13: "iterative_refine",
-                14: "result_analysis",
-                15: "research_decision",
-                16: "paper_outline",
-                17: "paper_draft",
-                18: "peer_review",
-                19: "paper_revision",
-                20: "quality_gate",
-                21: "knowledge_archive",
-                22: "export_publish",
-                23: "citation_verify",
-            }.get(stage_num, "")
+            stage_name = STAGE_NAMES.get(stage_num, "")
             if not stage_name:
                 continue
             stage_config = get_stage_config(stage_name)

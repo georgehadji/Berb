@@ -29,7 +29,6 @@ from typing import TYPE_CHECKING, Any
 
 from berb.pipeline.stages import Stage
 from berb.research.discovery_loop import (
-    DiscoveryConfig,
     DiscoveryLoop,
     DiscoveryResult,
     TaskOutcome,
@@ -374,14 +373,7 @@ async def run_discovery(
     world = build_world_model(config, run_dir)
     loop = DiscoveryLoop(
         world,
-        DiscoveryConfig(
-            enabled=True,
-            max_cycles=discovery_cfg.max_cycles,
-            width=discovery_cfg.width,
-            reflect_every=discovery_cfg.reflect_every,
-            budget_usd=discovery_cfg.budget_usd,
-            min_established_for_convergence=discovery_cfg.min_established_for_convergence,
-        ),
+        discovery_cfg,
         executor=make_stage_slice_executor(
             run_dir=run_dir,
             run_id=run_id,

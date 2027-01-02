@@ -14,6 +14,7 @@ import math
 from dataclasses import dataclass, field
 
 from berb.pipeline.verified_registry import ConditionResult, VerifiedRegistry
+from berb.utils.latex import escape_latex
 
 logger = logging.getLogger(__name__)
 
@@ -128,7 +129,7 @@ def _build_main_table(
             val_str = f"\\textbf{{{val_str}}}"
 
         n_str = str(cond.n_seeds)
-        name_escaped = _escape_latex(cond.name)
+        name_escaped = escape_latex(cond.name)
         rows.append(f"{name_escaped} & {val_str} & {n_str} \\\\")
 
     # Compose table
@@ -190,7 +191,7 @@ def _build_per_seed_table(
     # Build rows
     rows: list[str] = []
     for cond in conditions:
-        name_escaped = _escape_latex(cond.name)
+        name_escaped = escape_latex(cond.name)
         cells = []
         for seed_idx in range(max_seeds):
             val = cond.per_seed_values.get(seed_idx)
@@ -296,23 +297,3 @@ def _fmt(value: float | None) -> str:
         return f"{value:.{sig_digits}f}"
     else:
         return "0.0000"
-
-
-def _escape_latex(text: str) -> str:
-    """Escape special LaTeX characters in condition names."""
-    # Backslash must be first to avoid double-escaping
-    replacements = [
-        ("\\", "\\textbackslash{}"),
-        ("&", "\\&"),
-        ("%", "\\%"),
-        ("#", "\\#"),
-        ("_", "\\_"),
-        ("$", "\\$"),
-        ("{", "\\{"),
-        ("}", "\\}"),
-        ("~", "\\textasciitilde{}"),
-        ("^", "\\textasciicircum{}"),
-    ]
-    for old, new in replacements:
-        text = text.replace(old, new)
-    return text

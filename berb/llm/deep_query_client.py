@@ -34,7 +34,6 @@ from __future__ import annotations
 import json
 import logging
 import random
-import threading
 import time
 import urllib.error
 import urllib.request
@@ -43,7 +42,10 @@ from typing import Any
 
 import httpx
 
+from berb.literature._circuit_breaker import RateLimitBreaker
 from berb.literature._rate_limiter import RateLimiter
+from berb.llm import PROVIDER_PRESETS
+from berb.llm.catalogue import find_model
 
 logger = logging.getLogger(__name__)
 
@@ -75,101 +77,13 @@ _TIMEOUT_SEC = 60
 
 _rate_limiter = RateLimiter(min_interval_sec=_RATE_LIMIT_SEC)
 
-# ---------------------------------------------------------------------------
-# Three-state circuit breaker (same shape as berb/literature/semantic_scholar.py)
-# ---------------------------------------------------------------------------
-
-_CB_THRESHOLD = 3  # consecutive 429s to trip
-_CB_INITIAL_COOLDOWN = 120  # seconds before first HALF_OPEN probe
-_CB_MAX_COOLDOWN = 600  # cap cooldown at 10 minutes
-
-_CB_CLOSED = "closed"
-_CB_OPEN = "open"
-_CB_HALF_OPEN = "half_open"
-
-_cb_state: str = _CB_CLOSED
-_cb_consecutive_429s: int = 0
-_cb_cooldown_sec: float = _CB_INITIAL_COOLDOWN
-_cb_open_since: float = 0.0
-_cb_trip_count: int = 0
-_cb_lock = threading.Lock()
+_breaker = RateLimitBreaker("Perplexity")
 
 
-def _reset_circuit_breaker() -> None:
-    """Reset circuit breaker state (for tests)."""
-    global _cb_state, _cb_consecutive_429s, _cb_cooldown_sec  # noqa: PLW0603
-    global _cb_open_since, _cb_trip_count  # noqa: PLW0603
-    with _cb_lock:
-        _cb_state = _CB_CLOSED
-        _cb_consecutive_429s = 0
-        _cb_cooldown_sec = _CB_INITIAL_COOLDOWN
-        _cb_open_since = 0.0
-        _cb_trip_count = 0
-
-
-def _cb_should_allow() -> bool:
-    """Check if circuit breaker allows a request."""
-    global _cb_state  # noqa: PLW0603
-    with _cb_lock:
-        if _cb_state == _CB_CLOSED:
-            return True
-        if _cb_state == _CB_OPEN:
-            elapsed = time.monotonic() - _cb_open_since
-            if elapsed >= _cb_cooldown_sec:
-                _cb_state = _CB_HALF_OPEN
-                logger.info(
-                    "Perplexity circuit breaker → HALF_OPEN after %.0fs cooldown. "
-                    "Trying one probe request...",
-                    elapsed,
-                )
-                return True
-            return False
-        return True  # HALF_OPEN: allow the probe
-
-
-def _cb_on_success() -> None:
-    """Record a successful request."""
-    global _cb_state, _cb_consecutive_429s, _cb_cooldown_sec  # noqa: PLW0603
-    with _cb_lock:
-        _cb_consecutive_429s = 0
-        if _cb_state != _CB_CLOSED:
-            logger.info("Perplexity circuit breaker → CLOSED (request succeeded)")
-            _cb_state = _CB_CLOSED
-            _cb_cooldown_sec = _CB_INITIAL_COOLDOWN
-
-
-def _cb_on_429() -> bool:
-    """Record a 429 response. Returns True if breaker is now OPEN."""
-    global _cb_state, _cb_consecutive_429s, _cb_cooldown_sec  # noqa: PLW0603
-    global _cb_open_since, _cb_trip_count  # noqa: PLW0603
-    with _cb_lock:
-        _cb_consecutive_429s += 1
-
-        if _cb_state == _CB_HALF_OPEN:
-            _cb_cooldown_sec = min(_cb_cooldown_sec * 2, _CB_MAX_COOLDOWN)
-            _cb_state = _CB_OPEN
-            _cb_open_since = time.monotonic()
-            _cb_trip_count += 1
-            logger.warning(
-                "Perplexity circuit breaker → OPEN (probe failed). Next cooldown: %.0fs (trip #%d)",
-                _cb_cooldown_sec,
-                _cb_trip_count,
-            )
-            return True
-
-        if _cb_consecutive_429s >= _CB_THRESHOLD:
-            _cb_state = _CB_OPEN
-            _cb_open_since = time.monotonic()
-            _cb_trip_count += 1
-            logger.warning(
-                "Perplexity circuit breaker TRIPPED after %d consecutive 429s. "
-                "Cooldown: %.0fs (trip #%d).",
-                _cb_consecutive_429s,
-                _cb_cooldown_sec,
-                _cb_trip_count,
-            )
-            return True
-        return False
+def _context_window(model_name: str) -> str:
+    """A Sonar model's context length from the catalogue, e.g. ``"200K"``."""
+    entry = find_model(f"perplexity/{model_name}")
+    return f"{entry.context_length // 1000}K" if entry else "unknown"
 
 
 class DeepQueryClient:
@@ -182,7 +96,7 @@ class DeepQueryClient:
     reused for any number of sequential calls.
     """
 
-    BASE_URL = "https://api.perplexity.ai/chat/completions"
+    BASE_URL = PROVIDER_PRESETS["perplexity"]["base_url"] + "/chat/completions"
 
     # Model mapping
     MODELS = {
@@ -396,22 +310,22 @@ Output: VERIFIED, UNVERIFIED, or INACCURATE with evidence."""
             "models": {
                 "sonar": {
                     "description": "Quick factual queries",
-                    "context_window": "128K",
+                    "context_window": _context_window("sonar"),
                     "best_for": "Fact-checking, quick lookups",
                 },
                 "sonar-pro": {
                     "description": "Advanced search with follow-ups",
-                    "context_window": "128K",
+                    "context_window": _context_window("sonar-pro"),
                     "best_for": "Complex queries, multi-part questions",
                 },
                 "sonar-reasoning-pro": {
                     "description": "Chain of thought reasoning",
-                    "context_window": "128K",
+                    "context_window": _context_window("sonar-reasoning-pro"),
                     "best_for": "Multi-step reasoning, logical tasks",
                 },
                 "sonar-deep-research": {
                     "description": "Exhaustive web research",
-                    "context_window": "256K",
+                    "context_window": _context_window("sonar-deep-research"),
                     "best_for": "Literature reviews, comprehensive reports",
                 },
             },
@@ -469,7 +383,7 @@ Output: VERIFIED, UNVERIFIED, or INACCURATE with evidence."""
 
     def _post_with_retry(self, payload: dict[str, Any]) -> dict[str, Any] | None:
         """POST to the chat completions endpoint with retry + circuit breaker."""
-        if not _cb_should_allow():
+        if not _breaker.allows_request():
             logger.warning("Perplexity circuit breaker open — skipping request")
             return None
 
@@ -488,11 +402,11 @@ Output: VERIFIED, UNVERIFIED, or INACCURATE with evidence."""
                 )
                 with urllib.request.urlopen(req, timeout=self._timeout) as resp:
                     data = json.loads(resp.read().decode("utf-8"))
-                    _cb_on_success()
+                    _breaker.record_success()
                     return data
             except urllib.error.HTTPError as exc:
                 if exc.code == 429:
-                    if _cb_on_429():
+                    if _breaker.record_failure():
                         return None  # breaker tripped
                     delay = min(2 ** (attempt + 1), _MAX_WAIT_SEC)
                     jitter = random.uniform(0, delay * 0.3)
@@ -597,7 +511,7 @@ class DeepMindAIClient:
     full-paper analysis and cross-paper synthesis.
     """
 
-    BASE_URL = "https://api.x.ai/v1/chat/completions"
+    BASE_URL = PROVIDER_PRESETS["xai"]["base_url"] + "/chat/completions"
 
     # Model mapping
     MODELS = {

@@ -191,13 +191,13 @@ class TestSpeculativeClient:
         mock_client = AsyncMock()
         config = SpeculativeConfig(
             cheap_model="gpt-4o-mini",
-            premium_model="claude-sonnet",
+            premium_model="claude-sonnet-5.6",
         )
         client = SpeculativeClient(mock_client, config)
 
         response = MagicMock(completion_tokens=1000)
 
-        saved = client._estimate_cost("claude-sonnet", response)
+        saved = client._estimate_cost("claude-sonnet-5.6", response)
 
         # Should save money by using cheap instead of premium
         assert saved > 0

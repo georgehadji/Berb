@@ -28,10 +28,15 @@ _RE_NUMBERING: Final = re.compile(r"^\d+(\.\d+)*\.?\s+")
 _ANY_SECTION_WORDS: Final = (100, 1500)
 
 # Stage 17's three drafting calls, by canonical heading.
+CALL_SECTIONS: Final[tuple[tuple[str, ...], ...]] = (
+    ("title", "abstract", "introduction", "related work"),
+    ("method", "experiments"),
+    ("results", "discussion", "limitations", "conclusion"),
+)
+# The same groups for matching a plan, which may also hold a broader-impact part.
 CALL_GROUPS: Final[tuple[frozenset[str], ...]] = (
-    frozenset({"title", "abstract", "introduction", "related work"}),
-    frozenset({"method", "experiments"}),
-    frozenset({"results", "discussion", "limitations", "broader impact", "conclusion"}),
+    *(frozenset(names) for names in CALL_SECTIONS[:-1]),
+    frozenset({*CALL_SECTIONS[-1], "broader impact"}),
 )
 
 

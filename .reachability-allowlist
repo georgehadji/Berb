@@ -118,7 +118,6 @@ berb.writing.citation_engine         # Parked — revisit 2026-12-01 (strike 1).
 berb.integrations                    # Parked — revisit 2026-12-01 (strike 1). Un-park: a scite.ai API key becoming a supported configuration.
 berb.optimization                    # Parked — revisit 2026-12-01 (strike 1). Un-park: cost/quality routing adopted beyond the wired nadirclaw_router.
 berb.learning                        # Parked — revisit 2026-12-01 (strike 1). Un-park: multi-project runs; berb/evolution.py covers within-project lessons today.
-berb.llm.speculative_router          # Parked — revisit 2026-12-01 (strike 1). Un-park: speculative execution adopted. Duplicates the also-dead llm/speculative_gen.py — at most one should ever be un-parked.
 berb.voice.synthesizer               # Parked — revisit 2026-12-01 (strike 1). Un-park: voice output becoming a product feature.
 berb.llm.deepmind_client             # Parked — revisit 2026-12-01 (strike 1). Referenced from deep_query_client.py:21, so parked rather than deleted.
 
@@ -144,7 +143,7 @@ berb.literature.trends           # Parked — revisit 2026-12-01 (strike 1). Un-
 berb.reasoner_bridge             # Parked — revisit 2026-12-01 (strike 1). Un-park: ARA reasoning patterns adopted. External-integration bridge with no in-repo consumer.
 berb.mnemo_bridge                # Parked — revisit 2026-12-01 (strike 1). Un-park: Mnemo Cortex memory adopted. Same shape as reasoner_bridge.
 berb.llm.batch_api               # Parked — revisit 2026-12-01 (strike 1). Un-park: batched LLM submission adopted for cost; smart_client + nadirclaw_router own the wired cost path.
-berb.llm.speculative_gen         # Parked — revisit 2026-12-01 (strike 1). Un-park: speculative execution adopted. Pairs with the parked llm/speculative_router.py — at most one should ever be un-parked.
+berb.llm.speculative_gen         # Parked — revisit 2026-12-01 (strike 1). Un-park: speculative execution adopted.
 berb.llm.eval_dataset            # Parked — revisit 2026-12-01 (strike 1). Un-park: an LLM eval harness needing a dataset builder.
 berb.llm.structured_outputs      # Parked — revisit 2026-12-01 (strike 1). Un-park: provider-native structured output replacing the client's JSON-mode prompting.
 berb.llm.adaptive_temp           # Parked — revisit 2026-12-01 (strike 1). Un-park: adaptive temperature reaching the wired client.

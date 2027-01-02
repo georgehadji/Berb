@@ -24,3 +24,9 @@ def parse_llm_json(text: str | None, default: Any) -> Any:
         return json.loads(stripped)
     except (json.JSONDecodeError, ValueError, TypeError):
         return default
+
+
+def parse_json_object(text: str) -> dict[str, Any] | None:
+    """The reply's JSON object, fenced or not, or ``None`` for anything else."""
+    result = parse_llm_json(text, None)
+    return result if isinstance(result, dict) else None

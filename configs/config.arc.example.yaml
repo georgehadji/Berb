@@ -145,14 +145,16 @@ models:
   # providers. Costs roughly $4-5 per paper instead of under $1.
   by_stage: true
 
-  fast: ""            # default deepseek/deepseek-v4.1-flash-1214 -> gpt-6.1-terra, gemini-2.5-flash-lite
-  literature: ""      # default deepseek/deepseek-v4.1-flash-1214 -> kimi-k3.2-flash, gpt-6.1-terra
-  reasoning: ""       # default anthropic/claude-opus-5.6   -> gpt-6.2-sol, gemini-4-neon
-  code: ""            # default openai/gpt-6.2-sol          -> claude-sonnet-5.6, deepseek-v4.1-flash-1214
-  writing: ""         # default anthropic/claude-sonnet-5.6 -> gemini-4-neon, gpt-6.2-sol
-  review: ""          # default google/gemini-4-neon        -> gpt-6.2-sol, claude-opus-5.6
-  vision: ""          # default moonshotai/kimi-k3.2-flash  -> deepseek-v4.1-flash-1214, gpt-6.1-terra
-  image_gen: ""       # default google/gemini-nano-banana-3 -> gemini-nano-banana-2.1, gemini-3.1-flash-image
+  # Empty = the model chain TASK_PROFILES in berb/llm/registry.py picks for the
+  # task. Set an OpenRouter id to override it.
+  fast: ""
+  literature: ""
+  reasoning: ""
+  code: ""
+  writing: ""
+  review: ""
+  vision: ""
+  image_gen: ""
                       # Nano Banana calls Google's API directly and strips the
                       # "google/" prefix; write the OpenRouter slug here anyway.
 

@@ -569,6 +569,17 @@ def _run_with_timeout(
     return subprocess.CompletedProcess(command, proc.returncode, stdout, stderr)
 
 
+def inject_harness(target_dir: Path) -> None:
+    """Copy the immutable experiment harness into the target directory."""
+    harness_src = Path(__file__).parent / "harness_template.py"
+    if harness_src.exists():
+        dest = target_dir / "experiment_harness.py"
+        dest.write_text(harness_src.read_text(encoding="utf-8"), encoding="utf-8")
+        logger.debug("Injected experiment harness into %s", target_dir)
+    else:
+        logger.warning("Harness template not found at %s", harness_src)
+
+
 class ExperimentSandbox:
     def __init__(self, config: SandboxConfig, workdir: Path) -> None:
         self.config: SandboxConfig = config
@@ -684,7 +695,7 @@ class ExperimentSandbox:
             )
 
         # R5-4: Inject immutable experiment harness before copying project files
-        self._inject_harness(sandbox_project)
+        inject_harness(sandbox_project)
 
         # Copy all project files (will NOT overwrite harness — harness name is unique)
         for src_file in project_dir.iterdir():
@@ -754,17 +765,6 @@ class ExperimentSandbox:
             result = self._result_from_exception(exc, elapsed_sec=time.monotonic() - start)
 
         return result
-
-    @staticmethod
-    def _inject_harness(target_dir: Path) -> None:
-        """Copy the immutable experiment harness into the target directory."""
-        harness_src = Path(__file__).parent / "harness_template.py"
-        if harness_src.exists():
-            dest = target_dir / "experiment_harness.py"
-            dest.write_text(harness_src.read_text(encoding="utf-8"), encoding="utf-8")
-            logger.debug("Injected experiment harness into %s", target_dir)
-        else:
-            logger.warning("Harness template not found at %s", harness_src)
 
     def _next_script_path(self) -> Path:
         with self._counter_lock:

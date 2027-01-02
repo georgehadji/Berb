@@ -199,6 +199,13 @@ _STAGE_TO_PHASE: dict[Stage, str] = {
 }
 
 
+# The lower-case stage names used in lessons, skills and bridges, and how many
+# stages there are. Import these instead of writing the list or the number again.
+STAGE_NAMES: dict[int, str] = {int(stage): stage.name.lower() for stage in Stage}
+STAGE_NAME_TO_NUMBER: dict[str, int] = {name: number for number, name in STAGE_NAMES.items()}
+STAGE_COUNT = len(Stage)
+
+
 def phase_of(stage: Stage) -> str:
     """Return the phase label containing *stage* (e.g. ``"F: Analysis & Decision"``)."""
     return _STAGE_TO_PHASE[stage]
