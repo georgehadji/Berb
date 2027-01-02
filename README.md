@@ -255,6 +255,7 @@ berb run --topic "Your research topic" --auto-approve
 | `--auto-approve` | Skip all human-in-the-loop gate stages |
 | `--skip-preflight` | Skip LLM connectivity check (use when environment is known-good) |
 | `--resume` | Resume from last checkpoint if a previous run was interrupted |
+| `--max-cost` | Stop before the run spends more than this on models, in USD, resumed parts included (or `llm.max_cost_usd`) |
 | `--from-stage STAGE` | Start from a specific pipeline stage (e.g. `EXPERIMENT_DESIGN`) |
 | `--output DIR` / `-o` | Override the default output directory |
 | `--config PATH` / `-c` | Explicit config file path (default: auto-detects `config.arc.yaml` or `config.yaml`) |

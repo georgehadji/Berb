@@ -14,6 +14,7 @@ import asyncio
 import json
 import logging
 import threading
+from dataclasses import replace
 from pathlib import Path
 
 from berb.adapters import AdapterBundle
@@ -391,7 +392,9 @@ async def execute_pipeline(
     # entry points (CLI, server) ask for a reset: a PIVOT, an iterative re-run
     # and a discovery slice all call back in here mid-run and must keep its spend.
     if reset_cost_tracker:
-        get_cost_tracker().reset()
+        tracker = get_cost_tracker()
+        tracker.reset()
+        tracker.set_limit(config.llm.max_cost_usd, _spent_before(run_dir))
 
     # A4-1: stamp run_id (and, via cost_tracker's contextvar, stage) onto
     # every log record from every one of the ~278 call sites. Set on every
@@ -437,6 +440,9 @@ async def execute_pipeline(
     skip_slice: set[Stage] = set()
     for level_stages in levels:
         if stop_event is not None and stop_event.is_set():
+            stopped = True
+            break
+        if get_cost_tracker().limit_reached:
             stopped = True
             break
         # Discovery loop (research.discovery.enabled, default off). It re-runs the
@@ -514,6 +520,7 @@ async def execute_pipeline(
         # of them; a FAILED sibling used to break out before the others that
         # finished (and checkpointed) were appended to results.
         results.extend(stage_results)
+        _write_cost_report(run_dir)  # a resume reads it, also after a crash
         previous_status = stage_results[-1].status
 
         for result in stage_results:
@@ -555,6 +562,9 @@ async def execute_pipeline(
                 break
 
             if result.status == StageStatus.FAILED:
+                if get_cost_tracker().refused:
+                    stopped = True
+                    break
                 if skip_noncritical and stage in NONCRITICAL_STAGES:
                     logger.warning("Noncritical stage %s failed — skipping", stage.name)
                 else:
@@ -575,6 +585,8 @@ async def execute_pipeline(
     # last level, after every stage finished, leaves a completed run.
     if stopped:
         summary["final_status"] = "stopped"
+        if get_cost_tracker().limit_reached and _pivot_depth == 0:
+            print(f"[{run_id}] Stopped at the spending limit. To go on: --resume --max-cost <more>")
     write_pipeline_summary(run_dir, summary)
 
     # A4-3: persist the cost breakdown. Only on the outermost call — a PIVOT
@@ -582,13 +594,7 @@ async def execute_pipeline(
     # sub-run's slice. The tracker is process-global, so the outermost write
     # already contains everything the recursion recorded.
     if _pivot_depth == 0:
-        try:
-            (run_dir / "cost_report.json").write_text(
-                json.dumps(get_cost_tracker().to_report(), indent=2, default=str),
-                encoding="utf-8",
-            )
-        except (OSError, TypeError, ValueError) as exc:
-            logger.warning("Failed to write cost_report.json: %s", exc)
+        _write_cost_report(run_dir)
 
     lessons: list[object] = []
     try:
@@ -618,6 +624,28 @@ async def execute_pipeline(
 # ============================================================================
 # Internal helpers (async)
 # ============================================================================
+
+
+def _write_cost_report(run_dir: Path) -> None:
+    try:
+        (run_dir / "cost_report.json").write_text(
+            json.dumps(get_cost_tracker().to_report(), indent=2, default=str),
+            encoding="utf-8",
+        )
+    except (OSError, TypeError, ValueError) as exc:
+        logger.warning("Failed to write cost_report.json: %s", exc)
+
+
+def _spent_before(run_dir: Path) -> float:
+    """What earlier parts of a resumed run spent, from its cost report."""
+    try:
+        report = json.loads((run_dir / "cost_report.json").read_text(encoding="utf-8"))
+        return float(report["total_cost_usd"]) + float(report.get("earlier_cost_usd", 0.0))
+    except FileNotFoundError:
+        return 0.0
+    except (OSError, ValueError, KeyError, TypeError) as exc:
+        logger.warning("Cannot read what this run spent before: %s", exc)
+        return 0.0
 
 
 def _time_module() -> float:
@@ -652,6 +680,11 @@ async def _run_sync_stage_internal(
         adapters=adapters,
         auto_approve_gates=auto_approve_gates,
     )
+    if result.status == StageStatus.DONE and get_cost_tracker().refused:
+        # The stage may have caught the refusal and gone on with a template text.
+        result = replace(
+            result, status=StageStatus.FAILED, error="Spending limit reached during this stage"
+        )
     if result.status == StageStatus.DONE:
         checkpoint_mgr.write(run_dir, stage, run_id)
     write_heartbeat(run_dir, stage, run_id)

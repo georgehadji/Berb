@@ -27,7 +27,7 @@ import asyncio
 import logging
 import re
 from collections.abc import Iterable, Sequence
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from enum import StrEnum
 from pathlib import Path
 from typing import Any
@@ -271,6 +271,33 @@ def personas_by_id(ids: Iterable[str]) -> tuple[ReviewerPersona, ...]:
     """Select reviewer personas by id, in the order given. Raises ``KeyError`` on an unknown id."""
     known = {p.id: p for p in REVIEWER_PERSONAS}
     return tuple(known[i] for i in ids)
+
+
+_NUMERICAL_STUDY_NOTE = """
+
+This paper is a numerical study in physics or mathematics, submitted to a peer-reviewed journal.
+It has no data sets, training, leaderboards or hyperparameters, so never ask for them. In their
+place judge: equations, parameters and initial conditions; step, precision and maximum time; the
+number of orbits and independent samples; the check against a known result; how unfinished orbits
+are treated; reference cases and controls. A clear negative answer to the paper's question counts
+as much as a positive one."""
+
+
+def numerical_study_personas(ids: Iterable[str] | None = None) -> tuple[ReviewerPersona, ...]:
+    """The same reviewers, judging by the standards of a physics or mathematics journal."""
+    chosen = REVIEWER_PERSONAS if ids is None else personas_by_id(ids)
+    return tuple(
+        replace(
+            p,
+            system_prompt=re.sub(
+                r"a top-tier conference \([^)]*\)",
+                "a peer-reviewed physics or applied mathematics journal",
+                re.sub(r"\bML (researcher|papers)", r"physics \1", p.system_prompt),
+            )
+            + _NUMERICAL_STUDY_NOTE,
+        )
+        for p in chosen
+    )
 
 
 # A1-1 (tasks/hardening_plan_2026-08-13.md): bounds real concurrency once

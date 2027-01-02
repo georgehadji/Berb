@@ -131,6 +131,10 @@ the first version through `berb/pipeline/orchestrator_bridge.py`; the same check
 Berb writes the project itself if that draft cannot be repaired. All
 other domains stay in Python.
 
+Such topics are **numerical studies** (`pipeline/_domain.is_numerical_study`): the metric describes
+the system and no value is better. They load `berb/data/numerical_study_prompts.yaml` over the
+default prompts, which describe ML papers, and no stage optimises the metric or picks a run by it.
+
 Unwired capabilities that the docs used to claim as live: SearXNG
 (`literature/searxng_client.py`), grey literature (`literature/grey_search.py`),
 multimodal figure extraction (`literature/multimodal_search.py`) and

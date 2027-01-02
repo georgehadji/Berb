@@ -2333,7 +2333,7 @@ class TestQualityGateEnsembleVeto:
     class _FakeRejectingEnsemble:
         """Stands in for AutomatedReviewerEnsemble: always REJECT consensus."""
 
-        def __init__(self, llm_client: object = None) -> None:
+        def __init__(self, llm_client: object = None, personas: object = None) -> None:
             del llm_client
 
         async def review_paper(self, paper_path: object, paper_text: object = None, **kw: object):
@@ -2575,7 +2575,7 @@ class TestEnsembleStructuredContext:
         captured: dict[str, object] = {}
 
         class _SpyEnsemble:
-            def __init__(self, llm_client: object = None) -> None:
+            def __init__(self, llm_client: object = None, personas: object = None) -> None:
                 del llm_client
 
             async def review_paper(self, paper_path: object, paper_text: object = None, **kw):
@@ -2650,7 +2650,7 @@ class TestEnsembleStructuredContext:
         captured: dict[str, object] = {}
 
         class _SpyEnsemble:
-            def __init__(self, llm_client: object = None) -> None:
+            def __init__(self, llm_client: object = None, personas: object = None) -> None:
                 del llm_client
 
             async def review_paper(self, paper_path: object, paper_text: object = None, **kw):
@@ -2734,7 +2734,7 @@ class TestQualityGateClaimAdjudication:
         # Ensemble output is irrelevant here; stub it out so the test
         # exercises claim adjudication in isolation.
         class _NoOpEnsemble:
-            def __init__(self, llm_client=None) -> None:
+            def __init__(self, llm_client=None, personas=None) -> None:
                 del llm_client
 
             async def review_paper(self, *a, **kw):

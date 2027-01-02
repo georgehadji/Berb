@@ -11,6 +11,7 @@ from datetime import UTC, datetime
 from pathlib import Path
 
 from berb.config import RCConfig
+from berb.pipeline._domain import is_numerical_study
 from berb.pipeline._io_helpers import _is_from_dropped_hypothesis
 from berb.pipeline.stages import Stage
 
@@ -179,6 +180,9 @@ def _promote_best_stage14(run_dir: Path, config: RCConfig) -> None:
     and copies the best results into stage-14/.
     """
     import shutil as _shutil
+
+    if is_numerical_study(config.research.topic):
+        return  # no value of the metric is better: the latest experiment counts
 
     metric_key = config.experiment.metric_key or "primary_metric"
     metric_dir = config.experiment.metric_direction or "maximize"

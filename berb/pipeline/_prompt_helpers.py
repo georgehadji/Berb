@@ -51,7 +51,7 @@ def _build_fallback_queries(topic: str) -> list[str]:
     n = min(len(significant), 4)
     for i in range(n):
         for j in range(i + 1, n):
-            q = f"{significant[i]} {significant[j]} machine learning"
+            q = f"{significant[i]} {significant[j]}"
             if q not in queries:
                 queries.append(q)
     if not queries:

@@ -22,6 +22,7 @@ from berb.llm import create_llm_client
 # Re-exported for backward compatibility: callers (e.g. packaging.py) import
 # _extract_paper_title from here rather than the _figure_helpers module it
 # actually lives in.
+from berb.pipeline._domain import NUMERICAL_STUDY_PROMPTS, is_numerical_study
 from berb.pipeline._figure_helpers import _extract_paper_title  # noqa: F401
 
 # ============================================================================
@@ -246,7 +247,10 @@ def execute_stage(
                 f"Ensure the stage_impls module is imported."
             )
         executor = reg.fn
-        prompts = PromptManager(config.prompts.custom_file or None)  # type: ignore[attr-defined]
+        prompts = PromptManager(
+            NUMERICAL_STUDY_PROMPTS if is_numerical_study(config.research.topic) else None,
+            config.prompts.custom_file or None,
+        )
         # Detect at call-time whether this executor accepts a 'prompts' kwarg by
         # inspecting its signature.  The previous approach caught TypeError and
         # checked the exception message string, which is fragile (message text

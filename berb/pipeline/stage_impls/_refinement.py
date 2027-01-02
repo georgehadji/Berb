@@ -19,6 +19,7 @@ from typing import Any
 from berb.config import RCConfig, RefinementConfig
 from berb.integrity.findings import Finding, Severity
 from berb.integrity.revision_guard import bracket_cite_keys, conserved_tokens
+from berb.pipeline._domain import is_numerical_study
 from berb.pipeline._io_helpers import _find_prior_file, _read_prior_artifact
 from berb.review.ensemble import (
     AutomatedReviewerEnsemble,
@@ -26,6 +27,7 @@ from berb.review.ensemble import (
     MetaReview,
     Review,
     ReviewDimension,
+    numerical_study_personas,
     personas_by_id,
 )
 from berb.review.refinement import RefinementResult, ScoreCard, refine, scorecard
@@ -35,10 +37,11 @@ logger = logging.getLogger(__name__)
 _MAX_DIRECTIVES = 12
 
 
-def build_ensemble(llm: Any, rcfg: RefinementConfig) -> AutomatedReviewerEnsemble:
+def build_ensemble(llm: Any, rcfg: RefinementConfig, topic: str = "") -> AutomatedReviewerEnsemble:
+    choose = numerical_study_personas if is_numerical_study(topic) else personas_by_id
     return AutomatedReviewerEnsemble(
         llm_client=llm,
-        personas=personas_by_id(rcfg.loop_personas),
+        personas=choose(rcfg.loop_personas),
         model=rcfg.reviewer_model or None,
     )
 
@@ -148,7 +151,7 @@ def run_refinement_loop(
     rcfg = config.writing.refinement
     source = run_dir / "stage-17" / "paper_draft.md"
     try:
-        ensemble = build_ensemble(llm, rcfg)
+        ensemble = build_ensemble(llm, rcfg, config.research.topic)
         baseline: tuple[ScoreCard, list[Review]] | None = None
         saved = _find_prior_file(run_dir, "reviews.json")
         if saved is not None and saved.exists():

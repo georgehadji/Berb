@@ -43,6 +43,7 @@ You are a strict referee. Assess this proposed numerical study.
 
 Title: {title}
 Question: {question}
+Measured quantity: {observable}
 Prediction: {prediction}
 Method: {method}
 If confirmed: {if_confirmed}
@@ -50,10 +51,12 @@ If refuted: {if_refuted}
 
 Score each from 1 (poor) to 5 (excellent), with a one-sentence reason:
 - significance: who would change what they do or believe if they knew the answer
-- clarity: whether the system, the measured quantity and the expected result are definite
+- clarity: whether the system and the measured quantity are definite, and each part of the
+  prediction has an outcome that refutes it
 - robustness: whether the opposite result would be worth publishing too
 
 List the main risks: what a referee would object to, and what could make the study fail.
+Name a claim about a cause that the method cannot separate from a mere correlation.
 {papers}
 Reply with JSON only:
 {{"significance": {{"score": 3, "reason": "..."}}, "clarity": {{"score": 3, "reason": "..."}},
@@ -157,6 +160,10 @@ class RankedTopic:
     def to_lines(self) -> list[str]:
         """Return the topic and its evidence as Markdown lines, without its title."""
         lines = [*self.topic.to_lines(), f"\nPublished overlap: {self.overlap.value}\n"]
+        lines.append(
+            f"Based on {self.novelty.papers_found} papers from {len(self.novelty.queries)} searches. "
+            "Older work, or work in other words, can be missed.\n"
+        )
         matches = self.novelty.verdicts[0].matches if self.novelty.verdicts else ()
         for match in matches[:3]:
             lines.append(f"- {cite(match.paper)}")
@@ -228,6 +235,7 @@ def _assess(
     prompt = _ASSESS_PROMPT.format(
         title=topic.title,
         question=topic.question,
+        observable=topic.observable,
         prediction=topic.prediction,
         method=topic.method,
         if_confirmed=topic.if_confirmed,
