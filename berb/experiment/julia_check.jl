@@ -58,6 +58,10 @@ function walk(ex, file, line)
         ex in (:Base, :Main) && report(file, "security", line, "`$ex` may not be used as a value")
     elseif ex isa QuoteNode
         ex.value isa Symbol ? check_name(ex.value, file, line) : walk(ex.value, file, line)
+    elseif ex isa Float32 && ex >= 10 && ex % 10 == 0
+        # `4f1` is the Float32 number 40, not 4 times f1: no error, only wrong results.
+        report(file, "number", line, "`f` or `F` after digits makes a Float32 number, here $ex, " *
+            "not a product: write `4 * f1`, or Float32($ex) if the number is meant")
     elseif ex isa GlobalRef
         check_name(ex.name, file, line)
     elseif ex isa Expr

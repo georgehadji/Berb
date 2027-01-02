@@ -59,6 +59,7 @@ JULIA RULES (they override anything above that says otherwise):
   types and modules, UPPER_CASE constants; `!` ends the name of a function that changes an
   argument, and that argument comes first; `for i in 1:n`; a semicolon before keyword arguments.
   A short docstring for each type and main function says what it computes and in which units.
+- Write every product with `*`: `4f1` is the number 40 and `2e3` is 2000, not 4 * f1 and 2 * e3.
 - One function does one thing. Physical and numerical choices (step, tolerance, number of
   iterations) are arguments or constants at the top, never numbers buried in the code.
 - Fast and safe: type-stable functions, general argument types (Real, AbstractVector), concrete or

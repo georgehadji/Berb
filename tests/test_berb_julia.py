@@ -279,6 +279,7 @@ def test_validation_limits_reach_the_rules_and_come_from_the_config() -> None:
         ('include("../secret.jl")', "include"),
         ("include(joinpath(pwd(), ARGS[1]))", "include"),
         ('Base.include(@__MODULE__, "/etc/x.jl")', "include"),
+        ("simpson(fl, f1, fu) = fl + 4f1 + fu", "4 * f1"),
     ],
 )
 def test_bad_code_is_refused_unrun(tmp_path: Path, code: str, message: str) -> None:
@@ -307,6 +308,7 @@ end
 using .Maps
 import .Maps: Orbit
 cp = 1.0
+small = Float32[1f0, 2.5f0, 1f-3]
 Base.@kwdef struct Settings
     n::Int = 3
 end
