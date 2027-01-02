@@ -12,7 +12,7 @@ import sys
 from collections.abc import Callable, Mapping, Sequence
 from datetime import UTC, datetime
 from pathlib import Path
-from typing import TYPE_CHECKING, cast
+from typing import TYPE_CHECKING, Any, cast
 
 from berb.adapters import create_adapters
 from berb.commands import (
@@ -896,8 +896,12 @@ def _check_topics(
     year_min: int,
     until: int,
     top: int,
+    llm_config: Any = None,
 ) -> RankingReport:
-    """Check topics against published work and the journals of their field, and rank them."""
+    """Check topics against published work and the journals of their field, and rank them.
+
+    *llm_config* is the LLM client's own configuration, with the key that reranking needs.
+    """
     from functools import partial
 
     from berb.literature.novelty import find_web_overlaps
@@ -912,7 +916,7 @@ def _check_topics(
     web_key = os.environ.get(config.perplexity.api_key_env, "") if web else ""
 
     def rank(claim: str, papers: list[Paper]) -> list[Paper]:
-        order = try_rerank(config.llm, claim, [f"{p.title}. {p.abstract}"[:2000] for p in papers])
+        order = try_rerank(llm_config, claim, [f"{p.title}. {p.abstract}"[:2000] for p in papers])
         return papers if order is None else [papers[i] for i in order]
 
     subject = " ".join(f"{t.title} {t.question}" for t in topics)
@@ -926,6 +930,7 @@ def _check_topics(
             s2_api_key=config.llm.s2_api_key,
             perplexity_top_up=web,
             perplexity_api_key=web_key,
+            required_source="openalex",
         ),
         search_journals=partial(
             search_openalex, limit=30, year_min=year_min, year_max=until, raise_on_failure=True
@@ -939,7 +944,7 @@ def _check_topics(
 
 
 def _suggest_topics(config: RCConfig, domains: list[str], args: argparse.Namespace) -> int:
-    """Propose topics from what recent papers leave open. Calls a paid model."""
+    """Propose research topics, and check and rank them. Calls a paid model."""
     from datetime import date
 
     from berb.literature.search import search_papers
@@ -985,7 +990,15 @@ def _suggest_topics(config: RCConfig, domains: list[str], args: argparse.Namespa
     )
     checked = None
     if report.topics and not args.no_check:
-        checked = _check_topics(config, report.topics, asker("review"), year_min, until, top)
+        checked = _check_topics(
+            config,
+            report.topics,
+            asker("review"),
+            year_min,
+            until,
+            top,
+            getattr(llm, "config", None),
+        )
     text = (checked or report).to_markdown()
     print(text)
     if args.output:
@@ -1478,7 +1491,7 @@ def main(argv: list[str] | None = None) -> int:
     _ = trends_p.add_argument(
         "--suggest-topics",
         action="store_true",
-        help="Suggest topics from what recent papers leave open (calls a paid model)",
+        help="Suggest research topics and check that they are new (calls a paid model)",
     )
     _ = trends_p.add_argument("--count", type=int, default=8, help="Most topics to suggest")
     _ = trends_p.add_argument("--top", type=int, default=5, help="Most topics to keep after checks")
