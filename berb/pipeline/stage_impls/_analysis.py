@@ -15,6 +15,7 @@ import yaml
 
 from berb.adapters import AdapterBundle
 from berb.config import RCConfig
+from berb.experiment.sandbox import extract_statements, statements_block
 from berb.integrity import check_hypothesis_lock
 from berb.llm.client import LLMClient
 from berb.pipeline._domain import is_numerical_study
@@ -27,6 +28,7 @@ from berb.pipeline._helpers import (
     _get_evolution_overlay,
     _multi_perspective_generate,
     _read_prior_artifact,
+    _safe_json_loads,
     _synthesize_perspectives,
     _utcnow_iso,
 )
@@ -381,6 +383,7 @@ def _execute_result_analysis(
                         }
                         exp_data["runs"] = [exp_data["best_run"]]
                         exp_data["paired_comparisons"] = _extract_paired(_sbx.get("stdout") or "")
+                        exp_data["statements"] = extract_statements(_sbx.get("stdout") or "")
                         # Store condition count for accurate reporting
                         exp_data["best_run"]["condition_count"] = len(_conditions)
                         if not context:
@@ -556,7 +559,10 @@ def _execute_result_analysis(
 
     # --- P8: Detect identical conditions (broken ablations) ---
     _ablation_warnings: list[str] = []
-    if _condition_summaries and len(_condition_summaries) >= 2:
+    # The cases of a numerical study are different systems, not versions of one
+    # method: equal results are findings or coincidences, never a broken ablation.
+    _compares_methods = not is_numerical_study(config.research.topic)
+    if _compares_methods and len(_condition_summaries or {}) >= 2:
         _cond_names = sorted(_condition_summaries.keys())
         _cond_metrics = {
             _c: _s.get("metrics") if isinstance(_s, dict) else None
@@ -640,6 +646,8 @@ def _execute_result_analysis(
         "latex_table": exp_data["latex_table"],
         "generated": _utcnow_iso(),
     }
+    if exp_data.get("statements"):
+        summary_payload["statements"] = exp_data["statements"]
     if _seed_insufficiency_warnings:
         summary_payload["seed_insufficiency_warnings"] = _seed_insufficiency_warnings
     # R13-1: Detect zero-variance across conditions (all conditions identical primary metric)
@@ -730,6 +738,8 @@ def _execute_result_analysis(
             "\n\n## Paired Tests (use these, not the ones the experiment printed)\n"
             f"```json\n{json.dumps(_all_paired, indent=1, default=str)}\n```"
         )
+
+    data_context += statements_block(summary_payload)
 
     if llm is not None and is_numerical_study(config.research.topic):
         # One reader decides each hypothesis by its own condition; roles that look for what
@@ -1087,6 +1097,9 @@ def _execute_research_decision(
         _overlay = _get_evolution_overlay(run_dir, "research_decision")
         sp = _pm.for_stage("research_decision", evolution_overlay=_overlay, analysis=analysis)
         _user = sp.user + _degenerate_hint + _diagnosis_hint + _ablation_refine_hint
+        _user += statements_block(
+            _safe_json_loads(_read_prior_artifact(run_dir, "experiment_summary.json") or "", {})
+        )
         resp = _chat_with_prompt(llm, sp.system, _user)
         decision_md = resp.content
     else:

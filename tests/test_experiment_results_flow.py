@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import sys
+from dataclasses import replace
 from pathlib import Path
 from typing import Any
 
@@ -688,3 +689,34 @@ def test_every_result_reaches_the_paper_once(run_dir: Path) -> None:
     assert block.count("case299") == 1
     assert "pooled/time: 299.5" in block
     assert "total: 7" in block
+
+
+def test_equal_cases_of_a_numerical_study_are_not_broken_ablations(
+    tmp_path: Path, run_dir: Path
+) -> None:
+    cfg = _config(tmp_path)
+    _refined(run_dir, "condition=white t: 100.0\ncondition=unmodulated t: 100.5\nt: 100.0")
+    assert "ablation_warnings" in _summary(run_dir, cfg)
+
+    topic = "Which modulation spectrum sets transport through cantori of the Chirikov standard map?"
+    cfg = replace(cfg, research=replace(cfg.research, topic=topic))
+    assert "ablation_warnings" not in _summary(run_dir, cfg)
+
+
+def test_what_a_run_states_reaches_every_later_reader(tmp_path: Path, run_dir: Path) -> None:
+    from berb.pipeline.stage_impls._review import _build_ensemble_structured_context
+    from berb.pipeline.verified_registry import VerifiedRegistry
+
+    cfg = _config(tmp_path)
+    verdict = "verdict: H1 undecided; Wilson interval 0.657 to 0.883, limit 0.75"
+    note = "note: the second test was designed after the first results: 2"
+    _refined(run_dir, f"condition=a accuracy: 0.9\naccuracy: 0.9\n{verdict}\n{note}")
+    llm = FakeLLM("## Decision\nPROCEED")
+    _run(run_dir, cfg, 14, FakeLLM("Analysis"))
+    summary = json.loads((run_dir / "stage-14" / "experiment_summary.json").read_text("utf-8"))
+    assert summary["statements"] == [verdict, note]
+    assert not any("note" in key for key in summary["best_run"]["metrics"])
+    _run(run_dir, cfg, 15, llm)
+    assert verdict in llm.prompts[-1] and note in llm.prompts[-1]
+    assert VerifiedRegistry.from_run_dir(run_dir).is_verified(0.883)
+    assert note in _build_ensemble_structured_context(run_dir)

@@ -39,6 +39,7 @@ _INFRA_KEYS: set[str] = {
 }
 
 # Metric key patterns for per-seed results (e.g. "DQN/0/metric")
+_NUMBER = re.compile(r"(?<![\w.])-?\d+(?:\.\d+)?(?:[eE][+-]?\d+)?")
 _PER_SEED_PATTERN = re.compile(r"^(.+)/(\d+)/(.+)$")
 
 
@@ -305,6 +306,11 @@ class VerifiedRegistry:
                 if _is_finite(pv):
                     reg.add_value(pv, f"paired_comparisons.{pk}")
                     reg.add_value(abs(pv), f"|paired_comparisons.{pk}|")
+
+        # Numbers in the verdicts and notes that the run printed, such as limits
+        for statement in experiment_summary.get("statements") or []:
+            for number in _NUMBER.findall(statement):
+                reg.add_value(float(number), "statements")
 
         # --- 3. Extract metrics_summary (min/max/mean per key) ---
         for key, stats in experiment_summary.get("metrics_summary", {}).items():

@@ -13,6 +13,7 @@ import yaml  # noqa: F401 — available for downstream use
 
 from berb.adapters import AdapterBundle
 from berb.config import RCConfig
+from berb.experiment.sandbox import statements_block
 from berb.integrity.headline import unsupported_headline_changes
 from berb.integrity.revision_guard import (
     conserved_tokens,
@@ -649,6 +650,10 @@ def _build_ensemble_structured_context(run_dir: Path) -> str:
     exp_plan = _read_prior_artifact(run_dir, "exp_plan.yaml")
     if exp_plan:
         parts.append("Experiment plan:\n" + exp_plan[:3000])
+
+    summary = _safe_json_loads(_read_prior_artifact(run_dir, "experiment_summary.json") or "", {})
+    if statements := statements_block(summary).strip():
+        parts.append(statements)
 
     if not parts:
         return ""
