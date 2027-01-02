@@ -13,6 +13,7 @@ Uses Paul Tol colorblind-safe palette and academic styling.
 
 from __future__ import annotations
 
+import contextlib
 import json
 import logging
 from pathlib import Path
@@ -245,7 +246,7 @@ def plot_metric_heatmap(
 
     Shows per-condition performance normalized to [0, 1] per metric column.
     """
-    if not HAS_MATPLOTLIB or not condition_summaries:
+    if not HAS_MATPLOTLIB or not condition_summaries or len(condition_summaries) > MAX_BARS:
         return None
 
     _setup_academic_style()
@@ -272,24 +273,21 @@ def plot_metric_heatmap(
     cond_names = list(condition_summaries.keys())
 
     # Build matrix
-    data = np.zeros((len(cond_names), len(clean_keys)))
+    data = np.full((len(cond_names), len(clean_keys)), np.nan)  # a missing value stays blank
     for i, cond in enumerate(cond_names):
         m = condition_summaries[cond].get("metrics", {})
         for j, mk in enumerate(clean_keys):
-            val = m.get(mk, 0)
-            try:
-                data[i, j] = float(val)
-            except (ValueError, TypeError):
-                data[i, j] = 0
+            with contextlib.suppress(ValueError, TypeError):
+                data[i, j] = float(m.get(mk, np.nan))
 
     # Normalize per column (min-max)
     for j in range(data.shape[1]):
-        col = data[:, j]
+        known = ~np.isnan(data[:, j])
+        if not known.any():
+            continue
+        col = data[known, j]
         lo, hi = col.min(), col.max()
-        if hi > lo:
-            data[:, j] = (col - lo) / (hi - lo)
-        else:
-            data[:, j] = 0.5
+        data[known, j] = (col - lo) / (hi - lo) if hi > lo else 0.5
 
     fig, ax = plt.subplots(figsize=(max(6, len(clean_keys) * 1.3), max(4, len(cond_names) * 0.6)))
     im = ax.imshow(data, cmap="YlGnBu", aspect="auto", vmin=0, vmax=1)
@@ -298,6 +296,8 @@ def plot_metric_heatmap(
     for i in range(len(cond_names)):
         for j in range(len(clean_keys)):
             val = data[i, j]
+            if np.isnan(val):
+                continue
             color = "white" if val > 0.6 else "#333"
             ax.text(
                 j,
@@ -775,7 +775,7 @@ def generate_all_charts(
 
             # 2d. Raw metrics comparison (fallback, limited)
             ms = summary.get("metrics_summary", {})
-            if ms:
+            if ms and len(cs) <= MAX_BARS:
                 ms = {k: v for k, v in ms.items() if not _is_excluded_metric(k)}
                 if ms:
                     path = plot_experiment_comparison(ms, output_dir / "experiment_comparison.png")

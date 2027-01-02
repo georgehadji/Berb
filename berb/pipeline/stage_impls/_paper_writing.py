@@ -7,6 +7,7 @@ import logging
 import re
 from collections.abc import Mapping, Sequence
 from dataclasses import replace
+from math import log
 from pathlib import Path
 from typing import Any
 
@@ -261,7 +262,7 @@ def _closest_papers(run_dir: Path) -> list[Paper]:
     )
 
 
-_MAX_CITABLE = 60  # a paper cites at most about 40
+_MAX_CITABLE = 40  # about as many as a paper cites
 
 
 def _citable_rows(run_dir: Path, config: RCConfig) -> list[dict[str, Any]]:
@@ -269,7 +270,8 @@ def _citable_rows(run_dir: Path, config: RCConfig) -> list[dict[str, Any]]:
 
     Stage 4 can collect thousands, most of them off topic. First come those chosen for a
     reason: the shortlist, the closest work and the lookups of the outline. The places left
-    go to the papers that share the most words with the topic.
+    go to the papers that share the most words with the topic, where a word counts for less
+    the more of the collected papers use it.
     """
     rows = [r for r in _jsonl_rows(_pre_draft_text(run_dir, "candidates.jsonl")) if r]
     if len(rows) <= _MAX_CITABLE:
@@ -283,14 +285,20 @@ def _citable_rows(run_dir: Path, config: RCConfig) -> list[dict[str, Any]]:
         logger.warning("Stage 17: the closest work is unavailable", exc_info=True)
     words = _extract_topic_keywords(config.research.topic, config.research.domains)
 
-    def shared_words(row: dict[str, Any]) -> int:
-        text = f"{row.get('title', '')} {row.get('abstract', '')}".lower()
-        return sum(word in text for word in words)
+    texts = [f"{r.get('title', '')} {r.get('abstract', '')}".lower() for r in rows]
+    used = {word: sum(word in text for text in texts) for word in words}
+    closeness = {
+        str(row.get("cite_key")): sum(log(len(rows) / used[w]) for w in words if w in text)
+        for row, text in zip(rows, texts, strict=True)
+    }
+
+    def close(row: dict[str, Any]) -> float:
+        return closeness[str(row.get("cite_key"))]
 
     chosen = set(keys)
     first = [r for r in rows if r.get("cite_key") in chosen]
-    others = [r for r in rows if r.get("cite_key") not in chosen and shared_words(r)]
-    others.sort(key=shared_words, reverse=True)
+    others = [r for r in rows if r.get("cite_key") not in chosen and close(r)]
+    others.sort(key=close, reverse=True)
     return first + others[: max(0, _MAX_CITABLE - len(first))]
 
 

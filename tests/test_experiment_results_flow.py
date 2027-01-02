@@ -739,6 +739,7 @@ def test_the_draft_of_a_numerical_study_gets_its_statements_and_few_references(
         return {"cite_key": f"key{i}", "title": title}
 
     rows = [paper(i, f"Crowd counting {i}") for i in range(300)]
+    rows += [paper(i, f"Which modulation sets this spectrum {i}") for i in range(310, 410)]
     rows += [paper(i, f"Transport through cantori {i}") for i in range(300, 310)]
     lines = "\n".join(json.dumps(row) for row in rows)
     (_stage(run_dir, 4) / "candidates.jsonl").write_text(lines, encoding="utf-8")
@@ -752,4 +753,21 @@ def test_the_draft_of_a_numerical_study_gets_its_statements_and_few_references(
     for prompt in parts:
         assert verdict in prompt
         assert "[key7]" in prompt and "[key305]" in prompt and "[key8]" not in prompt
+        assert prompt.count("TITLE:") == 40
         assert "PER-REGIME" not in prompt and "METHOD NAMING" not in prompt
+
+
+def test_a_heatmap_leaves_missing_values_blank(tmp_path: Path, monkeypatch: Any) -> None:
+    plt = pytest.importorskip("matplotlib.pyplot")
+    from berb.experiment.visualize import MAX_BARS, plot_metric_heatmap
+
+    drawn: list[str] = []
+    text = plt.Axes.text
+    monkeypatch.setattr(
+        plt.Axes, "text", lambda ax, x, y, s, **kw: drawn.append(s) or text(ax, x, y, s, **kw)
+    )
+    cases = {"a": {"metrics": {"t": 2.0, "u": 1.0}}, "b": {"metrics": {"t": 4.0}}}
+    assert plot_metric_heatmap(cases, tmp_path / "map.png")
+    assert drawn == ["0.00", "0.50", "1.00"]
+    many = {f"c{i}": cases["a"] for i in range(MAX_BARS + 1)}
+    assert plot_metric_heatmap(many, tmp_path / "many.png") is None
