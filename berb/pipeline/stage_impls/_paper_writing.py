@@ -13,6 +13,7 @@ from typing import Any
 from berb.adapters import AdapterBundle
 from berb.config import RCConfig, RelatedWorkConfig
 from berb.experiment.julia import read_sources
+from berb.experiment.sandbox import statements_block
 from berb.integrity import (
     Anchor,
     ClaimManifest,
@@ -2252,6 +2253,8 @@ def _execute_paper_draft(
                     f"- Conditions to name: {_cond_names}\n"
                 )
                 exp_metrics_instruction += naming_block
+
+            exp_metrics_instruction += statements_block(exp_summary_parsed)
 
             # IMP-8: Inject broken ablation warnings
             empty_warnings = exp_summary_parsed.get("empty_result_warnings", [])

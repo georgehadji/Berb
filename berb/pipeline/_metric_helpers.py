@@ -95,7 +95,7 @@ def _collect_experiment_results(
     metric_direction: str = "minimize",
 ) -> dict[str, Any]:
     """Collect the best stage 12 run, else an experiment summary that already exists."""
-    from berb.experiment.sandbox import extract_paired_comparisons
+    from berb.experiment.sandbox import extract_paired_comparisons, extract_statements
 
     if metric_key and metric_key not in metric_keys:
         metric_keys = (metric_key, *metric_keys)
@@ -110,6 +110,7 @@ def _collect_experiment_results(
             "runs": [run],
             "best_run": {**run, "stdout": ""},
             "paired_comparisons": extract_paired_comparisons(run.get("stdout") or ""),
+            "statements": extract_statements(run.get("stdout") or ""),
             "structured_results": run.get("structured_results", {}),
         }
 

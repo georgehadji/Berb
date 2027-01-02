@@ -303,10 +303,36 @@ def _to_text(value: str | bytes | None) -> str:
     return value
 
 
+# What a run says in words: the verdict on a hypothesis by its own rule, and what a
+# reader has to know about the run, such as a test that was added later.
+_STATEMENT_PREFIXES = ("verdict:", "note:")
+
+
+def extract_statements(stdout: str) -> list[str]:
+    """The ``verdict:`` and ``note:`` lines of a run, in order and once each."""
+    lines = (line.strip() for line in stdout.splitlines())
+    return list(dict.fromkeys(line for line in lines if line.startswith(_STATEMENT_PREFIXES)))
+
+
+def statements_block(summary: object) -> str:
+    """Prompt section with the statements that ``experiment_summary.json`` keeps."""
+    statements = summary.get("statements") if isinstance(summary, dict) else None
+    if not statements:
+        return ""
+    return (
+        "\n\n## What the Run States About Itself\n"
+        "The verdicts follow rules that were fixed before the results; do not change them. "
+        "Every note is something the reader of the paper must be told.\n"
+        + "".join(f"- {line}\n" for line in statements)
+    )
+
+
 def parse_metrics(stdout: str) -> dict[str, float]:
     metrics: dict[str, float] = {}
     for line in stdout.splitlines():
         stripped = line.strip()
+        if stripped.startswith(_STATEMENT_PREFIXES):
+            continue
 
         # BUG-181: Parse SUMMARY lines first (most reliable, one metric per line)
         # Format: "SUMMARY condition=X metric=Y mean=M std=S [success_rate=R]"

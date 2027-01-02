@@ -134,6 +134,9 @@ def _setup_academic_style() -> None:
 # ---------------------------------------------------------------------------
 
 
+_MAX_BARS = 30  # more cannot be read
+
+
 def plot_condition_comparison(
     condition_summaries: dict[str, dict[str, Any]],
     output_path: Path,
@@ -166,7 +169,7 @@ def plot_condition_comparison(
         ci_low.append(float(info.get("ci95_low", fmean)))
         ci_high.append(float(info.get("ci95_high", fmean)))
 
-    if not names:
+    if not names or len(names) > _MAX_BARS:
         return None
 
     yerr_lo = [max(0, m - lo) for m, lo in zip(means, ci_low, strict=False)]
@@ -459,8 +462,8 @@ def plot_metric_trajectory(
             except (ValueError, TypeError):
                 continue
 
-    if not values:
-        return None
+    if len(values) < 2 or len(set(values)) == 1:
+        return None  # no trajectory
 
     fig, ax = plt.subplots(figsize=(max(6, len(values) * 1.5), 4.5))
     x = range(len(values))

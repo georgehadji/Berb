@@ -24,6 +24,7 @@ from berb.knowledge.base import write_stage_to_kb
 from berb.llm.cost_tracker import get_cost_tracker, stage_attribution
 from berb.llm.registry import stage_model
 from berb.logging_setup import configure_run_logging, set_run_id
+from berb.pipeline._domain import is_numerical_study
 from berb.pipeline.checkpoint import CheckpointManager, write_heartbeat
 from berb.pipeline.executor import StageResult, execute_stage
 from berb.pipeline.iterative import (
@@ -526,11 +527,13 @@ async def execute_pipeline(
         for result in stage_results:
             stage = result.stage
 
-            # Experiment diagnosis + repair after Stage 14
+            # Experiment diagnosis + repair after Stage 14. Both judge a comparison of
+            # methods by their scores; stage 12 itself refuses a numerical study that failed.
             if (
                 stage == Stage.RESULT_ANALYSIS
                 and result.status == StageStatus.DONE
                 and config.experiment.repair.enabled
+                and not is_numerical_study(config.research.topic)
             ):
                 await _run_diagnosis_and_repair(run_dir, config, run_id)
 

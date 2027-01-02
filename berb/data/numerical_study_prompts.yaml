@@ -160,16 +160,17 @@ stages:
   research_decision:
     user: |
       Based on the analysis, make one of three decisions:
-      - **PROCEED**: the results decide the main hypothesis, for or against it; write the paper
+      - **PROCEED**: the main hypothesis has its verdict; write the paper
       - **REFINE**: the experiment has a fault or is too small to decide the main hypothesis
       - **PIVOT**: the question itself turned out to be meaningless
 
-      A refuted hypothesis is a result and leads to PROCEED, never to PIVOT or REFINE.
+      A refuted hypothesis is a result and leads to PROCEED, never to PIVOT or REFINE. So is
+      "undecided" if the run states it as the verdict of a rule that was fixed before the results.
       PROCEED needs all of these:
       1. The cases that the main hypothesis compares have results.
-      2. Each of them has at least 3 seeds.
-      3. Different cases do not give identical values.
-      4. The uncertainty is small enough for a verdict on the main hypothesis.
+      2. Each of them has at least 3 seeds, separate or pooled into one value.
+      3. Different cases do not give identical values without a physical reason.
+      4. The uncertainty is small enough for a verdict by the rule of the main hypothesis.
       Otherwise choose REFINE and say exactly what to change.
 
       Output markdown with sections:
