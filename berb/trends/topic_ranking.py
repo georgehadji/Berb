@@ -1,8 +1,8 @@
-"""Keep the topics that are new and suit a journal, and rank them.
+"""Keep the topics that are new, and rank them by journal fit and score.
 
-Each topic passes two gates. Published work must not already cover it, and a
-target journal must have published related papers recently. The model reads and
-scores; the code counts the papers and applies the limits.
+A topic is dropped if published work already covers it. Topics for which a target
+journal published related papers recently come before the others; a new topic can
+be good without them. The model reads and scores; the code counts the papers.
 """
 
 from __future__ import annotations
@@ -61,8 +61,9 @@ Reply with JSON only:
 """
 
 _PAPERS_PROMPT = """
-Then list under "related" the papers below that study the same kind of question
-in the same kind of system. Sharing a general word such as "chaos" is not enough.
+Then list under "related" the papers below whose readers would also read this study,
+because they treat the same phenomenon, the same method or the same kind of system. They
+need not ask the same question. Sharing only a general word such as "chaos" is not enough.
 
 {papers}
 """
@@ -124,6 +125,8 @@ class RankedTopic:
     risks: tuple[str, ...] = ()
     rejected: str = ""
     """Why the topic was dropped. Empty if it passed."""
+    poor_fit: bool = False
+    """The journals were checked and none fits."""
 
     @property
     def overlap(self) -> Overlap:
@@ -146,6 +149,7 @@ class RankedTopic:
                 {"name": j.name, "caution": j.caution, "related": [p.to_dict() for p in papers]}
                 for j, papers in self.journals
             ],
+            "poor_journal_fit": self.poor_fit,
             "risks": list(self.risks),
             "novelty": self.novelty.to_dict(),
         }
@@ -167,6 +171,10 @@ class RankedTopic:
                 + (f" ({journal.caution})" if journal.caution else "")
             )
             lines += [f"  - {cite(p)}" for p in papers[:_MIN_RELATED]]
+        if self.poor_fit:
+            lines.append(
+                f"\nNo target journal published {_MIN_RELATED} related papers in recent years."
+            )
         if self.risks:
             lines += ["\nRisks:\n", *(f"- {risk}" for risk in self.risks)]
         return lines
@@ -217,22 +225,19 @@ def _assess(
     listing = "\n\n".join(
         f"[{n}] {p.title}\n{p.abstract[:_ABSTRACT_CHARS]}" for n, p in enumerate(papers, 1)
     )
-    payload = _ask_json(
-        ask,
-        _ASSESS_PROMPT.format(
-            title=topic.title,
-            question=topic.question,
-            prediction=topic.prediction,
-            method=topic.method,
-            if_confirmed=topic.if_confirmed,
-            if_refuted=topic.if_refuted,
-            papers=_PAPERS_PROMPT.format(
-                papers=wrap_untrusted(listing, "paper titles and abstracts")
-            )
-            if papers
-            else "",
-        ),
+    prompt = _ASSESS_PROMPT.format(
+        title=topic.title,
+        question=topic.question,
+        prediction=topic.prediction,
+        method=topic.method,
+        if_confirmed=topic.if_confirmed,
+        if_refuted=topic.if_refuted,
+        papers=_PAPERS_PROMPT.format(papers=wrap_untrusted(listing, "paper titles and abstracts"))
+        if papers
+        else "",
     )
+    # An empty reply happens, and would throw away a topic that was already paid for.
+    payload = _ask_json(ask, prompt) or _ask_json(ask, prompt)
     scores: dict[str, tuple[int, str]] = {}
     for name in _SCORES:
         entry = payload.get(name)
@@ -278,7 +283,7 @@ def rank_topics(
     year_max: int = 0,
     top: int = 5,
 ) -> RankingReport:
-    """Check each topic for novelty and journal fit, and rank the ones that pass.
+    """Check each topic for novelty, and rank the new ones by journal fit and score.
 
     Args:
         topics: The candidate topics.
@@ -301,9 +306,10 @@ def rank_topics(
     for topic in topics:
         item = _check(topic, ask, search, search_journals, journals, rank, web_check, year_max)
         (dropped if item.rejected else passed).append(item)
-    # Equal scores: less published overlap first, then more related papers.
+    # Equal fit and scores: less published overlap first, then more related papers.
     passed.sort(
         key=lambda t: (
+            not t.poor_fit,
             t.total,
             t.overlap is Overlap.NONE,
             sum(len(papers) for _, papers in t.journals),
@@ -352,9 +358,7 @@ def _check(
     papers = _pool(_within(found, year_max))[:_JUDGED_PAPERS]
     scores, risks, related = _assess(topic, papers, ask)
     fitting = _by_journal(related, journals)
-    rejected = ""
-    if not scores:
-        rejected = "the model returned no usable assessment"
-    elif journals and not fitting:
-        rejected = f"no target journal published {_MIN_RELATED} related papers in recent years"
-    return RankedTopic(topic, novelty, scores, fitting, risks, rejected)
+    rejected = "" if scores else "the model returned no usable assessment"
+    return RankedTopic(
+        topic, novelty, scores, fitting, risks, rejected, poor_fit=bool(journals) and not fitting
+    )
