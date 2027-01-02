@@ -712,6 +712,9 @@ class ExperimentSandbox:
                 dest_dir = sandbox_project / src_file.name
                 _shutil_proj.copytree(src_file, dest_dir, dirs_exist_ok=True)
 
+        if is_julia:
+            julia.install_device(sandbox_project)
+
         # Post-copy resolve check — catches symlink-based escapes
         err = validate_entry_point_resolved(sandbox_project, entry_point)
         if err:

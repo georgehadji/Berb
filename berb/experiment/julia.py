@@ -37,6 +37,12 @@ STDLIB = (
 VALIDATE = "validate"
 _VALIDATION_ERROR = re.compile(r"^validation_error:\s*(\S+)\s*$", re.MULTILINE)
 
+# Chooses GPU or CPU. Berb supplies it to every project that includes it, always this version.
+DEVICE_FILE = "device.jl"
+_DEVICE = Path(__file__).with_name("julia_device.jl")
+GPU_PACKAGE = "CUDA"
+GPU_INSTALL = f"""julia -e 'import Pkg; Pkg.add("{GPU_PACKAGE}")'"""
+
 _CHECKER = Path(__file__).with_name("julia_check.jl")
 _CHECK_TIMEOUT_SEC = 120
 
@@ -49,6 +55,12 @@ JULIA RULES (they override anything above that says otherwise):
   `main.jl` is the entry point and loads the others with include("xxx.jl").
 - No Python, no Project.toml, and no results.json: the printed lines are the results.
 - Allowed packages: {packages}. Nothing else is installed.
+- Architecture: a functional core with a thin shell. Equations, steps and indicators are pure
+  functions of immutable structs. Only main.jl reads ARGS and prints; an analysis module computes
+  statistics and returns them. Choose for each module the simplest design that fits its job:
+  multiple dispatch on a small type for what can be exchanged (system, integrator, indicator), a
+  struct for a set of parameters, a running accumulator for statistics, a plain function for the
+  rest. No type, layer or option that the plan does not use.
 - Structure: one file defines the shared types and the functions every part uses (the base); each
   other file adds one thing on top of it, such as an integrator, an indicator or the analysis, and
   reaches a system only through those functions, so that a new system is a new type with its
@@ -66,9 +78,33 @@ JULIA RULES (they override anything above that says otherwise):
   return new values, not both. Create arrays with zeros or fill, loop with eachindex, and do not
   use @inbounds. Check inputs at the start and throw an ArgumentError; no try/catch that hides a
   failure.
-- Run independent orbits or parameters in parallel with Threads.@threads, each iteration writing
-  only to its own index.
-- Seed every random generator: Random.Xoshiro(seed).
+- GPU first, CPU otherwise: compute everything that consists of many independent items (orbits,
+  initial conditions, parameter values, grid cells) through `{device_file}`. Berb supplies that file:
+  never write or change it, include it first, and take names with `using ..Device: f`. It uses the
+  GPU if there is one and otherwise all CPU threads, and prints which; never ask or assume which.
+  - device_iterate(f, states, steps): applies one step `f(state)` `steps` times to every state.
+    Use it for long iterations; never put a long loop inside device_map, because the system stops
+    long GPU calls. An orbit that is finished returns its state unchanged.
+  - device_map(f, a, b...) gives a new array of f(a[i], b[i]...), device_map!(f, results, a...)
+    fills one, device_array(x) copies to the device, Array(x) copies back.
+  - next_random(generator) gives (uniform number, next generator) for noise inside a step: keep the
+    UInt64 in the state. wrap_angle(x) replaces mod2pi inside a step.
+  - `f` works on one item and must compile for a GPU: it takes and returns one concrete type of
+    plain data (numbers, tuples, immutable structs of these) and changes nothing. Inside it no
+    Array, String, printing, throw, rand, Dict, or global that is not const. It may use numbers,
+    plain structs and device arrays from the function around it. Check inputs before the call.
+  - Put all conditions and seeds that take the same steps into one array of states: a GPU needs
+    thousands of items at once. Never index a device array in a loop; move whole arrays, rarely.
+  - Use Float64; chaotic orbits need it. GPU and CPU round differently, so single chaotic orbits
+    differ between them: results are statistics over many orbits.
+- CPU: work that is one long chain, or too small to gain from a GPU, stays ordinary Julia, and a
+  comment says why. If its parts are independent, use Threads.@threads, each iteration writing only
+  to its own index.
+- Memory: at most {memory} MB, on the GPU too. Keep the current state and running sums, never whole
+  trajectories, unless the plan needs them. Estimate sizes before allocating and work in batches if
+  they do not fit. Reuse arrays inside loops, use @view for slices, and let the first index vary
+  fastest.
+- Seed every random generator: Random.Xoshiro(seed). Draw initial conditions on the CPU with it.
 - No shell commands, eval, ccall, ENV, downloads, or deleting, moving or copying files.
 - `julia main.jl validate` (ARGS == ["validate"]) must only reproduce one result that is known from
   theory or the literature and is not zero, in at most {validation_time} seconds, then exit. It
@@ -81,18 +117,67 @@ JULIA RULES (they override anything above that says otherwise):
 """
 
 
+def with_device(files: Mapping[str, str]) -> dict[str, str]:
+    """*files* with Berb's own ``device.jl`` if the project uses it, and without any other."""
+    own = {name: code for name, code in files.items() if name != DEVICE_FILE}
+    if JULIA_MAIN in own and any(f'"{DEVICE_FILE}"' in code for code in own.values()):
+        own[DEVICE_FILE] = _DEVICE.read_text(encoding="utf-8")
+    return own
+
+
+def install_device(project: Path) -> None:
+    """Make the ``device.jl`` in *project* the one `with_device` gives it."""
+    (project / DEVICE_FILE).unlink(missing_ok=True)
+    code = read_sources(project).get(DEVICE_FILE)
+    if code is not None:
+        (project / DEVICE_FILE).write_text(code, encoding="utf-8")
+
+
+def gpu_advice() -> str | None:
+    """What keeps Julia from using this computer's NVIDIA GPU, or None."""
+    from berb.experiment.sandbox import safe_subprocess_env
+    from berb.hardware import detect_hardware
+
+    hardware = detect_hardware()
+    if hardware.gpu_type != "cuda" or shutil.which("julia") is None:
+        return None
+    try:
+        done = subprocess.run(
+            [
+                shutil.which("julia") or "julia",
+                "--startup-file=no",
+                "-e",
+                f'exit(Base.find_package("{GPU_PACKAGE}") === nothing ? 3 : 0)',
+            ],
+            capture_output=True,
+            timeout=_CHECK_TIMEOUT_SEC,
+            env=safe_subprocess_env(),
+            check=False,
+        )
+    except (OSError, subprocess.TimeoutExpired):
+        return None
+    if done.returncode != 3:
+        return None
+    return (
+        f"Julia experiments run on the CPU although this computer has an {hardware.gpu_name}: the "
+        f"Julia package {GPU_PACKAGE} is missing. Install it with: {GPU_INSTALL}"
+    )
+
+
 def entry_point(names: Iterable[str]) -> str:
     """The file that starts a project made of *names*."""
     return JULIA_MAIN if JULIA_MAIN in set(names) else "main.py"
 
 
 def read_sources(project: Path) -> dict[str, str]:
-    """The Python and Julia source files directly in *project*."""
-    return {
-        p.name: p.read_text(encoding="utf-8", errors="replace")
-        for p in sorted(project.glob("*"))
-        if p.suffix in SOURCE_SUFFIXES
-    }
+    """The Python and Julia source files directly in *project*, with Berb's ``device.jl``."""
+    return with_device(
+        {
+            p.name: p.read_text(encoding="utf-8", errors="replace")
+            for p in sorted(project.glob("*"))
+            if p.suffix in SOURCE_SUFFIXES
+        }
+    )
 
 
 def rules(experiment: ExperimentConfig) -> str:
@@ -100,6 +185,8 @@ def rules(experiment: ExperimentConfig) -> str:
     packages = ", ".join((*STDLIB, *experiment.sandbox.julia_packages))
     values = {
         "{packages}": packages,
+        "{device_file}": DEVICE_FILE,
+        "{memory}": str(experiment.sandbox.max_memory_mb),
         "{metric}": experiment.metric_key,
         "{validation_time}": str(experiment.sandbox.julia_validation_timeout_sec),
         "{tolerance}": str(experiment.sandbox.julia_validation_tolerance),
@@ -155,7 +242,7 @@ def check_project(
     main = validations.setdefault(JULIA_MAIN, CodeValidation())
     try:
         done = subprocess.run(
-            [*command(_CHECKER), str(project), import_policy, *STDLIB, *packages],
+            [*command(_CHECKER), str(project), DEVICE_FILE, import_policy, *STDLIB, *packages],
             capture_output=True,
             text=True,
             encoding="utf-8",
@@ -242,6 +329,6 @@ def known_result_problem(project: Path, sandbox: SandboxConfig) -> str | None:
 def known_result_problem_in(files: Mapping[str, str], sandbox: SandboxConfig) -> str | None:
     """`known_result_problem` for files that are not on disk yet."""
     with tempfile.TemporaryDirectory(prefix="berb-julia-", ignore_cleanup_errors=True) as tmp:
-        for name, code in files.items():
+        for name, code in with_device(files).items():
             (Path(tmp) / name).write_text(code, encoding="utf-8")
         return known_result_problem(Path(tmp), sandbox)

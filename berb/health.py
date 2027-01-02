@@ -19,7 +19,7 @@ from typing import Any, cast
 import yaml
 
 from berb.config import RCConfig, validate_config
-from berb.experiment.julia import INSTALL_HELP
+from berb.experiment.julia import GPU_INSTALL, INSTALL_HELP, gpu_advice
 
 logger = logging.getLogger(__name__)
 
@@ -517,6 +517,9 @@ def check_julia() -> CheckResult:
             detail="Not found; physics and mathematics experiments are written in Julia",
             fix=INSTALL_HELP,
         )
+    advice = gpu_advice()
+    if advice:
+        return CheckResult(name="julia", status="warn", detail=advice, fix=GPU_INSTALL)
     return CheckResult(name="julia", status="pass", detail=f"Julia found: {path}")
 
 

@@ -98,6 +98,9 @@ Look only for faults that would make the results wrong or beside the point: wron
 maps or derivatives; a deviation vector or tangent map that does not match the map or flow; an
 integrator that is not what its name says; conditions that are identical; made-up results; data
 races between threads; an experiment that does not test the plan; methods it will not run because of an undefined name or a wrong argument type. Ignore style.
+Name two more kinds of fault: many independent items computed outside `{device_file}` with no comment
+that says why, and whole trajectories stored that nothing uses. `{device_file}` is supplied and
+tested: judge how it is used, and ask for no change in it.
 
 Judge the known result of `main.jl validate` separately, because the writer chose it. The command has
 run and came within a relative error of {tolerance} of the value in the code, which does not show that
@@ -176,6 +179,9 @@ def generate_julia_project(
     missing = julia.unavailable(experiment)
     if missing:
         return failed(missing)
+    advice = julia.gpu_advice()
+    if advice:
+        logger.warning("Stage 10: %s", advice)
 
     system = _SYSTEM.replace("{field}", profile.display_name)
     rules = julia.rules(experiment)
@@ -228,7 +234,7 @@ def generate_julia_project(
             },
         )
         if files:
-            files, problems = repaired(files)
+            files, problems = repaired(_julia_only(files))
         if files and not problems:
             writer = "AI Orchestrator"
         else:
@@ -250,6 +256,7 @@ def generate_julia_project(
                 plan=exp_plan,
                 project=_project_text(files),
                 tolerance=experiment.sandbox.julia_validation_tolerance,
+                device_file=julia.DEVICE_FILE,
             ),
             max_tokens=_MAX_TOKENS,
             json_mode=True,
@@ -322,4 +329,4 @@ Lines `condition=<name> seed=<seed> {experiment.metric_key}: <value>` on standar
 
 
 def _julia_only(files: dict[str, str]) -> dict[str, str]:
-    return {name: code for name, code in files.items() if name.endswith(".jl")}
+    return julia.with_device({n: code for n, code in files.items() if n.endswith(".jl")})

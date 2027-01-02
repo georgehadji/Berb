@@ -1,8 +1,9 @@
 # Checks a generated Julia project without running it.
-# Usage: julia julia_check.jl PROJECT_DIR allowlist|denylist ALLOWED_PACKAGE ...
+# DEVICE_FILE is supplied by Berb and not checked.
+# Usage: julia julia_check.jl PROJECT_DIR DEVICE_FILE allowlist|denylist ALLOWED_PACKAGE ...
 # Prints one "file<TAB>category<TAB>line<TAB>message" record per problem.
 
-const DIR, POLICY, ALLOWED = ARGS[1], ARGS[2], ARGS[3:end]
+const DIR, DEVICE_FILE, POLICY, ALLOWED = ARGS[1], ARGS[2], ARGS[3], ARGS[4:end]
 
 # Starting a process needs a Cmd, so `run` itself stays free as a variable name.
 const FORBIDDEN = Set(Symbol.(["Cmd", "@cmd", "eval", "@eval", "include_string", "evalfile",
@@ -11,7 +12,7 @@ const FORBIDDEN = Set(Symbol.(["Cmd", "@cmd", "eval", "@eval", "include_string",
     "Libc", "Libdl", "ENV", "getglobal", "Core"]))
 const FORBIDDEN_CALLS = Set([:rm, :mv, :cp])
 
-const files = sort([f for f in readdir(DIR) if endswith(f, ".jl")])
+const files = sort([f for f in readdir(DIR) if endswith(f, ".jl") && f != DEVICE_FILE])
 const local_modules = Set{String}()
 
 report(file, category, line, message) =
@@ -44,7 +45,7 @@ function check_import(path, file, line)
 end
 
 function check_include(args, file, line)
-    if length(args) != 1 || !(args[1] isa String) || !(args[1] in files)
+    if length(args) != 1 || !(args[1] isa String) || !(args[1] in files || args[1] == DEVICE_FILE)
         report(file, "security", line, "`include` may only name a .jl file of the project")
     end
 end

@@ -142,7 +142,8 @@ def _package_code_release(
                 "`julia --threads=auto main.jl`\n\n"
                 "## Dependencies\n"
                 "Julia 1.10 or newer. Packages outside its standard library are named in the "
-                "`using` lines.\n"
+                "`using` lines. `device.jl`, if present, uses an NVIDIA GPU when the package CUDA "
+                "is installed and all CPU threads otherwise.\n"
             )
         else:
             (code_dir / "requirements.txt").write_text(
