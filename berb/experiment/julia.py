@@ -94,8 +94,9 @@ JULIA RULES (they override anything above that says otherwise):
     plain data (numbers, tuples, immutable structs of these) and changes nothing. Inside it no
     Array, String, printing, throw, rand, Dict, or global that is not const. It may use numbers,
     plain structs and device arrays from the function around it. Check inputs before the call.
-  - Put all conditions and seeds that take the same steps into one array of states: a GPU needs
-    thousands of items at once. Never index a device array in a loop; move whole arrays, rarely.
+  - Put all conditions and seeds that take the same steps into one array of states, in all tens of
+    thousands of items or more: with 1,000 a laptop GPU was slower than its 24 CPU threads, with
+    100,000 twice as fast. Never index a device array in a loop; move whole arrays, rarely.
   - Use Float64; chaotic orbits need it. GPU and CPU round differently, so single chaotic orbits
     differ between them: results are statistics over many orbits.
 - CPU: work that is one long chain, or too small to gain from a GPU, stays ordinary Julia, and a
