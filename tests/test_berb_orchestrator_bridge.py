@@ -12,6 +12,7 @@ from pathlib import Path
 import pytest
 
 from berb.config import ExperimentConfig, OrchestratorConfig, _parse_experiment_config
+from berb.experiment import julia_review
 from berb.llm.cost_tracker import get_cost_tracker
 from berb.pipeline import orchestrator_bridge
 from berb.pipeline.stages import StageStatus
@@ -176,7 +177,7 @@ def test_stage_10_writes_the_project_itself_if_the_draft_stays_wrong(
 ) -> None:
     wrong = {**_DRAFT, "main.jl": _DRAFT["main.jl"].replace("dp += k", "dp += 2k")}
     config = _orchestrator(tmp_path / "o", files=wrong, cost=0)
-    monkeypatch.setattr(stage_10._julia_generation, "_MAX_REPAIRS", 1)
+    monkeypatch.setattr(julia_review, "MAX_REPAIRS", 1)
     llm = stage_10._LLM("no idea", stage_10._reply(stage_10.PROJECT), _APPROVED)
     stage_dir, result = _stage_10(tmp_path, monkeypatch, llm, config)
     assert result.status is StageStatus.DONE, result.error

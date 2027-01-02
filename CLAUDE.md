@@ -125,7 +125,8 @@ prompt rules, command, and the check that `julia_check.jl` does on Julia's own
 syntax tree. `julia main.jl validate` must reproduce a known result within
 `experiment.sandbox.julia_validation_tolerance`; otherwise stage 10 repairs the
 project and the sandbox does not start the experiment. The review of the program and of that known
-result runs on the `code_review` models, which are never those of `code`. Work on many independent
+result runs on the `code_review` models, which are never those of `code`, by the rules in
+`berb/experiment/julia_review.py`. Stage 13 has every changed project reviewed the same way before it runs. Work on many independent
 items goes through `berb/experiment/julia_device.jl`, which Berb puts into each project as `device.jl`:
 an NVIDIA GPU if the Julia package CUDA is installed and works, else all CPU threads. Needs `experiment.mode: sandbox` and `julia` on PATH; packages
 outside the standard library go in `experiment.sandbox.julia_packages`. With
@@ -179,6 +180,7 @@ adding a constant, table or default, look for its owner here.
 | Prompts | `berb/prompts.py` (`prompts.default.yaml` is generated) |
 | Rules for editing the final text (stage 22) | `berb/skills/builtin/writing/academic-humanizer/SKILL.md`, an unchanged copy of the public skill, applied and guarded by `berb/writing/academic_humanizer.py` |
 | Rules for generated Julia | `_RULES` in `berb/experiment/julia.py` |
+| Check, repair and review of generated Julia | `berb/experiment/julia_review.py` |
 | Choice of GPU or CPU in generated Julia | `berb/experiment/julia_device.jl` |
 | Look, standard charts and measured checks of figures | `berb/agents/figure_agent/figure_kit.py` (copied next to each plotting script) |
 | Design and caption rules given to the models | `berb/agents/figure_agent/style_config.py` |
