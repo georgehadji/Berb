@@ -9,6 +9,9 @@ A separate call asks for topics without showing any paper. In the back-test of
 2027-01-02 a researcher rated those topics higher (mean 4.5 of 5, 8 topics) than
 the topics from gaps (3.6, 5 topics), so they come first.
 
+On request, a base model also invents abstracts (:mod:`berb.trends.topic_drafts`), and a
+third call turns the best ideas among them into topics.
+
 These topics are candidates: nothing here shows that they are new. That is the
 job of :func:`berb.literature.novelty.check_novelty`.
 """
@@ -18,18 +21,27 @@ from __future__ import annotations
 import logging
 import math
 from collections.abc import Callable, Mapping, Sequence
-from dataclasses import asdict, dataclass
+from dataclasses import asdict, dataclass, replace
 from itertools import chain, zip_longest
 from typing import Any
 
 from berb.literature.models import Paper
 from berb.literature.novelty import _pool, quote_in_paper
+from berb.trends.topic_drafts import Draft
 from berb.utils.model_json import ask_json, read_entries, read_number
 from berb.utils.sanitize import wrap_untrusted
 
 logger = logging.getLogger(__name__)
 
-__all__ = ["Gap", "Prediction", "Topic", "TopicReport", "find_topics", "free_topics"]
+__all__ = [
+    "Gap",
+    "Prediction",
+    "Topic",
+    "TopicReport",
+    "draft_topics",
+    "find_topics",
+    "free_topics",
+]
 
 _MAX_PAPERS = 80
 _PAPERS_PER_CALL = 20
@@ -116,6 +128,31 @@ Reply with JSON only:
 """
 )
 
+_DRAFT_PROMPT = (
+    """\
+You are a senior researcher in: {fields}.
+
+Below are {total} abstracts that a language model invented. Nothing in them was ever
+computed: no result, number or reference in them is a fact. Use them only as raw ideas.
+
+Pick the ideas that are most original and worth publishing, and turn them into {count}
+research topics. Each topic must:
+"""
+    + _RULES
+    + """
+Propose fewer topics rather than weak ones, and do not vary one idea. Name the drafts that
+each topic comes from.
+
+{drafts}
+
+Reply with JSON only:
+{{"topics": [{{"""
+    + _FIELDS
+    + """,
+"drafts": [<draft numbers>]}}]}}
+"""
+)
+
 
 def cite(paper: Paper) -> str:
     """The paper's title with its year, venue and link."""
@@ -157,6 +194,8 @@ class Topic:
     if_confirmed: str
     if_refuted: str
     gaps: tuple[Gap, ...]
+    drafts: tuple[str, ...] = ()
+    """Titles of the invented abstracts it comes from."""
 
     @property
     def prediction(self) -> str:
@@ -183,6 +222,7 @@ class Topic:
                 }
                 for g in self.gaps
             ],
+            "drafts": list(self.drafts),
         }
 
     def to_lines(self) -> list[str]:
@@ -205,6 +245,9 @@ class Topic:
             f"- **If refuted:** {self.if_refuted}",
             "\nWhat is open:\n"
             if self.gaps
+            else "\nFrom abstracts that a base model invented, not from published work: "
+            + "; ".join(self.drafts)
+            if self.drafts
             else "\nThe model's own idea: no published sentence states this gap.",
         ]
         for gap in self.gaps:
@@ -347,6 +390,37 @@ def free_topics(
     return _usable(ask_json(propose, prompt), (), max_hours)[:count]
 
 
+def draft_topics(
+    fields: Sequence[str],
+    drafts: Sequence[Draft],
+    propose: Callable[[str], str],
+    *,
+    count: int = 8,
+    max_hours: float = 24,
+) -> list[Topic]:
+    """Topics from invented abstracts. One that names no draft is dropped."""
+    if not drafts:
+        return []
+    listing = "\n\n".join(f"[{n}] {d.title}\n{d.abstract}" for n, d in enumerate(drafts, 1))
+    prompt = _DRAFT_PROMPT.format(
+        fields=", ".join(fields),
+        total=len(drafts),
+        count=count,
+        max_hours=max_hours,
+        drafts=wrap_untrusted(listing, "invented abstracts"),
+    )
+    topics: list[Topic] = []
+    for entry in read_entries(ask_json(propose, prompt), "topics"):
+        listed = entry.get("drafts")
+        numbers = dict.fromkeys(
+            read_number(n, len(drafts)) for n in (listed if isinstance(listed, list) else ())
+        )
+        titles = tuple(drafts[n - 1].title for n in numbers if n)
+        if titles and (topic := _topic(entry, (), max_hours)):
+            topics.append(replace(topic, drafts=titles))
+    return topics[:count]
+
+
 def find_topics(
     fields: Sequence[str],
     *,
@@ -357,6 +431,7 @@ def find_topics(
     max_hours: float = 24,
     year_max: int = 0,
     free: bool = True,
+    draft: Callable[[Sequence[Paper]], list[Draft]] | None = None,
 ) -> TopicReport:
     """Propose research topics: the model's own, and answers to what recent papers leave open.
 
@@ -370,6 +445,8 @@ def find_topics(
         year_max: Leave out papers after this year, and papers without a year. 0 keeps all.
         free: Also ask the model for topics of its own. They take turns with the
             topics from gaps, and fill the places that those leave empty.
+        draft: Writes invented abstracts in the style of the papers found. Topics from
+            them take turns with the others.
 
     Returns:
         The report.
@@ -400,7 +477,9 @@ def find_topics(
             ),
         )
         topics = _usable(payload, gaps, max_hours)
-    if free:
-        own = free_topics(fields, propose, count=count, max_hours=max_hours)
-        topics = [t for pair in zip_longest(own, topics) for t in pair if t]
+    own = free_topics(fields, propose, count=count, max_hours=max_hours) if free else []
+    drafted = draft_topics(
+        fields, draft(papers) if draft else [], propose, count=count, max_hours=max_hours
+    )
+    topics = [t for turn in zip_longest(own, drafted, topics) for t in turn if t]
     return TopicReport(tuple(fields), tuple(topics[:count]), tuple(gaps), len(papers))

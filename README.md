@@ -195,6 +195,8 @@ berb doctor
 # Suggest topics (the model's own, and questions that recent papers leave open),
 # check them for novelty and journal fit, and rank the best 5 (calls a paid model; --no-check skips the checks)
 berb trends --suggest-topics --domains "symplectic maps" "solar system dynamics" --output topics/
+# The same, with ideas from 200 abstracts that the base model River-1 invents (about $1 more)
+berb trends --suggest-topics --drafts 200 --domains "symplectic maps" --output topics/
 
 # Start the REST API server
 berb serve --host 127.0.0.1 --port 8000

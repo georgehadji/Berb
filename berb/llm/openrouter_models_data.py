@@ -39,6 +39,9 @@ class OpenRouterModel:
     supports_json: bool = True
     """Whether model supports JSON output"""
 
+    supports_chat: bool = True
+    """False for a base model, which only continues text (berb.llm.completions)"""
+
     tier: str = "mid"
     """Model tier: budget, mid, premium"""
 
@@ -4516,5 +4519,17 @@ OPENROUTER_MODELS: dict[str, OpenRouterModel] = {
         context_length=1050000,
         supports_vision=True,
         tier="mid",
+    ),
+    # Read at https://openrouter.ai/river/river-1-base on 2027-01-02.
+    "river/river-1-base": OpenRouterModel(
+        id="river/river-1-base",
+        name="River-1 Base",
+        provider="river",
+        input_price=0.5,
+        output_price=2.5,
+        context_length=1_000_000,
+        supports_json=False,
+        supports_chat=False,
+        tier="budget",
     ),
 }

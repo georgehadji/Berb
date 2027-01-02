@@ -929,18 +929,22 @@ def _suggest_topics(config: RCConfig, domains: list[str], args: argparse.Namespa
     from berb.llm import create_llm_client
     from berb.llm.cost_tracker import get_cost_tracker
     from berb.llm.registry import resolve, routes_by_stage
+    from berb.trends.topic_drafts import write_drafts
     from berb.trends.topic_finder import find_topics
 
     until = cast(int, args.until_year)
     count, max_hours = cast(int, args.count), cast(float, args.max_hours)
-    top = cast(int, args.top)
-    if count < 1 or top < 1 or max_hours <= 0 or until < 0:
+    top, drafts = cast(int, args.top), cast(int, args.drafts)
+    if count < 1 or top < 1 or max_hours <= 0 or until < 0 or drafts < 0:
         print(
-            "Error: --count, --top, --max-hours and --until-year must be positive", file=sys.stderr
+            "Error: --count, --top, --max-hours, --until-year and --drafts must be positive",
+            file=sys.stderr,
         )
         return 1
     llm = create_llm_client(config)
-    year_min = (until or date.today().year) - 2
+    llm_config = getattr(llm, "config", None)
+    year = until or date.today().year
+    year_min = year - 2
 
     def asker(task: str) -> Callable[[str], str]:
         model = resolve(task, config) if routes_by_stage(config) else None
@@ -968,6 +972,9 @@ def _suggest_topics(config: RCConfig, domains: list[str], args: argparse.Namespa
         count=count,
         max_hours=max_hours,
         year_max=until,
+        draft=(
+            (lambda papers: write_drafts(llm_config, papers, drafts, year=year)) if drafts else None
+        ),
     )
     checked = None
     if report.topics and not args.no_check:
@@ -978,7 +985,7 @@ def _suggest_topics(config: RCConfig, domains: list[str], args: argparse.Namespa
             year_min,
             until,
             top,
-            getattr(llm, "config", None),
+            llm_config,
         )
     text = (checked or report).to_markdown()
     print(text)
@@ -1481,6 +1488,12 @@ def main(argv: list[str] | None = None) -> int:
     )
     _ = trends_p.add_argument("--count", type=int, default=8, help="Most topics to suggest")
     _ = trends_p.add_argument("--top", type=int, default=5, help="Most topics to keep after checks")
+    _ = trends_p.add_argument(
+        "--drafts",
+        type=int,
+        default=0,
+        help="Abstracts a base model invents as extra ideas; 200 cost about $0.30 (0 = off)",
+    )
     _ = trends_p.add_argument(
         "--no-check", action="store_true", help="Skip the novelty and journal checks"
     )
