@@ -617,6 +617,7 @@ class LLMClient:
         cache_ttl: str = "5m",
         strip_thinking: bool = False,
         stage: Any | None = None,  # Optional pipeline stage for token limits
+        task: str | None = None,
     ) -> LLMResponse:
         """Send a chat completion request with retry and fallback.
 
@@ -653,6 +654,8 @@ class LLMClient:
                 legitimate content).
             stage: Optional pipeline stage for automatic token limiting.
                 If provided, max_tokens defaults to stage limit.
+            task: With models.by_stage, the registry task whose models do
+                this call, instead of the current stage's own task.
 
         Returns:
             LLMResponse with content and metadata.
@@ -702,7 +705,7 @@ class LLMClient:
 
         has_images = messages_have_images(messages)
         effort = self.config.reasoning_effort
-        task = self._routed_task(has_images)
+        task = self._routed_task(has_images, task)
         if task:
             chain = resolve_chain(task, self._route_config)
             if model is None:
@@ -766,12 +769,14 @@ class LLMClient:
             return max(max_tokens, 32768)
         return max_tokens
 
-    def _routed_task(self, has_images: bool) -> str | None:
+    def _routed_task(self, has_images: bool, task: str | None = None) -> str | None:
         """Task profile for this call, or None when routing by stage is off."""
         if self._route_config is None:
             return None
         if has_images:
             return "vision"
+        if task:
+            return task
         from .cost_tracker import current_attribution
 
         stage, _ = current_attribution()
@@ -1464,6 +1469,7 @@ class MultiProviderLLMClient:
         cache_ttl: str = "5m",
         strip_thinking: bool = False,
         stage: Any | None = None,
+        task: str | None = None,
     ) -> LLMResponse:
         """Send a chat request with multi-provider failover.
 
@@ -1491,6 +1497,7 @@ class MultiProviderLLMClient:
                     cache_ttl=cache_ttl,
                     strip_thinking=strip_thinking,
                     stage=stage,
+                    task=task,
                 )
                 if idx > 0:
                     logger.info(

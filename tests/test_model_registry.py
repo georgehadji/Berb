@@ -191,6 +191,10 @@ def test_review_runs_on_another_vendor_than_writing() -> None:
     assert vendor["writing"] != vendor["review"]
 
 
+def test_code_review_shares_no_model_with_code() -> None:
+    assert not set(TASK_PROFILES["code_review"].chain) & set(TASK_PROFILES["code"].chain)
+
+
 @pytest.mark.parametrize(
     ("by_stage", "provider", "expected"),
     [

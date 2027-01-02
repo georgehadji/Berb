@@ -13,12 +13,15 @@ catalogue by ``tests/test_model_registry.py``.
 
 from __future__ import annotations
 
+import logging
 import re
 from dataclasses import dataclass, field
 from typing import TYPE_CHECKING
 
 if TYPE_CHECKING:
     from berb.config import RCConfig
+
+logger = logging.getLogger(__name__)
 
 
 @dataclass(frozen=True)
@@ -30,6 +33,8 @@ class TaskProfile:
     temperature: float = 0.7
     # OpenRouter reasoning effort; "" leaves the model's own default.
     effort: str = ""
+    # Another task whose models this one must not use, so that none checks its own work.
+    independent_of: str = ""
 
     @property
     def chain(self) -> tuple[str, ...]:
@@ -47,6 +52,7 @@ class TaskProfile:
 # tasks/model_selection_2026-12.md):
 #   review runs on a different vendor from writing, so no model grades its
 #   own prose, and on one that rarely invents facts.
+#   code_review shares no model with code, fallbacks included, for the same reason.
 #   fast needs fallbacks that accept effort "none"; some models reject it.
 TASK_PROFILES: dict[str, TaskProfile] = {
     "fast": TaskProfile(
@@ -84,6 +90,13 @@ TASK_PROFILES: dict[str, TaskProfile] = {
         fallbacks=("openai/gpt-6.2-sol", "anthropic/claude-opus-5.6"),
         temperature=0.6,
         effort="medium",
+    ),
+    "code_review": TaskProfile(
+        primary="anthropic/claude-opus-5.6",
+        fallbacks=("google/gemini-4-neon", "moonshotai/kimi-k3.2-flash"),
+        temperature=0.1,
+        effort="high",
+        independent_of="code",
     ),
     "vision": TaskProfile(
         primary="moonshotai/kimi-k3.2-flash",
@@ -195,6 +208,7 @@ class ModelsConfig:
     code: str = ""
     writing: str = ""
     review: str = ""
+    code_review: str = ""
     vision: str = ""
     image_gen: str = ""
     temperatures: tuple[tuple[str, float], ...] = field(default=())
@@ -219,7 +233,8 @@ def resolve_chain(task: str, cfg: RCConfig | None = None) -> tuple[str, ...]:
 
     A config override replaces the primary but keeps the curated fallbacks
     behind it, so overriding one model never leaves a task without a safety
-    net. Unregistered tasks fall back to the global primary/fallback models.
+    net. A task that is ``independent_of`` another skips every model the other
+    may use, overrides included. Unregistered tasks fall back to the global primary/fallback models.
     """
     profile = TASK_PROFILES.get(task)
     models_cfg = getattr(cfg, "models", None)
@@ -234,9 +249,18 @@ def resolve_chain(task: str, cfg: RCConfig | None = None) -> tuple[str, ...]:
             f"Known tasks: {', '.join(sorted(TASK_PROFILES))}"
         )
 
-    if override:
-        return (override, *profile.chain)
-    return profile.chain
+    chain = (override, *profile.chain) if override else profile.chain
+    if not profile.independent_of:
+        return chain
+    taken = set(resolve_chain(profile.independent_of, cfg))
+    if override in taken:
+        logger.warning(
+            "models.%s: %s also does %s; using another model",
+            task,
+            override,
+            profile.independent_of,
+        )
+    return tuple(model for model in chain if model not in taken)
 
 
 def routes_by_stage(cfg: RCConfig | None) -> bool:

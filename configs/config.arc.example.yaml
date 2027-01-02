@@ -153,6 +153,7 @@ models:
   code: ""
   writing: ""
   review: ""
+  code_review: ""     # must differ from the models of `code`; one that does not is skipped
   vision: ""
   image_gen: ""
                       # Nano Banana calls Google's API directly and strips the
@@ -172,6 +173,7 @@ models:
     literature: 0.2
     reasoning: 0.3
     code: 0.1
+    code_review: 0.1
     writing: 0.7
     review: 0.6
     vision: 0.2

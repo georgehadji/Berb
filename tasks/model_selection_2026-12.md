@@ -15,6 +15,7 @@ Switch: `models.by_stage: true` (OpenRouter only). Off, every stage runs on
 | code | 10, 12, 13, 14 | openai/gpt-6.2-sol | high | 2 / 10 |
 | writing | 16, 17, 19, 22 | anthropic/claude-sonnet-5.6 | medium | 2 / 10 |
 | review | 18, 20 | google/gemini-4-neon | medium | 3 / 15 |
+| code_review | 10, review of generated Julia | anthropic/claude-opus-5.6 | high | 4 / 20 |
 | vision | any call with an image | moonshotai/kimi-k3.2-flash | low | 0.30 / 1.20 |
 | image_gen | figures | google/gemini-nano-banana-3 | - | 1.50 / 7.50 |
 | rerank | 5, before screening | cohere/rerank-5-fast | - | 0.02 / - |
@@ -38,6 +39,8 @@ answered correctly; Not invented = share of misses that were not made up.
 - **Writing:** Opus (low) scores higher than Sonnet (medium) at twice the cost. Set
   `models.writing` to Opus if money is no concern.
 - **Review:** not the writer's vendor, and it rarely invents facts.
+- **Code review** (added 2027-01-02): no model of `code`, fallbacks included, so none
+  checks its own program. Opus has the highest science coding score.
 
 ## Live tests on Berb's data (small samples)
 

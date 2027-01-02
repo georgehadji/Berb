@@ -158,6 +158,7 @@ def _chat_with_prompt(
     call_timeout_sec: int | None = None,
     cached_prefix: str | None = None,
     cache_ttl: str = "5m",
+    task: str | None = None,
 ) -> LLMResponse:
     """Send a prompt to the LLM and return the full response.
 
@@ -171,7 +172,10 @@ def _chat_with_prompt(
             calls in one stage) marked with a provider-side cache_control
             breakpoint. See `LLMClient.chat`'s docstring for the mechanic.
         cache_ttl: "5m" (default) or "1h" — see `LLMClient.chat`.
+        task: Registry task whose models do this call — see `LLMClient.chat`.
     """
+    # Passed only when set: test doubles and other small clients do not know it.
+    routing = {"task": task} if task else {}
     messages: list[dict[str, str]] = []
     if system_prompt:
         messages.append({"role": "system", "content": system_prompt})
@@ -199,6 +203,7 @@ def _chat_with_prompt(
                     stage=stage,
                     cached_prefix=cached_prefix,
                     cache_ttl=cache_ttl,
+                    **routing,
                 )
             except Exception as exc:  # noqa: BLE001
                 last_error = exc
