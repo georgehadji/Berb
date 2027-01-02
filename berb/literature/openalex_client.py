@@ -19,6 +19,7 @@ from __future__ import annotations
 
 import json
 import logging
+import os
 import random
 import re
 import time
@@ -135,15 +136,14 @@ def _request_with_retry(
     email: str,
 ) -> dict[str, Any] | None:
     """GET *url* with exponential back-off retries."""
+    headers = {"Accept": "application/json", "User-Agent": f"Berb/1.0 (mailto:{email})"}
+    # Free at openalex.org. Without it about 100 searches a day work, shared by the network.
+    key = os.environ.get("OPENALEX_API_KEY", "").strip()
+    if key:
+        headers["Authorization"] = f"Bearer {key}"
     for attempt in range(_MAX_RETRIES):
         try:
-            req = urllib.request.Request(
-                url,
-                headers={
-                    "Accept": "application/json",
-                    "User-Agent": f"Berb/1.0 (mailto:{email})",
-                },
-            )
+            req = urllib.request.Request(url, headers=headers)
             with urllib.request.urlopen(req, timeout=_TIMEOUT_SEC) as resp:
                 body = resp.read().decode("utf-8")
                 return json.loads(body)
@@ -161,8 +161,9 @@ def _request_with_retry(
                 if wait > 300:
                     logger.warning(
                         "[rate-limit] OpenAlex Retry-After=%s (>300s). "
-                        "Skipping request instead of waiting.",
+                        "Skipping request instead of waiting. %s",
                         retry_after,
+                        "" if key else "Set OPENALEX_API_KEY (free) for 10x the daily searches.",
                     )
                     return None
                 wait = min(wait, _MAX_WAIT_SEC)
