@@ -178,7 +178,7 @@ def _add_checks(
     checks = find_risks(
         yaml.dump(plan, allow_unicode=True, sort_keys=False),
         hypotheses,
-        ask=ask_as("review", 2048),
+        ask=ask_as("review_second", 4096),
     )
     if not checks:
         logger.warning(

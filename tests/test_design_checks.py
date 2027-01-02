@@ -197,7 +197,7 @@ def test_stage_9_adds_the_checks_and_keeps_the_limit_of_conditions(tmp_path: Pat
     plan = _design(tmp_path, _config(tmp_path, design_checks=True), llm)
     assert [c.name for c in planned_checks(plan)] == ["step_size"]
     assert sum(len(plan[s]) for s in ("baselines", "proposed_methods", "ablations")) <= 8
-    assert llm.tasks.count("review") == 2
+    assert llm.tasks.count("review_second") == 2
 
 
 def test_without_the_setting_money_or_an_answer_the_plan_stays(
@@ -215,7 +215,7 @@ def test_without_the_setting_money_or_an_answer_the_plan_stays(
     monkeypatch.setattr(design, "get_cost_tracker", lambda: tracker)
     llm = _LLM(risks)
     assert _design(tmp_path, on, llm) == usual
-    assert "review" not in llm.tasks
+    assert "review_second" not in llm.tasks
 
 
 def test_stage_14_reports_the_checks_and_leaves_the_verdict(tmp_path: Path) -> None:
