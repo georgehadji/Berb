@@ -1459,6 +1459,27 @@ stages:
       - State whether SOTA results exist on this benchmark and what they are.
       - Add a 'Benchmark' subsection listing: name, source, metrics, current SOTA (if known).
 sub_prompts:
+  academic_humanizer:
+    max_tokens: 32768
+    system: |-
+      You edit the final text of a research paper by the rules of the skill below.
+
+      {skill}
+    user: |-
+      Document type: research paper (Layer 6 does not apply). Target venue: {venue}.
+      {voice}
+      The paper follows. Only paragraphs marked [[P1]], [[P2]], ... may be edited; everything else is there for context.
+
+      Return only the paragraphs you change, each starting with its mark on a new line, as one paragraph with no line breaks. Leave out paragraphs that need no change. After them write [[REPORT]] and the short change report the skill asks for.
+
+      An edited paragraph is refused automatically, and the original kept, unless all of this holds:
+      - Every number, symbol, equation, LaTeX command, [cite_key] and bold phrase is still there, and the numbers come in the same order.
+      - No number is added. A pointer such as 'Table 2' may be added only if that item is in the paper and holds the evidence; never in the abstract.
+      - No hedge is removed, no negation is added or lost, and no claim gets a stronger verb.
+      - It says everything the original said, in about the same length or shorter.
+      If a claim has no evidence in the paper, soften it and name it in the report; never supply the evidence yourself.
+
+      {paper}
   analysis_synthesize:
     max_tokens: 8192
     system: You are a senior research director synthesizing multiple analytical perspectives into a comprehensive assessment.

@@ -363,6 +363,13 @@ writing:
     enabled: false
     max_hints: 20
 
+  # Stage 22 final text edit with the academic-humanizer skill: one more call on
+  # the writing models. Numbers, equations and citations cannot change; every
+  # edit is listed in humanizer_report.md.
+  humanizer:
+    enabled: true
+    voice_sample: ""         # .md, .tex or .txt of your own writing to match
+
 # =============================================================================
 # Prompts Configuration
 # =============================================================================
