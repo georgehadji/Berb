@@ -94,8 +94,8 @@ PROJECT:
 
 Look only for faults that would make the results wrong or beside the point: wrong equations of motion,
 maps or derivatives; a deviation vector or tangent map that does not match the map or flow; an
-integrator that is not what its name says; conditions that are identical; made-up results; data races between threads; an experiment that does not test the plan; methods it will not run
-because of an undefined name or a wrong argument type. Ignore style.
+integrator that is not what its name says; conditions that are identical; made-up results; data
+races between threads; an experiment that does not test the plan; methods it will not run because of an undefined name or a wrong argument type. Ignore style.
 
 Judge the known result of `main.jl validate` separately, because the writer chose it. The command has
 run and came within a relative error of {tolerance} of the value in the code, which does not show that
