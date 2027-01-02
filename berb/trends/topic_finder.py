@@ -23,7 +23,8 @@ from itertools import chain, zip_longest
 from typing import Any
 
 from berb.literature.models import Paper
-from berb.literature.novelty import _ask_json, _entries, _number, _pool, quote_in_paper
+from berb.literature.novelty import _pool, quote_in_paper
+from berb.utils.model_json import ask_json, read_entries, read_number
 from berb.utils.sanitize import wrap_untrusted
 
 logger = logging.getLogger(__name__)
@@ -270,21 +271,21 @@ def _read_gaps(fields: str, papers: Sequence[Paper], ask: Callable[[str], str]) 
     listing = "\n\n".join(
         f"[{n}] {p.title}\n{p.abstract[:_ABSTRACT_CHARS]}" for n, p in enumerate(papers, 1)
     )
-    payload = _ask_json(
+    payload = ask_json(
         ask,
         _GAP_PROMPT.format(
             fields=fields, papers=wrap_untrusted(listing, "paper titles and abstracts")
         ),
     )
     gaps: list[Gap] = []
-    for entry in _entries(payload, "gaps"):
+    for entry in read_entries(payload, "gaps"):
         kind, text, quotes = entry.get("kind"), _text(entry, "gap"), entry.get("quotes")
         if kind not in _KINDS or not text or not isinstance(quotes, dict):
             continue
         checked = tuple(
             (papers[number - 1], str(quote).strip())
             for key, quote in quotes.items()
-            if (number := _number(key, len(papers)))
+            if (number := read_number(key, len(papers)))
             and quote_in_paper(str(quote), papers[number - 1])
         )
         if len(checked) >= (2 if kind == "contradiction" else 1):
@@ -303,7 +304,7 @@ def _topic(entry: Mapping[str, Any], gaps: Sequence[Gap], max_hours: float) -> T
         _text(entry, key)
         for key in ("title", "question", "observable", "method", "if_confirmed", "if_refuted")
     )
-    parts = _entries(entry, "predictions")
+    parts = read_entries(entry, "predictions")
     predictions = tuple(
         Prediction(claim, refuted_if, _text(part, "basis") or "none given")
         for part in parts
@@ -321,7 +322,7 @@ def _topic(entry: Mapping[str, Any], gaps: Sequence[Gap], max_hours: float) -> T
         return None
     listed = entry.get("gaps")
     numbers = dict.fromkeys(
-        _number(n, len(gaps)) for n in (listed if isinstance(listed, list) else ())
+        read_number(n, len(gaps)) for n in (listed if isinstance(listed, list) else ())
     )
     basis = tuple(gaps[n - 1] for n in numbers if n)
     if gaps and not basis:
@@ -331,7 +332,7 @@ def _topic(entry: Mapping[str, Any], gaps: Sequence[Gap], max_hours: float) -> T
 
 def _usable(payload: Mapping[str, Any], gaps: Sequence[Gap], max_hours: float) -> list[Topic]:
     """The topics of a reply that pass the rules the code can check."""
-    entries = _entries(payload, "topics")
+    entries = read_entries(payload, "topics")
     topics = [t for e in entries if (t := _topic(e, gaps, max_hours))]
     if len(topics) < len(entries):
         logger.info("Topic search: dropped %d unusable topics", len(entries) - len(topics))
@@ -343,7 +344,7 @@ def free_topics(
 ) -> list[Topic]:
     """Topics from the model alone. They rest on no gap, so check their novelty."""
     prompt = _FREE_PROMPT.format(fields=", ".join(fields), count=count, max_hours=max_hours)
-    return _usable(_ask_json(propose, prompt), (), max_hours)[:count]
+    return _usable(ask_json(propose, prompt), (), max_hours)[:count]
 
 
 def find_topics(
@@ -389,7 +390,7 @@ def find_topics(
             )
             for n, g in enumerate(gaps, 1)
         )
-        payload = _ask_json(
+        payload = ask_json(
             propose,
             _TOPIC_PROMPT.format(
                 fields=names,

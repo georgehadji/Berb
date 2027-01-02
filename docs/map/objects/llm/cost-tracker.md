@@ -19,6 +19,7 @@ Attribution travels by `contextvars`, not arguments: [[runner]] wraps each stage
 
 - A cost above zero reported by the provider wins over the price table (`berb/llm/pricing.py`, `PricingTable`).
 - A model with no price is recorded at 0 dollars, warned about once, and listed in the report under `unpriced_models`.
+- `reserve` refuses a call that could pass the spending limit, and every later call too. An optional step asks `can_afford` first, which refuses nothing and can keep money back for later stages.
 - Recording failures are swallowed: a broken tracker never fails a call.
 - The singleton outlives a run in the same process. `execute_pipeline` resets it only when called with `reset_cost_tracker`.
 - Not recorded: ACP calls (`berb/llm/acp_client.py`).

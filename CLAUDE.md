@@ -173,6 +173,8 @@ adding a constant, table or default, look for its owner here.
 | Model prices, context sizes, vision support | `berb/llm/openrouter_models_data.py`, read through `berb/llm/catalogue.py` |
 | Model per task and per stage | `TASK_PROFILES`, `STAGE_TASKS` in `berb/llm/registry.py` |
 | LLM provider URLs, key variables, default models | `PROVIDER_PRESETS` in `berb/llm/__init__.py` |
+| Reading JSON from a model reply | `berb/utils/model_json.py` (decoding in `berb/utils/json_parse.py`) |
+| Whether a quote occurs in a source | `quote_in_text` in `berb/integrity/anchors.py` |
 | Scholarly API addresses, contact address | `berb/literature/endpoints.py` |
 | Prompts | `berb/prompts.py` (`prompts.default.yaml` is generated) |
 | Rules for editing the final text (stage 22) | `berb/skills/builtin/writing/academic-humanizer/SKILL.md`, an unchanged copy of the public skill, applied and guarded by `berb/writing/academic_humanizer.py` |

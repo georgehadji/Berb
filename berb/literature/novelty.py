@@ -19,10 +19,10 @@ from datetime import UTC, datetime
 from enum import StrEnum
 from typing import Any
 
-from berb.integrity.anchors import normalize_text
+from berb.integrity.anchors import normalize_text, quote_in_text
 from berb.literature.models import Paper
 from berb.literature.search import _deduplicate
-from berb.utils.json_parse import parse_json_object
+from berb.utils.model_json import ask_json, read_entries, read_number, read_strings
 from berb.utils.sanitize import wrap_untrusted
 
 logger = logging.getLogger(__name__)
@@ -31,8 +31,6 @@ _MAX_QUERIES = 6
 # Papers the model reads per claim. Keyword order put a known overlap at 21 and 33.
 _JUDGED_PAPERS = 40
 _ABSTRACT_CHARS = 2000
-# A shorter "quote" is found in almost any abstract.
-_MIN_QUOTE_CHARS = 20
 # Papers passed on per hypothesis. A criterion that many papers meet matches up to 10.
 CLOSEST_PAPERS = 5
 
@@ -330,35 +328,6 @@ Rules:
 - Return an empty list if you found none."""
 
 
-def _ask_json(ask: Callable[[str], str], prompt: str) -> dict[str, Any]:
-    """The model's JSON object, or an empty one if the call or the reply failed."""
-    try:
-        payload = parse_json_object(ask(prompt))
-    except Exception as exc:  # noqa: BLE001
-        logger.warning("Novelty check: model call failed: %s", exc)
-        return {}
-    if payload is None:
-        logger.warning("Novelty check: the model's reply was not a JSON object")
-    return payload or {}
-
-
-def _number(value: object, top: int) -> int:
-    """*value* as a number from 1 to *top*, else 0."""
-    text = str(value)
-    return int(text) if text.isdecimal() and 0 < int(text) <= top else 0
-
-
-def _entries(payload: Mapping[str, Any], key: str) -> list[dict[str, Any]]:
-    entries = payload.get(key)
-    return [e for e in entries if isinstance(e, dict)] if isinstance(entries, list) else []
-
-
-def _strings(value: object) -> tuple[str, ...]:
-    if not isinstance(value, list):
-        return ()
-    return tuple(v.strip() for v in value if isinstance(v, str) and v.strip())
-
-
 def _unread_claims(hypotheses: Sequence[str]) -> list[Claim]:
     """Stand-ins without criteria: nothing can be judged against them."""
     return [Claim(" ".join(h.split())[:300]) for h in hypotheses]
@@ -370,23 +339,20 @@ def _extract_claims(
     """One claim per hypothesis; it has no criteria if the model gave none."""
     claims = _unread_claims(hypotheses)
     listing = "\n\n".join(f"### Hypothesis {n}\n{h}" for n, h in enumerate(hypotheses, 1))
-    payload = _ask_json(ask, _CLAIM_PROMPT.format(topic=topic, hypotheses=listing))
-    for entry in _entries(payload, "claims"):
-        number = _number(entry.get("hypothesis"), len(claims))
+    payload = ask_json(ask, _CLAIM_PROMPT.format(topic=topic, hypotheses=listing))
+    for entry in read_entries(payload, "claims"):
+        number = read_number(entry.get("hypothesis"), len(claims))
         text = str(entry.get("claim") or "").strip()
         if number and text:
             claims[number - 1] = Claim(
-                text, _strings(entry.get("criteria")), _strings(entry.get("queries"))
+                text, read_strings(entry.get("criteria")), read_strings(entry.get("queries"))
             )
     return claims
 
 
 def quote_in_paper(quote: str, paper: Paper) -> bool:
     """True if *quote* really occurs in the paper's title or abstract."""
-    text = normalize_text(quote).strip(" .\"'\u201c\u201d")
-    return len(text) >= _MIN_QUOTE_CHARS and text in normalize_text(
-        f"{paper.title}. {paper.abstract}"
-    )
+    return quote_in_text(quote, f"{paper.title}. {paper.abstract}")
 
 
 def _verified_quotes(quotes: object, paper: Paper, criteria: int) -> dict[int, str]:
@@ -395,7 +361,7 @@ def _verified_quotes(quotes: object, paper: Paper, criteria: int) -> dict[int, s
         return {}
     verified: dict[int, str] = {}
     for key, quote in quotes.items():
-        number = _number(key, criteria)
+        number = read_number(key, criteria)
         if number and quote_in_paper(str(quote), paper):
             verified[number] = str(quote).strip()
     return verified
@@ -409,7 +375,7 @@ def _judge(
         f"[{n}] {p.title}\n{p.abstract[:_ABSTRACT_CHARS] or '(no abstract)'}"
         for n, p in enumerate(papers, 1)
     )
-    payload = _ask_json(
+    payload = ask_json(
         ask,
         _JUDGE_PROMPT.format(
             claim=claim.text,
@@ -420,8 +386,8 @@ def _judge(
     if not isinstance(payload.get("papers"), list):
         return None
     matches: list[Match] = []
-    for entry in _entries(payload, "papers"):
-        number = _number(entry.get("paper"), len(papers))
+    for entry in read_entries(payload, "papers"):
+        number = read_number(entry.get("paper"), len(papers))
         if not number:
             continue
         paper = papers[number - 1]
@@ -450,10 +416,10 @@ def find_web_overlaps(
 
     listing = "\n".join(f"{n}. {c.text}" for n, c in enumerate(claims, 1))
     overlaps: dict[int, tuple[Match, ...]] = {}
-    for entry in _entries(
-        _ask_json(ask, _WEB_PROMPT.format(topic=topic, claims=listing)), "overlaps"
+    for entry in read_entries(
+        ask_json(ask, _WEB_PROMPT.format(topic=topic, claims=listing)), "overlaps"
     ):
-        number = _number(entry.get("claim"), len(claims))
+        number = read_number(entry.get("claim"), len(claims))
         title = str(entry.get("title") or "").strip()
         if number and title:
             paper = Paper(
