@@ -28,8 +28,9 @@ from berb.utils.sanitize import wrap_untrusted
 logger = logging.getLogger(__name__)
 
 _MAX_QUERIES = 6
-# Papers the model reads per claim. Keyword order put a known overlap at 21 and 33.
-_JUDGED_PAPERS = 40
+# Papers the model reads per claim, unless the caller chooses them. Keyword order put a
+# known overlap at 21 and 33.
+JUDGED_PAPERS = 40
 _ABSTRACT_CHARS = 2000
 # Papers passed on per hypothesis. A criterion that many papers meet matches up to 10.
 CLOSEST_PAPERS = 5
@@ -456,6 +457,11 @@ def _pool(papers: Sequence[Paper]) -> list[Paper]:
     )
 
 
+def first_papers(_claim: Claim, papers: list[Paper]) -> list[Paper]:
+    """The shortlist without a model: the first papers of the order given."""
+    return papers[:JUDGED_PAPERS]
+
+
 def check_novelty(
     topic: str,
     hypotheses: Sequence[str],
@@ -463,7 +469,7 @@ def check_novelty(
     *,
     ask: Callable[[str], str] | None,
     search: Callable[[list[str]], list[Paper]],
-    rank: Callable[[str, list[Paper]], list[Paper]] = lambda _claim, papers: papers,
+    shortlist: Callable[[Claim, list[Paper]], list[Paper]] = first_papers,
     web_check: Callable[[Sequence[Claim]], Mapping[int, tuple[Match, ...]]] | None = None,
 ) -> NoveltyReport:
     """Check each hypothesis against published work.
@@ -474,7 +480,7 @@ def check_novelty(
         seen: Papers the run has already collected.
         ask: Sends a prompt to a model and returns its reply. None checks nothing.
         search: Finds papers for a list of queries.
-        rank: Orders papers by relevance to a claim. It gets them in keyword order.
+        shortlist: Chooses the papers to judge for a claim. It gets all in keyword order.
         web_check: Finds overlaps by web search, by claim index.
 
     Returns:
@@ -508,7 +514,7 @@ def check_novelty(
                 key=lambda p, kw=keywords: _keyword_coverage(kw, p),
                 reverse=True,
             )
-            judged = _judge(claim, rank(claim.text, by_keyword)[:_JUDGED_PAPERS], ask)
+            judged = _judge(claim, shortlist(claim, by_keyword), ask)
         from_web = web.get(index, ())
         overlap = _overlap(claim, judged, from_web, searched=bool(found))
         verdicts.append(NoveltyVerdict(claim, overlap, (*(judged or ()), *from_web)))

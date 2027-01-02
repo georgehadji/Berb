@@ -53,7 +53,9 @@ def model(monkeypatch):
     monkeypatch.setattr(
         backtest, "create_llm_client", lambda _c: SimpleNamespace(chat=chat, config="client")
     )
-    monkeypatch.setattr(backtest, "try_rerank", lambda config, *_a: state.reranked_with.add(config))
+    monkeypatch.setattr(
+        "berb.llm.rerank.try_rerank", lambda config, *_a: state.reranked_with.add(config)
+    )
     monkeypatch.setattr(
         backtest, "get_cost_tracker", lambda: SimpleNamespace(total_usd=lambda: state.calls * 0.1)
     )

@@ -21,6 +21,7 @@ from berb.literature.novelty import (
     Overlap,
     _pool,
     check_novelty,
+    first_papers,
 )
 from berb.trends.topic_finder import Topic, cite
 from berb.utils.model_json import ask_json, read_number, read_strings
@@ -284,7 +285,7 @@ def rank_topics(
     search: Callable[[list[str]], list[Paper]],
     search_journals: Callable[..., list[Paper]],
     journals: Sequence[Journal],
-    rank: Callable[[str, list[Paper]], list[Paper]] = lambda _claim, papers: papers,
+    shortlist: Callable[[Claim, list[Paper]], list[Paper]] = first_papers,
     web_check: Callable[[str, Sequence[Claim]], Mapping[int, tuple[Match, ...]]] | None = None,
     year_max: int = 0,
     top: int = 5,
@@ -299,7 +300,7 @@ def rank_topics(
         search_journals: Finds recent papers for a query, in the journals whose
             ISSNs are passed as ``issns``.
         journals: The target journals. Empty skips the journal check.
-        rank: Orders papers by relevance to a claim.
+        shortlist: Chooses the papers to judge for a claim.
         web_check: Finds overlaps by web search for a topic and its claims.
         year_max: Ignore papers after this year, and papers without a year. 0 keeps all.
         top: The most topics to keep.
@@ -310,7 +311,7 @@ def rank_topics(
     passed: list[RankedTopic] = []
     dropped: list[RankedTopic] = []
     for topic in topics:
-        item = _check(topic, ask, search, search_journals, journals, rank, web_check, year_max)
+        item = _check(topic, ask, search, search_journals, journals, shortlist, web_check, year_max)
         (dropped if item.rejected else passed).append(item)
     # Equal fit and scores: less published overlap first, then more related papers.
     passed.sort(
@@ -332,7 +333,7 @@ def _check(
     search: Callable[[list[str]], list[Paper]],
     search_journals: Callable[..., list[Paper]],
     journals: Sequence[Journal],
-    rank: Callable[[str, list[Paper]], list[Paper]],
+    shortlist: Callable[[Claim, list[Paper]], list[Paper]],
     web_check: Callable[[str, Sequence[Claim]], Mapping[int, tuple[Match, ...]]] | None,
     year_max: int,
 ) -> RankedTopic:
@@ -343,7 +344,7 @@ def _check(
         [paper for gap in topic.gaps for paper, _ in gap.quotes],
         ask=ask,
         search=lambda queries: _within(search(queries), year_max),
-        rank=rank,
+        shortlist=shortlist,
         web_check=(lambda claims: web_check(topic.title, claims)) if web_check else None,
     )
     item = RankedTopic(topic, novelty)

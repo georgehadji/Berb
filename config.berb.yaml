@@ -48,6 +48,9 @@ llm:
 # $4-5 per paper instead of under $1; set to false to go back.
 models:
   by_stage: true
+  # Let Jev score every paper of the novelty check: about $0.03 per 1,000 papers
+  # and hypothesis. false leaves the choice to the reranker alone.
+  decisions: true
 
 # ============================================================================
 # Reasoning Methods Configuration
