@@ -14,6 +14,8 @@ import re
 from pathlib import Path
 from typing import Any
 
+from berb.experiment.julia import JULIA_MAIN, SOURCE_SUFFIXES
+
 logger = logging.getLogger(__name__)
 
 
@@ -162,7 +164,7 @@ def _extract_code_block(content: str) -> str:
         content.replace("\r\n", "\n"),
         re.DOTALL | re.MULTILINE,
     )
-    for _lang, code in sorted(blocks, key=lambda b: not b[0].lower().startswith("py")):
+    for _lang, code in sorted(blocks, key=lambda b: not b[0].lower().startswith(("py", "julia"))):
         if code.strip() and not re.search(r"```[ \t]*$", code, re.MULTILINE):
             return code.strip()
     parts = content.split("```")
@@ -211,7 +213,7 @@ def _extract_multi_file_blocks(content: str, *, named_only: bool = False) -> dic
     patterns = [
         # Original: ```filename:xxx.py or ```python filename:xxx.py
         re.compile(
-            r"```(?:python\s+)?filename:(\S+)\s*\n(.*?)```",
+            r"```(?:(?:python|julia)\s+)?filename:(\S+)\s*\n(.*?)```",
             flags=re.DOTALL,
         ),
         # Variation: ``` filename:xxx.py (space after backticks)
@@ -221,12 +223,12 @@ def _extract_multi_file_blocks(content: str, *, named_only: bool = False) -> dic
         ),
         # Variation: ```python\nfilename:xxx.py (filename on next line)
         re.compile(
-            r"```(?:python)?\s*\nfilename:(\S+)\s*\n(.*?)```",
+            r"```(?:python|julia)?\s*\nfilename:(\S+)\s*\n(.*?)```",
             flags=re.DOTALL,
         ),
         # Variation: ```python\n# filename: xxx.py (comment marker)
         re.compile(
-            r"```(?:python)?\s*\n#\s*(?:FILE|filename)\s*:\s*(\S+\.py)\s*\n(.*?)```",
+            r"```(?:python|julia)?\s*\n#\s*(?:FILE|filename)\s*:\s*(\S+\.(?:py|jl))\s*\n(.*?)```",
             flags=re.DOTALL,
         ),
     ]
@@ -253,14 +255,14 @@ def _extract_multi_file_blocks(content: str, *, named_only: bool = False) -> dic
                 continue
             # Normalise to flat filenames (strip leading ./ or subdirs for safety)
             fname = fname.replace("\\", "/").split("/")[-1]
-            if fname and fname.endswith(".py"):
+            if fname.endswith(SOURCE_SUFFIXES):
                 files[fname] = code.strip()
         if files:
             # Ensure there is a main.py entry point
-            if "main.py" not in files and not named_only:
-                # Pick the first file as main.py
+            if not {"main.py", JULIA_MAIN} & files.keys() and not named_only:
+                # Pick the first file as the entry point
                 first_key = next(iter(files))
-                files["main.py"] = files.pop(first_key)
+                files["main" + Path(first_key).suffix] = files.pop(first_key)
             return files
 
     if named_only:

@@ -11,28 +11,20 @@ condition_terminology:
   metric: error / convergence order
 
 typical_file_structure:
-  config.py: "Problem parameters and method configurations"
-  problems.py: "Test problem definitions with exact solutions"
-  methods.py: "Numerical method implementations"
-  analysis.py: "Error analysis and convergence computation"
-  main.py: "Entry point: define problems → solve → analyze → report"
+  config.jl: "Problem parameters and method configurations"
+  problems.jl: "Test problem definitions with exact solutions"
+  methods.jl: "Numerical method implementations"
+  analysis.jl: "Error analysis and convergence computation"
+  main.jl: "Entry point: define problems → solve → analyze → report"
 
-entry_point: main.py
+entry_point: main.jl
 
-core_libraries:
-  - numpy
-  - scipy
-  - sympy
-  - matplotlib
+core_libraries: [LinearAlgebra, Random, Statistics, Printf]
 
 docker_image: researchclaw/sandbox-math:latest
 gpu_required: false
 
-pip_packages:
-  - numpy
-  - scipy
-  - sympy
-  - matplotlib
+pip_packages: []
 
 metric_types:
   - scalar
@@ -59,10 +51,10 @@ figure_types:
   - solution_comparison_plot
 
 github_search_terms:
-  - numerical methods python
+  - numerical methods julia
   - ODE solver convergence
-  - numerical analysis numpy
-  - quadrature python
+  - numerical analysis julia
+  - quadrature julia
 
 paper_keywords:
   - numerical methods
@@ -83,8 +75,7 @@ dataset_guidance: |
 
 code_generation_hints: |
   Numerical methods code:
-  1. Implement methods from scratch (not just calling scipy)
+  1. Implement methods from scratch (do not just call a library)
   2. Use test problems with KNOWN exact solutions
   3. Compute error at multiple refinement levels
   4. Report convergence order: p = log(e_h / e_{h/2}) / log(2)
-  5. Output results.json with convergence data

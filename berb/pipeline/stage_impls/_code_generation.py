@@ -11,6 +11,8 @@ from typing import Any
 
 from berb.adapters import AdapterBundle
 from berb.config import RCConfig
+from berb.domains.detector import detect_domain
+from berb.experiment.julia import JULIA_MAIN
 from berb.experiment.sandbox import import_allowlist_hint, import_gate, project_module_names
 from berb.experiment.validator import (
     COMMON_SCIENCE,
@@ -34,6 +36,7 @@ from berb.pipeline._helpers import (
 from berb.pipeline._io_helpers import _extract_rewrite, _stage_rank
 from berb.pipeline.contracts import StageContract
 from berb.pipeline.registry import register_stage
+from berb.pipeline.stage_impls._julia_generation import generate_julia_project
 from berb.pipeline.stages import Stage, StageStatus
 from berb.prompts import PromptManager
 from berb.utils.keywords import mentions
@@ -202,6 +205,9 @@ def _execute_code_generation(
     prompts: PromptManager | None = None,
 ) -> StageResult:
     exp_plan = _read_prior_artifact(run_dir, "exp_plan.yaml") or ""
+    profile = detect_domain(topic=config.research.topic)
+    if llm is not None and profile.entry_point == JULIA_MAIN:
+        return generate_julia_project(stage_dir, run_dir, config, profile, exp_plan, llm)
     metric = config.experiment.metric_key
     max_repair = 5  # BUG-14: Increased from 3 to give more chances for critical bugs
     files: dict[str, str] = {}

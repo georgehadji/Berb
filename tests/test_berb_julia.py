@@ -1,0 +1,296 @@
+"""Numerical experiments in Julia: checks, sandbox, stage 10 and the code package."""
+
+from __future__ import annotations
+
+import json
+import shutil
+from dataclasses import replace
+from pathlib import Path
+from types import SimpleNamespace
+
+import pytest
+
+from berb.adapters import AdapterBundle
+from berb.config import ExperimentConfig, RCConfig, SandboxConfig
+from berb.domains.detector import detect_domain
+from berb.experiment import julia
+from berb.experiment.sandbox import ExperimentSandbox
+from berb.pipeline._io_helpers import _extract_multi_file_blocks
+from berb.pipeline.experiment_repair import _extract_code_blocks, _load_experiment_code
+from berb.pipeline.stage_impls import _julia_generation
+from berb.pipeline.stage_impls._code_generation import _execute_code_generation
+from berb.pipeline.stage_impls._execution import (
+    _execute_experiment_run,
+    _execute_iterative_refine,
+)
+from berb.pipeline.stage_impls._export import _package_code_release
+from berb.pipeline.stages import StageStatus
+
+needs_julia = pytest.mark.skipif(shutil.which("julia") is None, reason="Julia is not installed")
+SANDBOX = ExperimentConfig(mode="sandbox", metric_key="lyapunov")
+
+MAP = """
+function step(p::Float64, x::Float64, k::Float64)
+    p = mod2pi(p + k * sin(x))
+    return p, mod2pi(x + p)
+end
+"""
+MAIN = """
+using Random, Printf
+include("map.jl")
+
+# lyapunov: the maximal Lyapunov exponent of the standard map, per iteration
+function exponent(k::Float64, seed::Int, n::Int)
+    rng = Random.Xoshiro(seed)
+    p, x = 2pi * rand(rng), 2pi * rand(rng)
+    dp, dx, total = 1.0, 0.0, 0.0
+    for run in 1:n
+        dp += k * cos(x) * dx
+        dx += dp
+        p, x = step(p, x, k)
+        size = hypot(dp, dx)
+        total += log(size)
+        dp /= size
+        dx /= size
+    end
+    return total / n
+end
+
+for (name, k) in (("strong", 10.0), ("weak", 0.1)), seed in 1:3
+    println("condition=$name seed=$seed lyapunov: ", exponent(k, seed, 100_000))
+    flush(stdout)
+end
+"""
+PROJECT = {"main.jl": MAIN, "map.jl": MAP}
+
+
+def _reply(files: dict[str, str]) -> str:
+    return "\n\n".join(f"```filename:{name}\n{code}\n```" for name, code in files.items())
+
+
+def _write(folder: Path, files: dict[str, str]) -> Path:
+    folder.mkdir(parents=True, exist_ok=True)
+    for name, code in files.items():
+        (folder / name).write_text(code, encoding="utf-8")
+    return folder
+
+
+@pytest.mark.parametrize(
+    ("topic", "entry"),
+    [
+        ("Weak chaos in Hamiltonian systems and the GALI indicator", "main.jl"),
+        ("Finite element solvers for the Poisson partial differential equation", "main.jl"),
+        ("Image classification with convolutional neural networks", "main.py"),
+    ],
+)
+def test_numerical_domains_use_julia(topic: str, entry: str) -> None:
+    assert detect_domain(topic=topic).entry_point == entry
+
+
+@needs_julia
+def test_sandbox_runs_a_julia_project(tmp_path: Path) -> None:
+    project = _write(tmp_path / "project", PROJECT)
+    result = ExperimentSandbox(SandboxConfig(), tmp_path / "work").run_project(
+        project, timeout_sec=120
+    )
+    assert result.returncode == 0, result.stderr
+    # The exponent of the standard map approaches ln(K/2) for large K.
+    assert result.metrics["strong/1/lyapunov"] == pytest.approx(1.609, abs=0.05)
+    assert abs(result.metrics["weak/1/lyapunov"]) < 0.01
+
+
+@needs_julia
+def test_output_before_a_timeout_is_kept(tmp_path: Path) -> None:
+    code = 'println("condition=a seed=1 lyapunov: 0.5")\nflush(stdout)\nsleep(60)\n'
+    result = ExperimentSandbox(SandboxConfig(), tmp_path / "work").run_project(
+        _write(tmp_path / "project", {"main.jl": code}), timeout_sec=10
+    )
+    assert result.timed_out
+    assert result.metrics["a/1/lyapunov"] == 0.5
+
+
+@needs_julia
+@pytest.mark.parametrize(
+    ("code", "message"),
+    [
+        ("x = )", "ParseError"),
+        ("run(`ls`)", "@cmd"),
+        ('c = Base.Cmd(["ls"])', "Cmd"),
+        ("r = Base.eval", "eval"),
+        ('getproperty(Base, Symbol("ru" * "n"))', "`Base` may not be used as a value"),
+        ("@ccall getpid()::Cint", "ccall"),
+        ('rm("x"; recursive = true)', "rm"),
+        ('Base.Filesystem.rm("x")', "rm"),
+        ('println("$(ENV["HOME"])")', "ENV"),
+        ("using Flux", "Flux"),
+        ("import Sockets: connect", "Sockets"),
+        ('include("../secret.jl")', "include"),
+        ("include(joinpath(pwd(), ARGS[1]))", "include"),
+        ('Base.include(@__MODULE__, "/etc/x.jl")', "include"),
+    ],
+)
+def test_bad_code_is_refused_unrun(tmp_path: Path, code: str, message: str) -> None:
+    project = _write(tmp_path / "project", {"main.jl": f'println("ran: 1")\n{code}\n'})
+    result = ExperimentSandbox(SandboxConfig(), tmp_path / "work").run_project(project)
+    assert result.rejected_reason is not None
+    assert message in result.rejected_reason
+    assert "line 2" in result.rejected_reason
+    assert not result.metrics
+
+
+@needs_julia
+def test_ordinary_julia_passes_the_check() -> None:
+    code = '''
+"""Docstring with `code` and run."""
+module Maps
+import Base: show, +
+using Base.Threads: @threads
+using LinearAlgebra, Statistics
+export advance
+struct Orbit{T<:Real}
+    x::Vector{T}
+end
+advance(o::Orbit) = Orbit(o.x .+ 1)
+end
+using .Maps
+import .Maps: Orbit
+cp = 1.0
+Base.@kwdef struct Settings
+    n::Int = 3
+end
+totals = zeros(3)
+Threads.@threads for run in 1:3
+    totals[run] = cp * sum(abs2, (1.0, run)')
+end
+'''
+    checks = julia.check_files({"main.jl": code}, SANDBOX)
+    assert checks["main.jl"].issues == []
+
+
+def test_missing_julia_is_explained(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("PATH", str(tmp_path))
+    assert "was not found" in (julia.unavailable(SANDBOX) or "")
+    result = ExperimentSandbox(SandboxConfig(), tmp_path / "work").run_project(
+        _write(tmp_path / "project", PROJECT)
+    )
+    assert "julialang.org" in (result.rejected_reason or "")
+
+
+def test_only_the_local_sandbox_runs_julia() -> None:
+    assert "mode: sandbox" in (julia.unavailable(ExperimentConfig(mode="docker")) or "")
+
+
+def test_replies_with_julia_files_are_read() -> None:
+    assert _extract_multi_file_blocks(_reply(PROJECT)).keys() == PROJECT.keys()
+    assert _extract_multi_file_blocks("```julia filename:a.jl\nx = 1\n```") == {"main.jl": "x = 1"}
+    assert _extract_code_blocks("```julia main.jl\nx = 1\n```") == {"main.jl": "x = 1"}
+
+
+class _LLM:
+    """Answers stage 10's prompts in order and keeps them."""
+
+    def __init__(self, *replies: str) -> None:
+        self.replies = list(replies)
+        self.prompts: list[str] = []
+
+    def chat(self, messages: list[dict[str, str]], **_: object) -> SimpleNamespace:
+        self.prompts.append(messages[-1]["content"])
+        return SimpleNamespace(content=self.replies.pop(0), finish_reason="stop", truncated=False)
+
+
+def _config(tmp_path: Path) -> RCConfig:
+    config = RCConfig.from_dict(
+        {
+            "project": {"name": "t", "mode": "full-auto"},
+            "research": {"topic": "Chaos indicators for the standard map"},
+            "runtime": {"timezone": "UTC"},
+            "notifications": {"channel": "test"},
+            "knowledge_base": {"backend": "markdown", "root": str(tmp_path / "kb")},
+            "llm": {"base_url": "http://localhost", "api_key_env": "X", "primary_model": "m"},
+        },
+        check_paths=False,
+    )
+    return replace(config, experiment=SANDBOX)
+
+
+def _stage_10(tmp_path: Path, llm: _LLM):
+    config = _config(tmp_path)
+    _write(tmp_path / "stage-09", {"exp_plan.yaml": "conditions: [strong, weak]\n"})
+    stage_dir = tmp_path / "stage-10"
+    stage_dir.mkdir()
+    result = _execute_code_generation(
+        stage_dir,
+        tmp_path,
+        config,
+        AdapterBundle(),
+        llm=llm,  # type: ignore[arg-type]
+    )
+    return stage_dir, result
+
+
+@needs_julia
+def test_stage_10_repairs_reviews_and_writes_the_project(tmp_path: Path) -> None:
+    fault = json.dumps({"tests_the_plan": True, "problems": ["map.jl: wrong sign"]})
+    llm = _LLM(
+        _reply({**PROJECT, "map.jl": MAP.replace("end", "", 1)}),
+        _reply({"map.jl": MAP.replace("+ k", "- k")}),
+        fault,
+        _reply({"map.jl": MAP}),
+        json.dumps({"tests_the_plan": True, "problems": []}),
+    )
+    stage_dir, result = _stage_10(tmp_path, llm)
+    assert result.status is StageStatus.DONE, result.error
+    assert "ParseError" in llm.prompts[1]
+    assert "wrong sign" in llm.prompts[3]
+    written = {p.name: p.read_text(encoding="utf-8") for p in (stage_dir / "experiment").iterdir()}
+    assert written.keys() == PROJECT.keys()
+    assert "+ k" in written["map.jl"]
+    assert _load_experiment_code(tmp_path) == written
+
+
+@needs_julia
+def test_stage_10_fails_if_the_project_stays_broken(tmp_path: Path) -> None:
+    broken = _reply({"main.jl": "f(x = "})
+    _, result = _stage_10(tmp_path, _LLM(*[broken] * (1 + _julia_generation._MAX_REPAIRS)))
+    assert result.status is StageStatus.FAILED
+    assert "ParseError" in (result.error or "")
+
+
+@needs_julia
+def test_stages_12_and_13_run_and_fix_julia(tmp_path: Path) -> None:
+    config = _config(tmp_path)
+    config = replace(config, experiment=replace(SANDBOX, max_iterations=1, time_budget_sec=120))
+    crashing = MAIN.replace("exponent(k, seed, 100_000)", "exponnt(k, seed, 100_000)")
+    _write(tmp_path / "stage-10" / "experiment", {**PROJECT, "main.jl": crashing})
+    (tmp_path / "stage-12").mkdir()
+    (tmp_path / "stage-13").mkdir()
+    _execute_experiment_run(tmp_path / "stage-12", tmp_path, config, AdapterBundle())
+    run = json.loads((tmp_path / "stage-12" / "runs" / "run-1.json").read_text("utf-8"))
+    assert run["status"] == "failed"
+    assert "exponnt" in run["stderr"]
+
+    llm = _LLM(_reply({"main.jl": crashing}), _reply({"main.jl": MAIN}))
+    _execute_iterative_refine(
+        tmp_path / "stage-13",
+        tmp_path,
+        config,
+        AdapterBundle(),
+        llm=llm,  # type: ignore[arg-type]
+    )
+    assert "exponnt" in llm.prompts[1]
+    assert all("JULIA RULES" in prompt for prompt in llm.prompts)
+    assert not any("IMPORT ALLOWLIST" in prompt for prompt in llm.prompts)
+    final = tmp_path / "stage-13" / "experiment_final"
+    assert (final / "main.jl").read_text("utf-8").strip() == MAIN.strip()
+    assert (final / "map.jl").exists()
+    log = json.loads((tmp_path / "stage-13" / "refinement_log.json").read_text("utf-8"))
+    assert log["iterations"][0]["sandbox_after_fix"]["returncode"] == 0
+
+
+def test_code_package_says_how_to_run_julia(tmp_path: Path) -> None:
+    _write(tmp_path / "stage-13" / "experiment_final", PROJECT)
+    stage_dir = tmp_path / "stage-22"
+    assert _package_code_release(stage_dir, tmp_path, "# Title") == ["code/"]
+    assert "julia --threads=auto main.jl" in (stage_dir / "code" / "README.md").read_text("utf-8")
+    assert (stage_dir / "code" / "map.jl").exists()
+    assert not (stage_dir / "code" / "requirements.txt").exists()

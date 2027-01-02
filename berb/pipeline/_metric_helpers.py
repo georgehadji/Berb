@@ -270,7 +270,10 @@ def _detect_runtime_issues(sandbox_result: object) -> str:
 
     # Python exception class names in stderr (e.g. ZeroDivisionError)
     exc_match = re.search(r"\b(\w*Error)\b", stderr)
-    if exc_match:
+    julia_error = re.search(r"^ERROR: .{1,600}", stderr, re.MULTILINE | re.DOTALL)
+    if julia_error:  # its first word is LoadError whatever went wrong
+        warnings.append(julia_error.group(0))
+    elif exc_match:
         warnings.append(f"{exc_match.group(1)} detected in stderr")
 
     # Common infra/environment error patterns

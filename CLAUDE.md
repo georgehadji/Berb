@@ -118,6 +118,15 @@ pursue. Restored from `24eefec` on
 the pipeline supplies one that re-runs the slice per candidate direction and
 promotes the winner's artifacts. Cost scales as `max_cycles x width` slice runs.
 
+**Numerical experiments are written in Julia** (decided 2027-01-01). A domain
+profile with `entry_point: main.jl` (the `physics_*` and `mathematics_*` ones)
+sends stage 10 to `stage_impls/_julia_generation.py`; from there on a project is
+Julia if it holds a `main.jl`. `berb/experiment/julia.py` is the one seam:
+prompt rules, command, and the check that `julia_check.jl` does on Julia's own
+syntax tree. Needs `experiment.mode: sandbox` and `julia` on PATH; packages
+outside the standard library go in `experiment.sandbox.julia_packages`. All
+other domains stay in Python.
+
 Unwired capabilities that the docs used to claim as live: SearXNG
 (`literature/searxng_client.py`), grey literature (`literature/grey_search.py`),
 multimodal figure extraction (`literature/multimodal_search.py`) and

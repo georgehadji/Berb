@@ -214,6 +214,9 @@ experiment:
     # rejects an import your experiments legitimately need faster than you
     # can extend allowed_imports.
     import_policy: "allowlist"
+    # Physics and mathematics experiments are written in Julia and need mode: sandbox.
+    # Packages besides the standard library they may load (install them yourself first):
+    julia_packages: []
     allowed_imports:
       - "math"
       - "random"

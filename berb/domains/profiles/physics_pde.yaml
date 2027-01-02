@@ -11,27 +11,20 @@ condition_terminology:
   metric: L2 error norm
 
 typical_file_structure:
-  config.py: "Problem parameters (domain, boundary conditions, grid sizes)"
-  problem.py: "PDE definition and analytical solution (if available)"
-  solver.py: "Numerical solver implementation"
-  analysis.py: "Error computation and convergence analysis"
-  main.py: "Entry point: define problem → solve at multiple resolutions → analyze → report"
+  config.jl: "Problem parameters (domain, boundary conditions, grid sizes)"
+  problem.jl: "PDE definition and analytical solution (if available)"
+  solver.jl: "Numerical solver implementation"
+  analysis.jl: "Error computation and convergence analysis"
+  main.jl: "Entry point: define problem → solve at multiple resolutions → analyze → report"
 
-entry_point: main.py
+entry_point: main.jl
 
-core_libraries:
-  - numpy
-  - scipy
-  - matplotlib
+core_libraries: [LinearAlgebra, Random, Statistics, Printf]
 
 docker_image: researchclaw/sandbox-physics:latest
 gpu_required: false
 
-pip_packages:
-  - numpy
-  - scipy
-  - matplotlib
-  - findiff
+pip_packages: []
 
 metric_types:
   - scalar
@@ -57,9 +50,9 @@ figure_types:
   - error_distribution_plot
 
 github_search_terms:
-  - PDE solver python
-  - finite difference python
-  - finite element numpy
+  - PDE solver julia
+  - finite difference julia
+  - finite element julia
   - poisson equation solver
 
 paper_keywords:
@@ -88,8 +81,6 @@ code_generation_hints: |
   3. Compute error norms: L2 = sqrt(h^d * sum((u_h - u_exact)^2))
   4. Report convergence order: p = log(e1/e2) / log(h1/h2)
   5. Handle boundary conditions properly
-  6. Output results.json with convergence data:
-     {"convergence": {"method": [{"h": 0.1, "l2_error": 0.05, "linf_error": 0.1}]}}
 
 result_analysis_hints: |
   PDE convergence analysis:

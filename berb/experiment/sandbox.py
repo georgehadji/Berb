@@ -19,6 +19,7 @@ from pathlib import Path
 from typing import Protocol
 
 from berb.config import ExperimentConfig, SandboxConfig
+from berb.experiment import julia
 from berb.experiment.metrics import is_metric_name
 from berb.experiment.validator import (
     COMMON_SCIENCE,
@@ -196,6 +197,9 @@ _SAFE_ENV_KEYS: frozenset[str] = frozenset(
         # Where Python looks for packages from `pip install --user`.
         "APPDATA",
         "PYTHONUSERBASE",
+        # Julia: its packages, and on Windows the alias that starts it.
+        "JULIA_DEPOT_PATH",
+        "LOCALAPPDATA",
     }
 )
 
@@ -629,9 +633,14 @@ class ExperimentSandbox:
         """Run a multi-file experiment project in the sandbox.
 
         Copies all ``.py`` files from *project_dir* into the sandbox work
-        directory and executes *entry_point*.
+        directory and executes *entry_point*. A project with a ``main.jl`` is Julia
+        and starts from that file.
         """
         import shutil
+
+        is_julia = (project_dir / julia.JULIA_MAIN).is_file()
+        if is_julia:
+            entry_point = julia.JULIA_MAIN
 
         with self._counter_lock:
             self._run_counter += 1
@@ -657,6 +666,12 @@ class ExperimentSandbox:
             import_policy=self.config.import_policy,
             extra_allowed_imports=frozenset(self.config.allowed_imports),
         )
+        if is_julia and not rejection:
+            rejection = julia.rejection(
+                project_dir,
+                import_policy=self.config.import_policy,
+                packages=self.config.julia_packages,
+            )
         if rejection:
             logger.error("Sandbox rejected project: %s", rejection)
             return SandboxResult(
@@ -708,7 +723,7 @@ class ExperimentSandbox:
             )
 
         start = time.monotonic()
-        command = self._build_command(entry)
+        command = julia.command(entry) if is_julia else self._build_command(entry)
         logger.debug("Running project sandbox command: %s (cwd=%s)", command, sandbox_project)
 
         result: SandboxResult

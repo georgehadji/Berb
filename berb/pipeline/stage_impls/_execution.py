@@ -12,6 +12,7 @@ from typing import Any
 
 from berb.adapters import AdapterBundle
 from berb.config import ExperimentConfig, RCConfig
+from berb.experiment import julia
 from berb.experiment.sandbox import import_allowlist_hint, import_gate, project_module_names
 from berb.experiment.validator import (
     CodeValidation,
@@ -46,7 +47,9 @@ logger = logging.getLogger(__name__)
 def _validate_project_files(
     files: dict[str, str], experiment: ExperimentConfig
 ) -> dict[str, CodeValidation]:
-    """Validate every Python file under the import policy the run backend enforces."""
+    """Validate every Python or Julia file under the import policy the run backend enforces."""
+    if julia.JULIA_MAIN in files:
+        return julia.check_files(files, experiment)
     policy, extra = import_gate(experiment)
     extra |= project_module_names(Path(f) for f in files)
     return {
@@ -90,11 +93,12 @@ def _repair_invalid_files(
         issue_text=issue_text,
         all_files_ctx=_files_to_context(files),
     )
-    response = _chat_with_prompt(llm, prompt.system, prompt.user)
+    system, user = julia.adapt_prompt(prompt.system, prompt.user, files, experiment)
+    response = _chat_with_prompt(llm, system, user)
     blocks = _extract_multi_file_blocks(response.content, named_only=True)
     if not blocks:
         # An unnamed block is the broken file if only one is broken.
-        target = next(iter(failed)) if len(failed) == 1 else "main.py"
+        target = next(iter(failed)) if len(failed) == 1 else julia.entry_point(files)
         blocks = {target: _extract_code_block(response.content)}
     files = {**files, **blocks}
     return files, _validate_project_files(files, experiment), issue_text
@@ -515,6 +519,10 @@ def _execute_experiment_run_with_search(
     if not code_text:
         code_text = _read_prior_artifact(run_dir, "experiment.py") or ""
 
+    julia_files: dict[str, str] = {}
+    if exp_dir_path and (Path(exp_dir_path) / julia.JULIA_MAIN).is_file():
+        julia_files = julia.read_sources(Path(exp_dir_path))
+
     # Build SearchConfig from experiment config
     ec = config.experiment
     sc = ec.search
@@ -552,7 +560,7 @@ def _execute_experiment_run_with_search(
         origin = kwargs.get("origin", "draft")
         return [
             {
-                "files": {"main.py": code_text} if code_text else {},
+                "files": julia_files or ({"main.py": code_text} if code_text else {}),
                 "plan": "",
                 "origin": origin,
             }
@@ -936,6 +944,7 @@ def _execute_iterative_refine(
         for src_file in sorted(Path(exp_dir_text).iterdir()):
             if src_file.is_file() and src_file.suffix in (
                 ".py",
+                ".jl",
                 ".txt",
                 ".yaml",
                 ".yml",
@@ -1157,7 +1166,9 @@ def _execute_iterative_refine(
         )
 
         # --- Timeout-aware prompt injection ---
-        user_prompt = ip.user + _saturation_hint + import_allowlist_hint(config.experiment)
+        user_prompt = ip.user + _saturation_hint
+        if julia.JULIA_MAIN not in best_files:
+            user_prompt += import_allowlist_hint(config.experiment)
         if prior_timed_out and baseline_metric is None:
             timeout_refine_attempts += 1
             timeout_hint = (
@@ -1176,18 +1187,21 @@ def _execute_iterative_refine(
                 timeout_refine_attempts,
             )
 
+        system_prompt, user_prompt = julia.adapt_prompt(
+            ip.system, user_prompt, best_files, config.experiment
+        )
         response = _chat_with_prompt(
             llm,
-            ip.system,
+            system_prompt,
             user_prompt,
             max_tokens=ip.max_tokens or 8192,
         )
         extracted_files = _extract_multi_file_blocks(response.content, named_only=True)
-        # If LLM returns only single block, treat as main.py update
+        # If LLM returns only single block, treat as an update of the entry point
         if not extracted_files:
             single_code = _extract_code_block(response.content)
             if single_code.strip():
-                extracted_files = {"main.py": single_code}
+                extracted_files = {julia.entry_point(best_files): single_code}
         # R8-2: Merge with best_files to preserve supporting modules
         # (e.g., graphs.py, game.py) that the LLM didn't rewrite
         candidate_files = dict(best_files)
@@ -1248,7 +1262,7 @@ def _execute_iterative_refine(
         if validation_ok and config.experiment.mode in ("sandbox", "docker"):
             # P7: Ensure deps for refined code (subprocess sandbox only)
             if config.experiment.mode == "sandbox":
-                _refine_code = "\n".join(candidate_files.values())
+                _refine_code = "\n".join(c for f, c in candidate_files.items() if f.endswith(".py"))
                 _ensure_sandbox_deps(_refine_code, config.experiment.sandbox.python_path)
 
             sandbox = create_sandbox(
@@ -1338,13 +1352,16 @@ def _execute_iterative_refine(
                     issue_text=runtime_issues,
                     all_files_ctx=_files_to_context(candidate_files),
                 )
-                repair_resp = _chat_with_prompt(llm, rrp.system, rrp.user)
+                repair_resp = _chat_with_prompt(
+                    llm,
+                    *julia.adapt_prompt(rrp.system, rrp.user, candidate_files, config.experiment),
+                )
                 repaired_files = _extract_multi_file_blocks(repair_resp.content, named_only=True)
                 if not repaired_files:
                     single = _extract_code_block(repair_resp.content)
                     if single.strip():
                         repaired_files = dict(candidate_files)
-                        repaired_files["main.py"] = single
+                        repaired_files[julia.entry_point(candidate_files)] = single
                 fix_ok = False
                 if repaired_files:
                     # BUG-106 fix: merge instead of replace to preserve

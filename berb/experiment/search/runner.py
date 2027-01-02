@@ -15,6 +15,7 @@ from dataclasses import asdict, dataclass
 from pathlib import Path
 from typing import Any
 
+from berb.experiment import julia
 from berb.experiment.journal import ExperimentJournal, JournalNode
 from berb.experiment.plot_verdict import is_verdict_gating, verify_plots
 from berb.experiment.search.policy import SearchConfig, SearchPolicy
@@ -512,7 +513,9 @@ class SearchRunner:
                     raise ValueError(f"Candidate file escapes the project: {name!r}")
                 path.parent.mkdir(parents=True, exist_ok=True)
                 path.write_text(code, encoding="utf-8")
-            entry_point = "main.py" if "main.py" in files else next(iter(files))
+            entry_point = julia.entry_point(files)
+            if entry_point not in files:
+                entry_point = next(iter(files))
             return await asyncio.to_thread(
                 sandbox.run_project,
                 project,

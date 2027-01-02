@@ -1,0 +1,241 @@
+"""Stage 10 for domains whose numerical experiments are written in Julia."""
+
+from __future__ import annotations
+
+import json
+import logging
+import shutil
+from pathlib import Path
+
+from berb.config import RCConfig
+from berb.domains.detector import DomainProfile
+from berb.experiment import julia
+from berb.experiment.validator import format_issues_for_llm
+from berb.llm.client import LLMClient
+from berb.pipeline._helpers import (
+    StageResult,
+    _chat_with_prompt,
+    _extract_multi_file_blocks,
+    _read_prior_artifact,
+    _safe_json_loads,
+    _utcnow_iso,
+)
+from berb.pipeline._io_helpers import _extract_rewrite
+from berb.pipeline.stages import Stage, StageStatus
+
+logger = logging.getLogger(__name__)
+
+_MAX_REPAIRS = 4
+_MAX_REVIEWS = 2
+_MAX_TOKENS = 16384
+
+_SYSTEM = (
+    "You are a computational scientist who writes correct, fast Julia for numerical experiments "
+    "in {field}. You implement the real equations and methods, and never invent results."
+)
+
+_GENERATE = """Write the Julia project that carries out this experiment plan.
+
+TOPIC: {topic}
+
+HYPOTHESES:
+{hypotheses}
+
+EXPERIMENT PLAN:
+{plan}
+
+SUGGESTED FILES:
+{structure}
+
+{guidance}
+
+REQUIREMENTS:
+- Implement every condition of the plan, under the plan's names, and give each one the same initial
+  conditions. Conditions must really differ in method or parameters.
+- First reproduce one known result and print it as `validation_error: <number>`.
+- Use at least 3 seeds (or 3 independent samples of initial conditions) per condition.
+- The whole run has {budget} seconds on one computer, Julia's compilation included. Time a small case
+  first, choose sizes from that, and stop cleanly at 80% of the time with what is done.
+- `{metric}` is the primary metric: define it in a comment in main.jl. It is {direction}d.
+"""
+
+_REPAIR = """Fix these problems in the Julia project:
+
+{problems}
+
+PROJECT:
+{project}
+
+Return every file you change in full, each in a ```filename:xxx.jl block. Change nothing else.
+"""
+
+_REVIEW = """Review this Julia project before it runs.
+
+TOPIC: {topic}
+
+EXPERIMENT PLAN:
+{plan}
+
+PROJECT:
+{project}
+
+Look only for faults that would make the results wrong or beside the point: wrong equations of motion,
+maps or derivatives; a deviation vector or tangent map that does not match the map or flow; an
+integrator that is not what its name says; conditions that are identical; made-up results; data
+races between threads; an experiment that does not test the plan; methods it will not run because
+of an undefined name or a wrong argument type. Ignore style.
+
+Reply with JSON only: {{"tests_the_plan": true or false, "problems": ["file: what is wrong and the fix"]}}
+"""
+
+
+def _project_text(files: dict[str, str]) -> str:
+    return "\n\n".join(f"```filename:{name}\n{code}\n```" for name, code in sorted(files.items()))
+
+
+def _problems(files: dict[str, str], config: RCConfig) -> str:
+    """What the checks find wrong, as text for the model; empty if nothing."""
+    if julia.JULIA_MAIN not in files:
+        return "main.jl is missing."
+    found = [
+        f"### {name}\n{format_issues_for_llm(validation)}"
+        for name, validation in julia.check_files(files, config.experiment).items()
+        if not validation.ok
+    ]
+    metric = config.experiment.metric_key
+    if not any("condition=" in code and f"{metric}:" in code for code in files.values()):
+        found.append(f"No file prints result lines of the form `condition=... {metric}: <number>`.")
+    return "\n\n".join(found)
+
+
+def generate_julia_project(
+    stage_dir: Path,
+    run_dir: Path,
+    config: RCConfig,
+    profile: DomainProfile,
+    exp_plan: str,
+    llm: LLMClient,
+) -> StageResult:
+    """Write, check, repair and review the Julia project of stage 10."""
+    experiment = config.experiment
+    topic = config.research.topic
+
+    def failed(error: str) -> StageResult:
+        logger.error("Stage 10: %s", error)
+        return StageResult(
+            stage=Stage.CODE_GENERATION, status=StageStatus.FAILED, artifacts=(), error=error
+        )
+
+    missing = julia.unavailable(experiment)
+    if missing:
+        return failed(missing)
+
+    system = _SYSTEM.replace("{field}", profile.display_name)
+    rules = julia.rules(experiment)
+
+    def ask(prompt: str) -> str:
+        return _chat_with_prompt(llm, system, prompt + rules, max_tokens=_MAX_TOKENS).content
+
+    def repaired(files: dict[str, str]) -> tuple[dict[str, str], str]:
+        problems = _problems(files, config)
+        for attempt in range(1, _MAX_REPAIRS + 1):
+            if not problems:
+                break
+            logger.info("Stage 10: Julia repair %d/%d: %s", attempt, _MAX_REPAIRS, problems[:300])
+            reply = ask(_REPAIR.format(problems=problems, project=_project_text(files)))
+            files = _julia_only({**files, **_extract_rewrite(reply)})
+            problems = _problems(files, config)
+        return files, problems
+
+    reply = ask(
+        _GENERATE.format(
+            topic=topic,
+            hypotheses=_read_prior_artifact(run_dir, "hypotheses.md") or "(in the plan)",
+            plan=exp_plan,
+            structure="\n".join(f"- {f}: {d}" for f, d in profile.typical_file_structure.items()),
+            guidance="\n".join(
+                (
+                    profile.code_generation_hints,
+                    profile.compute_budget_guidance,
+                    profile.dataset_guidance,
+                )
+            ),
+            budget=experiment.time_budget_sec,
+            metric=experiment.metric_key,
+            direction=experiment.metric_direction,
+        )
+    )
+    files, problems = repaired(_julia_only(_extract_multi_file_blocks(reply)))
+    if problems:
+        return failed(
+            f"The Julia project still has problems after {_MAX_REPAIRS} repairs: {problems}"
+        )
+
+    review: dict[str, object] = {}
+    for _ in range(_MAX_REVIEWS):
+        answer = _chat_with_prompt(
+            llm,
+            system,
+            _REVIEW.format(topic=topic, plan=exp_plan, project=_project_text(files)),
+            max_tokens=_MAX_TOKENS,
+            json_mode=True,
+        ).content
+        parsed = _safe_json_loads(answer, {})
+        review = parsed if isinstance(parsed, dict) else {}
+        faults = review.get("problems")
+        if not isinstance(faults, list) or not faults:
+            break
+        reply = ask(
+            _REPAIR.format(
+                problems="\n".join(f"- {fault}" for fault in faults), project=_project_text(files)
+            )
+        )
+        candidate, problems = repaired(_julia_only({**files, **_extract_rewrite(reply)}))
+        if problems:
+            logger.warning("Stage 10: review fix rejected, it broke the checks")
+            break
+        files = candidate
+        review["fixed"] = True
+
+    project = stage_dir / "experiment"
+    if project.exists():
+        shutil.rmtree(project)
+    project.mkdir(parents=True)
+    for name, code in files.items():
+        (project / name).write_text(code, encoding="utf-8")
+    (stage_dir / "julia_review.json").write_text(json.dumps(review, indent=2), encoding="utf-8")
+    (stage_dir / "experiment_spec.md").write_text(
+        f"""# Experiment Specification
+
+## Topic
+{topic}
+
+## Project
+Julia, {len(files)} file(s): {", ".join(f"`{f}`" for f in sorted(files))}. Entry point: `main.jl`
+
+## Outputs
+Lines `condition=<name> seed=<seed> {experiment.metric_key}: <value>` on standard output
+
+## Constraints
+- Time budget per run: {experiment.time_budget_sec}s
+- Max iterations: {experiment.max_iterations}
+- No external data, no network
+
+## Generated
+{_utcnow_iso()}
+""",
+        encoding="utf-8",
+    )
+    if review.get("tests_the_plan") is False and not review.get("fixed"):
+        return failed(f"The experiment does not test the plan: {review.get('problems')}")
+    artifacts = ("experiment/", "experiment_spec.md", "julia_review.json")
+    return StageResult(
+        stage=Stage.CODE_GENERATION,
+        status=StageStatus.DONE,
+        artifacts=artifacts,
+        evidence_refs=tuple(f"stage-10/{a}" for a in artifacts),
+    )
+
+
+def _julia_only(files: dict[str, str]) -> dict[str, str]:
+    return {name: code for name, code in files.items() if name.endswith(".jl")}

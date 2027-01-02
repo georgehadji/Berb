@@ -11,29 +11,20 @@ condition_terminology:
   metric: error norm
 
 typical_file_structure:
-  config.py: "Simulation parameters (grid, timestep, boundary conditions)"
-  system.py: "Physical system definition (potentials, Hamiltonian)"
-  integrator.py: "Numerical integrator implementation"
-  analysis.py: "Observable computation from simulation data"
-  main.py: "Entry point: setup → simulate → analyze → report"
+  config.jl: "Simulation parameters (grid, timestep, boundary conditions)"
+  system.jl: "Physical system definition (potentials, Hamiltonian)"
+  integrator.jl: "Numerical integrator implementation"
+  analysis.jl: "Observable computation from simulation data"
+  main.jl: "Entry point: setup → simulate → analyze → report"
 
-entry_point: main.py
+entry_point: main.jl
 
-core_libraries:
-  - numpy
-  - scipy
-  - matplotlib
-  - jax
+core_libraries: [LinearAlgebra, Random, Statistics, Printf]
 
 docker_image: researchclaw/sandbox-physics:latest
 gpu_required: false
 
-pip_packages:
-  - numpy
-  - scipy
-  - matplotlib
-  - jax
-  - jaxlib
+pip_packages: []
 
 metric_types:
   - scalar
@@ -61,10 +52,10 @@ figure_types:
   - phase_space_plot
 
 github_search_terms:
-  - molecular dynamics python
-  - N-body simulation numpy
-  - symplectic integrator python
-  - physics simulation jax
+  - molecular dynamics julia
+  - N-body simulation julia
+  - symplectic integrator julia
+  - physics simulation julia
 
 paper_keywords:
   - molecular dynamics
@@ -93,7 +84,6 @@ code_generation_hints: |
   3. Compare methods at the SAME initial conditions and timestep
   4. For convergence studies: run at multiple dt values (e.g., 0.1, 0.05, 0.025, 0.0125)
   5. Report energy drift as relative error: |E(t) - E(0)| / |E(0)|
-  6. Output all results to results.json
 
 result_analysis_hints: |
   Physics result analysis:

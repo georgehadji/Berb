@@ -409,6 +409,9 @@ class SandboxConfig:
         "torch",
         "sklearn",
     )
+    # Packages besides the standard library that Julia experiments may load. They must
+    # already be installed in the user's default Julia environment.
+    julia_packages: tuple[str, ...] = ()
     max_memory_mb: int = 4096
 
 
@@ -1568,6 +1571,7 @@ def _parse_experiment_config(data: dict[str, Any]) -> ExperimentConfig:
             allowed_imports=tuple(
                 sandbox_data.get("allowed_imports", SandboxConfig.allowed_imports)
             ),
+            julia_packages=tuple(sandbox_data.get("julia_packages") or ()),
             max_memory_mb=_safe_int(sandbox_data.get("max_memory_mb"), 4096),
         ),
         docker=DockerSandboxConfig(
